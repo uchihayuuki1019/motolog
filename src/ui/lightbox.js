@@ -11,7 +11,14 @@ export class PhotoLightbox {
     this.index = 0;
     this.zoomed = false;
     this.touchStartX = 0;
+    this.touchStartY = 0;
     this._onKeyDown = this._handleKeyDown.bind(this);
+  }
+
+  _syncBodyScrollLock() {
+    const anyOpen = Boolean(document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open'));
+    document.body.classList.toggle('modal-open', anyOpen);
+    document.documentElement.classList.toggle('modal-open', anyOpen);
   }
 
   open(photos = [], startIndex = 0, caption = '') {
@@ -25,18 +32,32 @@ export class PhotoLightbox {
       this._createEl();
     }
 
+    this._resetSwipeVisuals();
     this._render();
     this.el.classList.add('is-open');
-    document.body.classList.add('modal-open');
+    this._syncBodyScrollLock();
     document.addEventListener('keydown', this._onKeyDown);
   }
 
   close() {
     if (!this.el) return;
+    this._resetSwipeVisuals();
     this.el.classList.remove('is-open');
-    document.body.classList.remove('modal-open');
+    this._syncBodyScrollLock();
     document.removeEventListener('keydown', this._onKeyDown);
     this.zoomed = false;
+  }
+
+  _resetSwipeVisuals() {
+    if (!this.el) return;
+    this.el.classList.remove('is-dragging');
+    this.el.style.backgroundColor = '';
+    const imgWrap = this.el.querySelector('.lightbox-img-wrap');
+    if (imgWrap) {
+      imgWrap.classList.remove('is-snapping-back', 'is-dismissing');
+      imgWrap.style.transform = '';
+      imgWrap.style.opacity = '';
+    }
   }
 
   _createEl() {
@@ -85,26 +106,128 @@ export class PhotoLightbox {
     });
 
     const stage = el.querySelector('.lightbox-stage');
+    const imgWrap = el.querySelector('.lightbox-img-wrap');
+    let gesture = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical'
+    let dragOriginY = 0;
+    let currentDy = 0;
+    let samples = [];
+
+    const recordSample = (y) => {
+      const now = performance.now();
+      samples.push({ y, t: now });
+      const cutoff = now - 130;
+      while (samples.length > 2 && samples[0].t < cutoff) {
+        samples.shift();
+      }
+    };
+
+    const getVelocity = () => {
+      if (samples.length < 2) return 0;
+      const latest = samples[samples.length - 1];
+      let ref = samples[0];
+      for (let i = samples.length - 2; i >= 0; i -= 1) {
+        ref = samples[i];
+        if (latest.t - ref.t >= 40) break;
+      }
+      const dt = latest.t - ref.t;
+      return dt > 0 ? (latest.y - ref.y) / dt : 0;
+    };
+
     stage.addEventListener(
       'touchstart',
       (e) => {
-        if (e.touches.length === 1) {
-          this.touchStartX = e.touches[0].clientX;
+        if (this.zoomed || e.touches.length !== 1) {
+          gesture = 'idle';
+          return;
         }
+        this.touchStartX = e.touches[0].clientX;
+        this.touchStartY = e.touches[0].clientY;
+        gesture = 'pending';
+        currentDy = 0;
+        samples = [];
       },
       { passive: true }
     );
+
     stage.addEventListener(
-      'touchend',
+      'touchmove',
       (e) => {
-        if (this.zoomed || e.changedTouches.length !== 1) return;
+        if (this.zoomed || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        const dx = touch.clientX - this.touchStartX;
+        const dy = touch.clientY - this.touchStartY;
+
+        if (gesture === 'pending') {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+            gesture = 'vertical';
+            dragOriginY = touch.clientY;
+            samples = [];
+            recordSample(touch.clientY);
+            el.classList.add('is-dragging');
+            imgWrap.classList.remove('is-snapping-back', 'is-dismissing');
+          } else {
+            gesture = 'horizontal';
+            return;
+          }
+        }
+
+        if (gesture === 'vertical') {
+          if (e.cancelable) e.preventDefault();
+          currentDy = Math.max(0, touch.clientY - dragOriginY);
+          recordSample(touch.clientY);
+          const scale = Math.max(0.88, 1 - currentDy / 900);
+          imgWrap.style.transform = `translate3d(0, ${currentDy}px, 0) scale(${scale})`;
+          const alpha = Math.max(0.25, 0.96 - currentDy / 360);
+          el.style.backgroundColor = `rgba(2, 6, 23, ${alpha.toFixed(3)})`;
+        }
+      },
+      { passive: false }
+    );
+
+    const endLightboxTouch = (e, cancelled = false) => {
+      if (this.zoomed) {
+        gesture = 'idle';
+        return;
+      }
+
+      if (gesture === 'vertical') {
+        const velocity = getVelocity();
+        const dy = currentDy;
+        gesture = 'idle';
+        currentDy = 0;
+        samples = [];
+        el.classList.remove('is-dragging');
+
+        if (!cancelled && (dy >= 85 || (dy >= 36 && velocity >= 0.45))) {
+          imgWrap.classList.add('is-dismissing');
+          imgWrap.style.transform = `translate3d(0, ${Math.round(window.innerHeight * 0.55)}px, 0) scale(0.86)`;
+          imgWrap.style.opacity = '0';
+          el.style.backgroundColor = 'rgba(2, 6, 23, 0)';
+          setTimeout(() => this.close(), 190);
+        } else {
+          imgWrap.classList.add('is-snapping-back');
+          imgWrap.style.transform = 'translate3d(0, 0, 0) scale(1)';
+          el.style.backgroundColor = '';
+          setTimeout(() => {
+            imgWrap.classList.remove('is-snapping-back');
+            imgWrap.style.transform = '';
+          }, 240);
+        }
+        return;
+      }
+
+      if (gesture === 'horizontal' && !cancelled && e.changedTouches.length === 1) {
         const dx = e.changedTouches[0].clientX - this.touchStartX;
         if (Math.abs(dx) > 45) {
           this._step(dx < 0 ? 1 : -1);
         }
-      },
-      { passive: true }
-    );
+      }
+      gesture = 'idle';
+    };
+
+    stage.addEventListener('touchend', (e) => endLightboxTouch(e, false), { passive: true });
+    stage.addEventListener('touchcancel', (e) => endLightboxTouch(e, true), { passive: true });
 
     document.body.appendChild(el);
     this.el = el;

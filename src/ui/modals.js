@@ -37,23 +37,40 @@ export class ModalManager {
   constructor() {
     this.root = document.getElementById('modal-root');
     this.onCloseCallback = null;
+    this._cleanupShell = null;
+  }
+
+  _syncBodyScrollLock() {
+    const anyOpen = Boolean(document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open'));
+    document.body.classList.toggle('modal-open', anyOpen);
+    document.documentElement.classList.toggle('modal-open', anyOpen);
   }
 
   close() {
     if (!this.root) return;
+    const cleanup = this._cleanupShell;
+    this._cleanupShell = null;
+    cleanup?.();
+
     const cb = this.onCloseCallback;
     this.onCloseCallback = null;
     this.root.innerHTML = '';
     this.root.classList.remove('is-open');
-    document.body.classList.remove('modal-open');
+    this._syncBodyScrollLock();
     cb?.();
   }
 
   _openShell({ title, subtitle = '', bodyHtml, onMount }) {
+    const prevCleanup = this._cleanupShell;
+    this._cleanupShell = null;
+    prevCleanup?.();
+
     this.root.innerHTML = `
       <div class="modal-backdrop" data-modal-close></div>
       <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
-        <div class="modal-handle"></div>
+        <div class="modal-handle-zone" aria-hidden="true">
+          <div class="modal-handle"></div>
+        </div>
         <div class="modal-header">
           <div>
             <h2 class="modal-title">${escapeHtml(title)}</h2>
@@ -65,13 +82,364 @@ export class ModalManager {
       </div>
     `;
     this.root.classList.add('is-open');
-    document.body.classList.add('modal-open');
+    this._syncBodyScrollLock();
 
     this.root.querySelectorAll('[data-modal-close]').forEach((el) => {
       el.addEventListener('click', () => this.close());
     });
 
+    const sheet = this.root.querySelector('.modal-sheet');
+    const backdrop = this.root.querySelector('.modal-backdrop');
+    const handleZone = this.root.querySelector('.modal-handle-zone');
+    const headerEl = this.root.querySelector('.modal-header');
+    const bodyEl = this.root.querySelector('.modal-body');
+
+    this._cleanupShell = this._attachSwipeToDismiss({
+      sheet,
+      backdrop,
+      handleZone,
+      headerEl,
+      bodyEl,
+    });
+
     onMount?.(this.root);
+  }
+
+  /**
+   * すべてのボトムシート共通の下スワイプ（ドラッグ）終了＆ブラウザ誤作動防止
+   * - ハンドル・ヘッダー領域からは常に下ドラッグで追従
+   * - ボディ領域からは scrollTop === 0 の状態で下方向へ引いた場合のみ追従
+   * - 一定距離（80〜100px）または素早いフリックで閉じる／足りない場合は滑らかに復帰
+   * - Pull-to-refresh や背面スクロールの誤作動を防止
+   */
+  _attachSwipeToDismiss({ sheet, backdrop, handleZone, headerEl, bodyEl }) {
+    if (!sheet || !backdrop) return () => {};
+
+    let mode = 'idle'; // 'idle' | 'pending' | 'drag' | 'scroll'
+    let startedInHandle = false;
+    let isClosing = false;
+    let pointerKind = null; // 'touch' | 'mouse'
+    let startX = 0;
+    let startY = 0;
+    let dragOriginY = 0;
+    let currentOffset = 0;
+    let sheetHeight = 0;
+    let samples = [];
+    let snapTimer = null;
+    let dismissTimer = null;
+    let blurredInput = false;
+
+    const onEnterAnimEnd = () => {
+      sheet.classList.add('has-entered');
+    };
+    sheet.addEventListener('animationend', onEnterAnimEnd, { once: true });
+
+    const isExcludedTarget = (target) => {
+      if (!target || typeof target.closest !== 'function') return false;
+      return Boolean(
+        target.closest(
+          '[data-no-sheet-drag], #bike-cover-stage, .cover-preview-box.is-interactive, input[type="range"], select'
+        )
+      );
+    };
+
+    const hasScrolledInnerAncestor = (target) => {
+      let node = target;
+      while (node && node !== bodyEl && node !== sheet) {
+        if (node.scrollHeight > node.clientHeight + 1 && node.scrollTop > 0) {
+          return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const isHandleOrHeaderTarget = (target) => {
+      if (!target || typeof target.closest !== 'function') return false;
+      if (target.closest('[data-modal-close]')) return false;
+      return Boolean(
+        (handleZone && handleZone.contains(target)) || (headerEl && headerEl.contains(target))
+      );
+    };
+
+    const recordSample = (y) => {
+      const now = performance.now();
+      samples.push({ y, t: now });
+      const cutoff = now - 130;
+      while (samples.length > 2 && samples[0].t < cutoff) {
+        samples.shift();
+      }
+    };
+
+    const getReleaseVelocity = () => {
+      if (samples.length < 2) return 0;
+      const latest = samples[samples.length - 1];
+      let ref = samples[0];
+      for (let i = samples.length - 2; i >= 0; i -= 1) {
+        ref = samples[i];
+        if (latest.t - ref.t >= 40) break;
+      }
+      const dt = latest.t - ref.t;
+      if (dt <= 0) return 0;
+      return (latest.y - ref.y) / dt; // px / ms（下方向が正）
+    };
+
+    const clearTimers = () => {
+      if (snapTimer) {
+        clearTimeout(snapTimer);
+        snapTimer = null;
+      }
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+    };
+
+    const enterDragMode = (clientY) => {
+      clearTimers();
+      mode = 'drag';
+      dragOriginY = clientY;
+      currentOffset = 0;
+      sheetHeight = sheet.getBoundingClientRect().height || 420;
+      blurredInput = false;
+      samples = [];
+      recordSample(clientY);
+      sheet.classList.add('has-entered', 'is-dragging');
+      sheet.classList.remove('is-snapping-back', 'is-dismissing');
+      backdrop.classList.add('is-dragging');
+    };
+
+    const updateDrag = (clientY) => {
+      const dy = Math.max(0, clientY - dragOriginY);
+      currentOffset = dy;
+      recordSample(clientY);
+      sheet.style.transform = `translate3d(0, ${dy}px, 0)`;
+      const fadeRatio = Math.max(0.12, 1 - dy / Math.max(260, sheetHeight * 1.05));
+      backdrop.style.opacity = String(fadeRatio);
+
+      if (!blurredInput && dy >= 28) {
+        const active = document.activeElement;
+        if (active && sheet.contains(active) && typeof active.blur === 'function') {
+          active.blur();
+        }
+        blurredInput = true;
+      }
+    };
+
+    const snapBack = () => {
+      clearTimers();
+      sheet.classList.remove('is-dragging', 'is-dismissing');
+      sheet.classList.add('is-snapping-back');
+      backdrop.classList.remove('is-dragging');
+      sheet.style.transform = 'translate3d(0, 0, 0)';
+      backdrop.style.opacity = '';
+      snapTimer = setTimeout(() => {
+        snapTimer = null;
+        sheet.classList.remove('is-snapping-back');
+        sheet.style.transform = '';
+      }, 250);
+    };
+
+    const dismissWithAnimation = () => {
+      if (isClosing) return;
+      isClosing = true;
+      clearTimers();
+      const exitY = Math.max(sheetHeight + 32, Math.round(window.innerHeight * 0.65));
+      sheet.classList.remove('is-dragging', 'is-snapping-back');
+      sheet.classList.add('is-dismissing');
+      backdrop.classList.remove('is-dragging');
+      sheet.style.transform = `translate3d(0, ${exitY}px, 0)`;
+      backdrop.style.opacity = '0';
+
+      let finished = false;
+      const finalize = () => {
+        if (finished) return;
+        finished = true;
+        clearTimers();
+        this.close();
+      };
+      sheet.addEventListener('transitionend', finalize, { once: true });
+      dismissTimer = setTimeout(finalize, 240);
+    };
+
+    const finishInteraction = (cancelled = false) => {
+      const wasDragging = mode === 'drag';
+      const offset = currentOffset;
+      const velocity = getReleaseVelocity();
+      mode = 'idle';
+      pointerKind = null;
+      currentOffset = 0;
+      samples = [];
+
+      if (!wasDragging || isClosing) return;
+
+      const distanceThreshold = Math.min(100, Math.max(80, Math.round(sheetHeight * 0.22)));
+      const shouldDismiss = !cancelled && (offset >= distanceThreshold || (offset >= 36 && velocity >= 0.45));
+
+      if (shouldDismiss) {
+        dismissWithAnimation();
+      } else {
+        snapBack();
+      }
+    };
+
+    // バックドロップ上のスワイプで Pull-to-refresh や背面スクロールを発火させない
+    const onBackdropTouchMove = (e) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    backdrop.addEventListener('touchmove', onBackdropTouchMove, { passive: false });
+
+    // タッチ操作（スマホ実機：ハンドル・ヘッダー・スクロール最上部ボディすべて対応）
+    const onTouchStart = (e) => {
+      if (isClosing) return;
+      if (e.touches.length !== 1) {
+        if (mode === 'drag') finishInteraction(true);
+        mode = 'idle';
+        return;
+      }
+
+      const touch = e.touches[0];
+      const target = e.target;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      pointerKind = 'touch';
+      startedInHandle = false;
+
+      if (isHandleOrHeaderTarget(target)) {
+        startedInHandle = true;
+        mode = 'pending';
+        return;
+      }
+
+      if (isExcludedTarget(target)) {
+        mode = 'scroll';
+        return;
+      }
+
+      const bodyScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+      if (bodyScrollTop <= 0 && !hasScrolledInnerAncestor(target)) {
+        mode = 'pending';
+      } else {
+        mode = 'scroll';
+      }
+    };
+
+    const onTouchMove = (e) => {
+      if (isClosing || pointerKind !== 'touch') return;
+      if (e.touches.length !== 1) {
+        if (mode === 'drag') finishInteraction(true);
+        return;
+      }
+
+      const touch = e.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (mode === 'pending') {
+        if (startedInHandle) {
+          if (e.cancelable) e.preventDefault();
+          if (dy >= 3) {
+            enterDragMode(startY);
+            updateDrag(touch.clientY);
+          }
+          return;
+        }
+
+        if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+        const bodyScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+        if (dy > 0 && Math.abs(dy) >= Math.abs(dx) * 1.1 && bodyScrollTop <= 0) {
+          if (e.cancelable) e.preventDefault();
+          enterDragMode(touch.clientY);
+          updateDrag(touch.clientY);
+        } else if (dy < -2 || Math.abs(dx) > Math.abs(dy) * 1.15 || bodyScrollTop > 0) {
+          mode = 'scroll';
+        }
+        return;
+      }
+
+      if (mode === 'drag') {
+        if (e.cancelable) e.preventDefault();
+        updateDrag(touch.clientY);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (pointerKind !== 'touch') return;
+      startedInHandle = false;
+      finishInteraction(false);
+    };
+
+    const onTouchCancel = () => {
+      if (pointerKind !== 'touch') return;
+      startedInHandle = false;
+      finishInteraction(true);
+    };
+
+    sheet.addEventListener('touchstart', onTouchStart, { passive: true });
+    sheet.addEventListener('touchmove', onTouchMove, { passive: false });
+    sheet.addEventListener('touchend', onTouchEnd, { passive: true });
+    sheet.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    // マウス操作（PC / DevTools 用：ハンドル・ヘッダーを下にドラッグして閉じる）
+    const onMouseDown = (e) => {
+      if (isClosing || e.button !== 0) return;
+      if (!isHandleOrHeaderTarget(e.target)) return;
+      pointerKind = 'mouse';
+      startedInHandle = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      mode = 'pending';
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    };
+
+    const onMouseMove = (e) => {
+      if (pointerKind !== 'mouse') return;
+      if (mode === 'pending') {
+        const dy = e.clientY - startY;
+        if (dy >= 3) {
+          e.preventDefault();
+          enterDragMode(startY);
+          updateDrag(e.clientY);
+        }
+        return;
+      }
+      if (mode !== 'drag') return;
+      e.preventDefault();
+      updateDrag(e.clientY);
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (pointerKind !== 'mouse') return;
+      startedInHandle = false;
+      finishInteraction(false);
+    };
+
+    sheet.addEventListener('mousedown', onMouseDown);
+
+    // Escape キーでも安全に閉じられるようにする
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !document.querySelector('.lightbox-overlay.is-open')) {
+        this.close();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      clearTimers();
+      sheet.removeEventListener('animationend', onEnterAnimEnd);
+      backdrop.removeEventListener('touchmove', onBackdropTouchMove);
+      sheet.removeEventListener('touchstart', onTouchStart);
+      sheet.removeEventListener('touchmove', onTouchMove);
+      sheet.removeEventListener('touchend', onTouchEnd);
+      sheet.removeEventListener('touchcancel', onTouchCancel);
+      sheet.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }
 
   /**
@@ -739,7 +1107,7 @@ export class ModalManager {
 
           previewSlot.innerHTML = `
             <div class="cover-editor-wrap">
-              <div class="cover-preview-box is-interactive" id="bike-cover-stage" title="ドラッグで表示位置を調整">
+              <div class="cover-preview-box is-interactive" id="bike-cover-stage" data-no-sheet-drag title="ドラッグで表示位置を調整">
                 ${
                   activeUrl
                     ? `<img class="cover-preview-img" src="${escapeHtml(activeUrl)}" alt="カバー画像プレビュー" style="${getImgTransformStyle()}" draggable="false" />`

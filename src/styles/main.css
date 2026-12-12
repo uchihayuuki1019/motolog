@@ -66,8 +66,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+html.modal-open,
 body.modal-open {
   overflow: hidden;
+  overscroll-behavior-y: none;
 }
 
 button,
@@ -3757,6 +3759,8 @@ input[type="number"] {
   position: fixed;
   inset: 0;
   z-index: 60;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 .modal-root.is-open {
@@ -3770,6 +3774,12 @@ input[type="number"] {
   inset: 0;
   background: rgba(15, 23, 42, 0.56);
   backdrop-filter: blur(2px);
+  touch-action: none;
+  transition: opacity 0.22s ease;
+}
+
+.modal-backdrop.is-dragging {
+  transition: none;
 }
 
 .modal-sheet {
@@ -3784,6 +3794,29 @@ input[type="number"] {
   flex-direction: column;
   box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.22);
   animation: sheetSlideUp 0.2s ease-out;
+  overscroll-behavior-y: contain;
+  will-change: transform;
+}
+
+.modal-sheet.has-entered {
+  animation: none;
+}
+
+.modal-sheet.is-dragging {
+  animation: none !important;
+  transition: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.modal-sheet.is-snapping-back {
+  animation: none !important;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-sheet.is-dismissing {
+  animation: none !important;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 1, 1);
 }
 
 @keyframes sheetSlideUp {
@@ -3797,13 +3830,34 @@ input[type="number"] {
   }
 }
 
+.modal-handle-zone {
+  padding: 10px 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+}
+
+.modal-handle-zone:active,
+.modal-sheet.is-dragging .modal-handle-zone,
+.modal-sheet.is-dragging .modal-header {
+  cursor: grabbing;
+}
+
 .modal-handle {
-  width: 40px;
+  width: 42px;
   height: 4px;
   border-radius: 999px;
   background: #cbd5e1;
-  margin: 10px auto 2px;
   flex-shrink: 0;
+  transition: background-color 0.15s ease, width 0.15s ease;
+}
+
+.modal-sheet.is-dragging .modal-handle {
+  background: #94a3b8;
+  width: 50px;
 }
 
 .modal-header {
@@ -3811,8 +3865,10 @@ input[type="number"] {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 18px 12px;
+  padding: 6px 18px 12px;
   border-bottom: 1px solid var(--border-subtle);
+  touch-action: none;
+  cursor: grab;
 }
 
 .modal-title {
@@ -3842,6 +3898,8 @@ input[type="number"] {
 .modal-body {
   padding: 14px 18px calc(22px + var(--safe-bottom));
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -3856,6 +3914,13 @@ input[type="number"] {
   background: rgba(2, 6, 23, 0.96);
   color: #ffffff;
   flex-direction: column;
+  overscroll-behavior: contain;
+  touch-action: none;
+  transition: background-color 0.2s ease;
+}
+
+.lightbox-overlay.is-dragging {
+  transition: none;
 }
 
 .lightbox-overlay.is-open {
@@ -3867,6 +3932,7 @@ input[type="number"] {
   align-items: center;
   justify-content: space-between;
   padding: calc(12px + var(--safe-top)) 16px 10px;
+  touch-action: none;
 }
 
 .lightbox-counter {
@@ -3899,6 +3965,7 @@ input[type="number"] {
   align-items: center;
   justify-content: center;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 10px;
 }
 
@@ -3908,6 +3975,15 @@ input[type="number"] {
   justify-content: center;
   max-width: 100%;
   max-height: 100%;
+  will-change: transform;
+}
+
+.lightbox-img-wrap.is-snapping-back {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lightbox-img-wrap.is-dismissing {
+  transition: transform 0.2s cubic-bezier(0.4, 0, 1, 1), opacity 0.2s ease;
 }
 
 .lightbox-img {
