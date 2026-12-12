@@ -45,6 +45,11 @@ function normalizeSettingsObject(raw = {}, fallback = null) {
     raw?.summary_currency ?? fallback?.summary_currency,
     home_currencies[0] || 'JPY'
   );
+  const normalizeGroupOrder = (val, fb) => {
+    if (val === 'car_first' || val === 'bike_first') return val;
+    if (fb === 'car_first' || fb === 'bike_first') return fb;
+    return 'bike_first';
+  };
   return {
     ntd_to_jpy_rate: exchange_rates.NTD,
     exchange_rates,
@@ -52,6 +57,14 @@ function normalizeSettingsObject(raw = {}, fallback = null) {
     rate_updated_at: raw?.rate_updated_at ?? fallback?.rate_updated_at ?? null,
     rate_source: (raw?.rate_source || fallback?.rate_source) === 'api' ? 'api' : 'manual',
     summary_currency,
+    owned_vehicle_group_order: normalizeGroupOrder(
+      raw?.owned_vehicle_group_order,
+      fallback?.owned_vehicle_group_order
+    ),
+    rental_vehicle_group_order: normalizeGroupOrder(
+      raw?.rental_vehicle_group_order,
+      fallback?.rental_vehicle_group_order
+    ),
   };
 }
 
@@ -104,6 +117,8 @@ function createInitialDemoData() {
       rate_updated_at: new Date(now - 2 * day).toISOString(),
       rate_source: 'manual',
       summary_currency: 'JPY',
+      owned_vehicle_group_order: 'bike_first',
+      rental_vehicle_group_order: 'bike_first',
     },
     bikes: [
       {
@@ -899,6 +914,15 @@ function isMissingOwnedDateColumnError(error) {
   );
 }
 
+function isMissingSortOrderColumnError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /sort_order/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
 const ALLOWED_VEHICLE_CATEGORIES = new Set([
   'scooter',
   'sport_naked',
@@ -973,6 +997,9 @@ function buildBikePayload(input, extra = {}) {
     oil_filter_code: (input.oil_filter_code || '').trim(),
     wiper_size: (input.wiper_size || '').trim(),
     tires_info: normalizeTiresInfo(input.tires_info),
+    ...(input.sort_order !== undefined && Number.isFinite(Number(input.sort_order))
+      ? { sort_order: Math.round(Number(input.sort_order)) }
+      : {}),
     ...extra,
   };
 }
@@ -1014,13 +1041,22 @@ export class MotoRepository {
     const client = await getSupabaseClient();
     const userId = this.user.id;
 
-    const [settingsRes, bikesRes, fuelRes, maintRes, tripRes] = await Promise.all([
+    const [settingsRes, bikesResInitial, fuelRes, maintRes, tripRes] = await Promise.all([
       client.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
-      client.from('bikes').select('*').order('created_at', { ascending: true }),
+      client
+        .from('bikes')
+        .select('*')
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
       client.from('fuel_logs').select('*').order('recorded_at', { ascending: false }),
       client.from('maintenance_logs').select('*').order('recorded_at', { ascending: false }),
       client.from('trip_logs').select('*').order('start_date', { ascending: false }),
     ]);
+
+    let bikesRes = bikesResInitial;
+    if (bikesRes.error && isMissingSortOrderColumnError(bikesRes.error)) {
+      bikesRes = await client.from('bikes').select('*').order('created_at', { ascending: true });
+    }
 
     if (bikesRes.error) throw bikesRes.error;
     if (fuelRes.error) throw fuelRes.error;
@@ -1112,6 +1148,8 @@ export class MotoRepository {
       rate_updated_at: merged.rate_updated_at || new Date().toISOString(),
       rate_source: merged.rate_source || 'manual',
       summary_currency: merged.summary_currency,
+      owned_vehicle_group_order: merged.owned_vehicle_group_order,
+      rental_vehicle_group_order: merged.rental_vehicle_group_order,
     };
 
     let { data, error } = await client
@@ -1120,12 +1158,34 @@ export class MotoRepository {
       .select()
       .single();
 
-    // 多通貨SQL未実行環境でもエラーで落とさない安全フォールバック
+    // 追加カラムSQL未実行環境でもエラーで落とさない安全フォールバック
     if (error) {
       const msg = String(error?.message || error?.details || '');
       const code = String(error?.code || '');
+      const isGroupOrderMissing =
+        /owned_vehicle_group_order|rental_vehicle_group_order/i.test(msg) &&
+        (code === '42703' || code === 'PGRST204');
+      if (isGroupOrderMissing) {
+        const {
+          owned_vehicle_group_order: _o,
+          rental_vehicle_group_order: _r,
+          ...withoutGroupOrder
+        } = payload;
+        const retryGroup = await client
+          .from('user_settings')
+          .upsert(withoutGroupOrder, { onConflict: 'user_id' })
+          .select()
+          .single();
+        if (!retryGroup.error) {
+          const combined = { ...retryGroup.data, ...merged };
+          saveCachedSettings(combined);
+          return combined;
+        }
+        error = retryGroup.error;
+      }
+
       const isSchemaMismatch =
-        /exchange_rates|home_currencies|summary_currency/i.test(msg) ||
+        /exchange_rates|home_currencies|summary_currency|owned_vehicle_group_order|rental_vehicle_group_order/i.test(msg) ||
         code === '42703' ||
         code === 'PGRST204' ||
         code === '23514';
@@ -1192,14 +1252,23 @@ export class MotoRepository {
       .select()
       .single();
 
-    if (error && isMissingOwnedDateColumnError(error)) {
-      const { owned_start_date, owned_end_date, ...rest } = payload;
-      const fallbackRental = { ...(rest.rental_info || {}) };
-      if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
-      if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+    if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+      const rest = { ...payload };
+      if (isMissingSortOrderColumnError(error)) {
+        delete rest.sort_order;
+      }
+      if (isMissingOwnedDateColumnError(error)) {
+        const { owned_start_date, owned_end_date } = rest;
+        delete rest.owned_start_date;
+        delete rest.owned_end_date;
+        const fallbackRental = { ...(rest.rental_info || {}) };
+        if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+        if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+        rest.rental_info = fallbackRental;
+      }
       const retry = await client
         .from('bikes')
-        .insert({ ...rest, rental_info: fallbackRental, user_id: this.user.id })
+        .insert({ ...rest, user_id: this.user.id })
         .select()
         .single();
       data = retry.data;
@@ -1255,14 +1324,23 @@ export class MotoRepository {
       .select()
       .single();
 
-    if (error && isMissingOwnedDateColumnError(error)) {
-      const { owned_start_date, owned_end_date, ...rest } = payload;
-      const fallbackRental = { ...(rest.rental_info || {}) };
-      if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
-      if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+    if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+      const rest = { ...payload };
+      if (isMissingSortOrderColumnError(error)) {
+        delete rest.sort_order;
+      }
+      if (isMissingOwnedDateColumnError(error)) {
+        const { owned_start_date, owned_end_date } = rest;
+        delete rest.owned_start_date;
+        delete rest.owned_end_date;
+        const fallbackRental = { ...(rest.rental_info || {}) };
+        if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+        if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+        rest.rental_info = fallbackRental;
+      }
       const retry = await client
         .from('bikes')
-        .update({ ...rest, rental_info: fallbackRental })
+        .update(rest)
         .eq('id', id)
         .select()
         .single();
@@ -1281,6 +1359,61 @@ export class MotoRepository {
       await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingPhotoUrl]);
     }
     return hydrateBikeOwnershipDates(data);
+  }
+
+  /**
+   * 複数車両の sort_order を一括保存する（並び替えモーダル用）
+   * @param {Array<{ id: string, sort_order: number }>} orderEntries
+   */
+  async saveBikesSortOrder(orderEntries = []) {
+    const cleanEntries = (orderEntries || [])
+      .filter((entry) => entry && entry.id)
+      .map((entry) => ({
+        id: String(entry.id),
+        sort_order: Math.max(0, Math.round(Number(entry.sort_order) || 0)),
+      }));
+    if (cleanEntries.length === 0) return { updated: [], missingColumn: false };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const orderMap = new Map(cleanEntries.map((e) => [e.id, e.sort_order]));
+      const nowIso = new Date().toISOString();
+      const updated = [];
+      db.bikes = (db.bikes || []).map((b) => {
+        if (!orderMap.has(String(b.id))) return b;
+        const next = { ...b, sort_order: orderMap.get(String(b.id)), updated_at: nowIso };
+        updated.push(next);
+        return next;
+      });
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bikes');
+      return { updated, missingColumn: false };
+    }
+
+    const client = await getSupabaseClient();
+    const results = await Promise.all(
+      cleanEntries.map((entry) =>
+        client
+          .from('bikes')
+          .update({ sort_order: entry.sort_order })
+          .eq('id', entry.id)
+          .select()
+          .single()
+      )
+    );
+
+    const firstError = results.find((r) => r.error)?.error;
+    if (firstError) {
+      if (isMissingSortOrderColumnError(firstError)) {
+        return { updated: [], missingColumn: true };
+      }
+      throw firstError;
+    }
+
+    return {
+      updated: results.map((r) => hydrateBikeOwnershipDates(r.data)).filter(Boolean),
+      missingColumn: false,
+    };
   }
 
   /**

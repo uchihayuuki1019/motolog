@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=35';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=35';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=35';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=36';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=36';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=36';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=35';
-import { ModalManager } from './ui/modals.js?v=35';
+import { PhotoLightbox } from './ui/lightbox.js?v=36';
+import { ModalManager } from './ui/modals.js?v=36';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=35';
+} from './utils/bikeKnowledge.js?v=36';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=35';
+} from './utils/currency.js?v=36';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=35';
+} from './utils/fuelCalculator.js?v=36';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -156,6 +156,8 @@ function syncActiveBikeTheme() {
       if (activeTrip) {
         themeBike = state.bikes.find((b) => b.id === activeTrip.bike_id) || null;
       }
+    } else if (state.tripFilterBikeId === '__rental__') {
+      themeBike = getVehiclesByOwnership('rental')[0] || null;
     } else if (state.tripFilterBikeId && state.tripFilterBikeId !== 'all') {
       themeBike = state.bikes.find((b) => b.id === state.tripFilterBikeId) || null;
     }
@@ -164,14 +166,55 @@ function syncActiveBikeTheme() {
   applyThemeColor(activeBike?.theme_color || 'orange');
 }
 
-function getVehiclesByOwnership(ownershipTab) {
+function compareBikesInGroup(a, b) {
+  const orderA = Number.isFinite(Number(a?.sort_order)) ? Number(a.sort_order) : 0;
+  const orderB = Number.isFinite(Number(b?.sort_order)) ? Number(b.sort_order) : 0;
+  if (orderA !== orderB) return orderA - orderB;
+  const timeA = new Date(a?.created_at || 0).getTime();
+  const timeB = new Date(b?.created_at || 0).getTime();
+  if (timeA !== timeB) return timeA - timeB;
+  return String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+}
+
+function getVehicleGroupOrder(ownershipTab) {
+  const isRental = ownershipTab === 'rental';
+  const raw = isRental
+    ? state.settings?.rental_vehicle_group_order
+    : state.settings?.owned_vehicle_group_order;
+  return raw === 'car_first' ? 'car_first' : 'bike_first';
+}
+
+function getVehicleGroupsByOwnership(ownershipTab) {
   const isRental = ownershipTab === 'rental';
   const filtered = state.bikes.filter((b) =>
     isRental ? b.ownership_type === 'rental' : b.ownership_type !== 'rental'
   );
-  const motos = filtered.filter((b) => b.vehicle_type !== 'car');
-  const cars = filtered.filter((b) => b.vehicle_type === 'car');
-  return [...motos, ...cars];
+  const motos = filtered.filter((b) => b.vehicle_type !== 'car').sort(compareBikesInGroup);
+  const cars = filtered.filter((b) => b.vehicle_type === 'car').sort(compareBikesInGroup);
+  const groupOrder = getVehicleGroupOrder(ownershipTab);
+  const ordered = groupOrder === 'car_first' ? [...cars, ...motos] : [...motos, ...cars];
+  return { motos, cars, groupOrder, ordered };
+}
+
+function getVehiclesByOwnership(ownershipTab) {
+  return getVehicleGroupsByOwnership(ownershipTab).ordered;
+}
+
+function getNextSortOrderForGroup(ownershipType, vehicleType, excludeBikeId = null) {
+  const isRental = ownershipType === 'rental';
+  const isCar = vehicleType === 'car';
+  const peers = state.bikes.filter((b) => {
+    if (excludeBikeId && b.id === excludeBikeId) return false;
+    const bRental = b.ownership_type === 'rental';
+    const bCar = b.vehicle_type === 'car';
+    return bRental === isRental && bCar === isCar;
+  });
+  if (peers.length === 0) return 0;
+  const maxOrder = peers.reduce((max, b) => {
+    const val = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 0;
+    return Math.max(max, val);
+  }, -1);
+  return maxOrder + 1;
 }
 
 function showToast(message, type = 'info') {
@@ -797,11 +840,10 @@ function buildGarageViewHtml() {
     .map((b) => {
       const bTheme = getThemeColorMeta(b.theme_color);
       const dotBg = getThemeDotBackground(bTheme);
-      const prefix = b.vehicle_type === 'car' ? '🚗 ' : '';
       return `
       <button type="button" class="bike-pill ${b.id === activeBike.id ? 'is-active' : ''}" data-select-bike="${escapeHtml(b.id)}">
         <span class="bike-pill-dot" style="background:${dotBg}"></span>
-        <span>${prefix}${escapeHtml(b.name)}</span>
+        <span>${escapeHtml(b.name)}</span>
       </button>
     `;
     })
@@ -2152,8 +2194,12 @@ function buildSummaryViewHtml() {
       : activeOtherSource
     : activeSlot;
 
+  const orderedBikesForSummary = [
+    ...getVehiclesByOwnership('owned'),
+    ...getVehiclesByOwnership('rental'),
+  ];
   const summary = calculateOverallSummary(
-    state.bikes,
+    orderedBikesForSummary,
     state.fuelLogs,
     state.maintenanceLogs,
     targetCurrency,
@@ -2329,7 +2375,7 @@ function buildSummaryViewHtml() {
                     <div style="min-width:0;flex:1;">
                       <h3 class="summary-bike-name">
                         <span class="bike-pill-dot" style="background:${getThemeDotBackground(getThemeColorMeta(item.bike.theme_color))};margin-right:5px;vertical-align:middle;"></span>
-                        ${item.bike.vehicle_type === 'car' ? '🚗 ' : ''}${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
+                        ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
                       </h3>
                       <div class="log-meta-strip" style="margin-top:3px;">
                         <span class="log-tag">${origMeta.flag} ${origMeta.shortLabel}</span>
@@ -2477,8 +2523,7 @@ function buildTripDetailViewHtml(trip) {
   const bikeTheme = getThemeColorMeta(bike?.theme_color);
   const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
   const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
-  const vehicleIcon =
-    bike?.ownership_type === 'rental' ? '🔑 ' : bike?.vehicle_type === 'car' ? '🚗 ' : '🏍️ ';
+  const vehicleIcon = '';
   const bikeDisplayName = bike
     ? `${bike.manufacturer ? `${bike.manufacturer} ` : ''}${bike.name}`
     : '削除済み車両';
@@ -2876,39 +2921,60 @@ function buildTripsViewHtml() {
     state.activeTripId = null;
   }
 
-  // 一覧画面：車両ごとの絞り込みピルバー
-  const allVehiclesOrdered = [
-    ...getVehiclesByOwnership('owned'),
-    ...getVehiclesByOwnership('rental'),
-  ];
-  const filterBikeId =
-    state.tripFilterBikeId !== 'all' && state.bikes.some((b) => b.id === state.tripFilterBikeId)
-      ? state.tripFilterBikeId
-      : 'all';
+  // 一覧画面：所有車両は設定した並び順で表示し、レンタル車両はまとめて1つのアイコンに集約
+  const ownedVehiclesOrdered = getVehiclesByOwnership('owned');
+  const rentalVehiclesOrdered = getVehiclesByOwnership('rental');
+  const rentalBikeIdSet = new Set(rentalVehiclesOrdered.map((b) => b.id));
+
+  let filterBikeId = 'all';
+  if (state.tripFilterBikeId === '__rental__' && rentalVehiclesOrdered.length > 0) {
+    filterBikeId = '__rental__';
+  } else if (
+    state.tripFilterBikeId !== 'all' &&
+    ownedVehiclesOrdered.some((b) => b.id === state.tripFilterBikeId)
+  ) {
+    filterBikeId = state.tripFilterBikeId;
+  }
 
   const tripCountByBike = new Map();
+  let rentalTripCount = 0;
   for (const t of state.tripLogs) {
     tripCountByBike.set(t.bike_id, (tripCountByBike.get(t.bike_id) || 0) + 1);
+    if (rentalBikeIdSet.has(t.bike_id)) {
+      rentalTripCount += 1;
+    }
   }
 
   const filterPillsHtml = [
     `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all">🗺️ すべて (${state.tripLogs.length})</button>`,
-    ...allVehiclesOrdered.map((b) => {
+    ...ownedVehiclesOrdered.map((b) => {
       const bTheme = getThemeColorMeta(b.theme_color);
       const dotBg = getThemeDotBackground(bTheme);
-      const prefix = b.ownership_type === 'rental' ? '🔑 ' : b.vehicle_type === 'car' ? '🚗 ' : '';
       const cnt = tripCountByBike.get(b.id) || 0;
       return `
         <button type="button" class="bike-pill ${filterBikeId === b.id ? 'is-active' : ''}" data-trip-filter="${escapeHtml(b.id)}">
           <span class="bike-pill-dot" style="background:${dotBg}"></span>
-          <span>${prefix}${escapeHtml(b.name)} (${cnt})</span>
+          <span>${escapeHtml(b.name)} (${cnt})</span>
         </button>
       `;
     }),
+    ...(rentalVehiclesOrdered.length > 0
+      ? [
+          `
+        <button type="button" class="bike-pill ${filterBikeId === '__rental__' ? 'is-active' : ''}" data-trip-filter="__rental__">
+          <span>レンタル (${rentalTripCount})</span>
+        </button>
+      `,
+        ]
+      : []),
   ].join('');
 
   const filteredTrips = [...state.tripLogs]
-    .filter((t) => (filterBikeId === 'all' ? true : t.bike_id === filterBikeId))
+    .filter((t) => {
+      if (filterBikeId === 'all') return true;
+      if (filterBikeId === '__rental__') return rentalBikeIdSet.has(t.bike_id);
+      return t.bike_id === filterBikeId;
+    })
     .sort((a, b) => {
       const dCmp = String(b.start_date || '').localeCompare(String(a.start_date || ''));
       if (dCmp !== 0) return dCmp;
@@ -2934,8 +3000,7 @@ function buildTripsViewHtml() {
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
             const firstSpotWithPhoto = stats.spots.find((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
             const cardPhotoUrl = firstSpotWithPhoto ? getResolvedPhotoUrl(firstSpotWithPhoto.photo_path) : '';
-            const vehiclePrefix =
-              bike?.ownership_type === 'rental' ? '🔑 ' : bike?.vehicle_type === 'car' ? '🚗 ' : '';
+            const vehiclePrefix = '';
 
             return `
               <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : ''}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
@@ -3089,13 +3154,16 @@ function buildBikesManageViewHtml() {
     ? calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs)
     : null;
 
-  const ownedList = state.bikes.filter((b) => b.ownership_type !== 'rental');
-  const rentalList = state.bikes.filter((b) => b.ownership_type === 'rental');
+  const ownedGroups = getVehicleGroupsByOwnership('owned');
+  const rentalGroups = getVehicleGroupsByOwnership('rental');
+  const ownedList = ownedGroups.ordered;
+  const rentalList = rentalGroups.ordered;
   const activeTab = state.bikesManageTab === 'rental' ? 'rental' : 'owned';
-  const currentGroup = activeTab === 'rental' ? rentalList : ownedList;
+  const activeGroups = activeTab === 'rental' ? rentalGroups : ownedGroups;
 
-  const motoList = currentGroup.filter((b) => b.vehicle_type !== 'car');
-  const carList = currentGroup.filter((b) => b.vehicle_type === 'car');
+  const motoList = activeGroups.motos;
+  const carList = activeGroups.cars;
+  const groupOrder = activeGroups.groupOrder;
 
   const activeBannerHtml =
     activeBike && activeCoverUrl
@@ -3163,8 +3231,15 @@ function buildBikesManageViewHtml() {
         <span class="tab-count">${rentalList.length}</span>
       </button>
     </div>
-    ${motoSectionHtml}
-    ${carSectionHtml}
+    <div class="manage-sort-bar">
+      <span class="manage-sort-status">
+        ${activeTab === 'rental' ? 'レンタル / 代車' : '所有車両'}の表示順：<strong>${groupOrder === 'car_first' ? '車先頭' : 'バイク先頭'}</strong>
+      </span>
+      <button type="button" class="manage-sort-btn" data-action="sort-vehicles">
+        <span>⇅ 並び替え</span>
+      </button>
+    </div>
+    ${groupOrder === 'car_first' ? `${carSectionHtml}${motoSectionHtml}` : `${motoSectionHtml}${carSectionHtml}`}
   `;
 }
 
@@ -3772,6 +3847,13 @@ function bindMainEvents() {
     btn.addEventListener('click', () => createTripFromActiveRental());
   });
 
+  // 車両管理タブの「並び替え」ボタン（選択中の所有車両 / レンタル・代車を並び替え）
+  appRoot.querySelectorAll('[data-action="sort-vehicles"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openVehicleSortEditor(state.bikesManageTab === 'rental' ? 'rental' : 'owned');
+    });
+  });
+
   // 車両管理タブの「所有車両 / レンタル・代車」切替
   appRoot.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4336,7 +4418,18 @@ function openBikeEditor(bike, defaults = {}) {
     onCancelTheme: () => syncActiveBikeTheme(),
     onSave: async (payload, photoOptions = {}) => {
       if (bike) {
-        const updated = await repo.updateBike(bike.id, payload, photoOptions);
+        const groupChanged =
+          (bike.ownership_type === 'rental') !== (payload.ownership_type === 'rental') ||
+          (bike.vehicle_type === 'car') !== (payload.vehicle_type === 'car');
+        const nextPayload = {
+          ...payload,
+          sort_order: groupChanged
+            ? getNextSortOrderForGroup(payload.ownership_type, payload.vehicle_type, bike.id)
+            : Number.isFinite(Number(bike.sort_order))
+              ? Number(bike.sort_order)
+              : 0,
+        };
+        const updated = await repo.updateBike(bike.id, nextPayload, photoOptions);
         upsertById(state.bikes, updated);
         if (updated.id === state.activeBikeId) {
           state.garageOwnershipTab = updated.ownership_type === 'rental' ? 'rental' : 'owned';
@@ -4344,7 +4437,11 @@ function openBikeEditor(bike, defaults = {}) {
         await hydratePhotoUrls();
         showToast(`「${updated.name}」を更新しました`, 'success');
       } else {
-        const created = await repo.createBike(payload, photoOptions);
+        const nextPayload = {
+          ...payload,
+          sort_order: getNextSortOrderForGroup(payload.ownership_type, payload.vehicle_type),
+        };
+        const created = await repo.createBike(nextPayload, photoOptions);
         upsertById(state.bikes, created);
         state.activeBikeId = created.id;
         state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
@@ -4365,6 +4462,47 @@ function openBikeEditor(bike, defaults = {}) {
       }
       ensureActiveBikeSelected();
       showToast(`「${target.name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+function openVehicleSortEditor(ownershipType = 'owned') {
+  const isRental = ownershipType === 'rental';
+  const { motos, cars, groupOrder } = getVehicleGroupsByOwnership(ownershipType);
+
+  modals.openVehicleSortModal({
+    ownershipType,
+    initialGroupOrder: groupOrder,
+    motos,
+    cars,
+    onSave: async ({ groupOrder: nextGroupOrder, bikeIds, carIds }) => {
+      const settingKey = isRental ? 'rental_vehicle_group_order' : 'owned_vehicle_group_order';
+      const savedSettings = await repo.saveSettings({ [settingKey]: nextGroupOrder });
+      state.settings = savedSettings;
+
+      const orderEntries = [
+        ...bikeIds.map((id, idx) => ({ id, sort_order: idx })),
+        ...carIds.map((id, idx) => ({ id, sort_order: idx })),
+      ];
+      const { updated, missingColumn } = await repo.saveBikesSortOrder(orderEntries);
+
+      if (missingColumn) {
+        // SQL未実行時でも現在の画面表示には即時反映し、SQL実行を案内する
+        const orderMap = new Map(orderEntries.map((e) => [e.id, e.sort_order]));
+        state.bikes = state.bikes.map((b) =>
+          orderMap.has(String(b.id)) ? { ...b, sort_order: orderMap.get(String(b.id)) } : b
+        );
+        showToast(
+          '画面に反映しました（他端末へ同期するには Supabase で sort_order 追加SQLを実行してください）',
+          'warn'
+        );
+      } else {
+        for (const u of updated) {
+          upsertById(state.bikes, u);
+        }
+        showToast('車両の並び順を保存しました', 'success');
+      }
       render();
     },
   });
@@ -4760,9 +4898,14 @@ function openTripEditor(trip) {
     ...getVehiclesByOwnership('owned'),
     ...getVehiclesByOwnership('rental'),
   ];
+  const rentalFirstId = getVehiclesByOwnership('rental')[0]?.id || '';
   const defaultBikeId =
     trip?.bike_id ||
-    (state.tripFilterBikeId !== 'all' ? state.tripFilterBikeId : state.activeBikeId) ||
+    (state.tripFilterBikeId === '__rental__'
+      ? rentalFirstId
+      : state.tripFilterBikeId !== 'all'
+        ? state.tripFilterBikeId
+        : state.activeBikeId) ||
     orderedVehicles[0]?.id ||
     '';
 

@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=35';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=36';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -4510,6 +4510,357 @@ export class ModalManager {
             }
           });
         }
+      },
+    });
+  }
+
+  /**
+   * 車両並び替えモーダル（所有車両 / レンタル・代車 共通）
+   * - 上部セグメントで「バイク先頭 / 車先頭」を切り替え
+   * - 各行の3本線ドラッグハンドル（≡）でグループ内の表示順をドラッグ＆ドロップで並び替え
+   */
+  openVehicleSortModal({
+    ownershipType = 'owned',
+    initialGroupOrder = 'bike_first',
+    motos = [],
+    cars = [],
+    onSave,
+  }) {
+    const isRental = ownershipType === 'rental';
+    const scopeLabel = isRental ? 'レンタル / 代車' : '所有車両';
+    let selectedGroupOrder = initialGroupOrder === 'car_first' ? 'car_first' : 'bike_first';
+    let isSubmitting = false;
+
+    const getDotBg = (theme) => {
+      const start = theme?.swatch || theme?.accent || '#f97316';
+      const end = theme?.swatchEnd || (theme?.isLightHero ? '#cbd5e1' : theme?.heroStart || '#0f172a');
+      return `linear-gradient(135deg, ${start} 0%, ${end} 100%)`;
+    };
+
+    const buildGroupItemsHtml = (list, groupKey) => {
+      if (!list.length) {
+        return `<div class="sort-group-empty">${isRental ? 'レンタル / 代車の' : ''}${groupKey === 'car' ? '車' : 'バイク'}はまだ登録されていません</div>`;
+      }
+      const canDrag = list.length > 1;
+      return `
+        <div class="sort-vehicle-list" data-sort-list="${groupKey}">
+          ${list
+            .map((b, idx) => {
+              const theme = getThemeColorMeta(b.theme_color);
+              const subParts = [];
+              if ((b.manufacturer || '').trim()) subParts.push(b.manufacturer.trim());
+              if (b.displacement_cc) subParts.push(`${formatNumber(b.displacement_cc)}cc`);
+              return `
+                <div class="sort-vehicle-item" data-bike-id="${escapeHtml(b.id)}">
+                  <span class="sort-rank-badge" data-sort-rank>${idx + 1}</span>
+                  <span class="bike-pill-dot" style="background:${getDotBg(theme)}"></span>
+                  <div class="sort-vehicle-info">
+                    <span class="sort-vehicle-name">${escapeHtml(b.name)}</span>
+                    ${subParts.length > 0 ? `<span class="sort-vehicle-sub">${escapeHtml(subParts.join(' • '))}</span>` : ''}
+                  </div>
+                  <div class="sort-drag-handle ${canDrag ? '' : 'is-disabled'}"
+                    data-sort-handle
+                    data-no-sheet-drag
+                    role="button"
+                    tabindex="${canDrag ? '0' : '-1'}"
+                    aria-label="${escapeHtml(b.name)}を上下にドラッグして並び替え">
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path d="M3.5 5.5H16.5M3.5 10H16.5M3.5 14.5H16.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                    </svg>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    };
+
+    const bikeGroupHtml = `
+      <section class="sort-group-section" id="sort-group-bike" data-group-key="bike">
+        <div class="sort-group-header">
+          <span class="sort-group-title">🏍️ バイク（${motos.length}台）</span>
+          ${motos.length > 1 ? '<span class="sort-group-hint">≡ を上下にドラッグ</span>' : ''}
+        </div>
+        ${buildGroupItemsHtml(motos, 'bike')}
+      </section>
+    `;
+
+    const carGroupHtml = `
+      <section class="sort-group-section" id="sort-group-car" data-group-key="car">
+        <div class="sort-group-header">
+          <span class="sort-group-title">🚗 車（${cars.length}台）</span>
+          ${cars.length > 1 ? '<span class="sort-group-hint">≡ を上下にドラッグ</span>' : ''}
+        </div>
+        ${buildGroupItemsHtml(cars, 'car')}
+      </section>
+    `;
+
+    this._openShell({
+      title: `⇅ ${scopeLabel}の並び替え`,
+      subtitle: 'グループ順の切り替えと、右端の ≡ ハンドルをドラッグして順番を変更できます',
+      bodyHtml: `
+        <form id="vehicle-sort-form" class="form-stack">
+          <div class="field">
+            <label>グループの表示順（${escapeHtml(scopeLabel)}）</label>
+            <div class="segment-group" role="radiogroup" aria-label="グループ表示順">
+              <label class="segment-option">
+                <input type="radio" name="group_order" value="bike_first" ${selectedGroupOrder === 'bike_first' ? 'checked' : ''} />
+                <span>🏍️ バイク先頭</span>
+              </label>
+              <label class="segment-option">
+                <input type="radio" name="group_order" value="car_first" ${selectedGroupOrder === 'car_first' ? 'checked' : ''} />
+                <span>🚗 車先頭</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="sort-groups-container" id="sort-groups-container">
+            ${selectedGroupOrder === 'car_first' ? `${carGroupHtml}${bikeGroupHtml}` : `${bikeGroupHtml}${carGroupHtml}`}
+          </div>
+
+          <div class="form-error" id="vehicle-sort-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" data-modal-close>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-grow" id="vehicle-sort-submit">この並び順を保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#vehicle-sort-form');
+        const container = root.querySelector('#sort-groups-container');
+        const bikeSection = root.querySelector('#sort-group-bike');
+        const carSection = root.querySelector('#sort-group-car');
+        const bodyEl = root.querySelector('.modal-body');
+        const errEl = root.querySelector('#vehicle-sort-error');
+        const submitBtn = root.querySelector('#vehicle-sort-submit');
+
+        root.querySelectorAll('#vehicle-sort-form [data-modal-close]').forEach((btn) => {
+          btn.addEventListener('click', () => this.close());
+        });
+
+        const syncGroupOrderDom = () => {
+          if (!container || !bikeSection || !carSection) return;
+          if (selectedGroupOrder === 'car_first') {
+            container.appendChild(carSection);
+            container.appendChild(bikeSection);
+          } else {
+            container.appendChild(bikeSection);
+            container.appendChild(carSection);
+          }
+        };
+
+        form.querySelectorAll('input[name="group_order"]').forEach((radio) => {
+          radio.addEventListener('change', () => {
+            selectedGroupOrder = radio.value === 'car_first' ? 'car_first' : 'bike_first';
+            syncGroupOrderDom();
+          });
+        });
+
+        // グループ内の順序番号（1, 2, 3...）をリアルタイム更新
+        const renumberList = (listEl, draggingRow = null, placeholder = null) => {
+          if (!listEl) return;
+          let num = 1;
+          for (const child of Array.from(listEl.children)) {
+            if (child === placeholder) {
+              if (draggingRow) {
+                const badge = draggingRow.querySelector('[data-sort-rank]');
+                if (badge) badge.textContent = String(num);
+              }
+              num += 1;
+            } else if (child.classList.contains('sort-vehicle-item') && child !== draggingRow) {
+              const badge = child.querySelector('[data-sort-rank]');
+              if (badge) badge.textContent = String(num);
+              num += 1;
+            }
+          }
+        };
+
+        // 3本線ドラッグハンドルによるタッチ＆マウス対応ドラッグ＆ドロップ
+        let activeDragCleanup = null;
+
+        const attachDragToList = (listEl) => {
+          const items = Array.from(listEl.querySelectorAll('.sort-vehicle-item'));
+          if (items.length <= 1) return;
+
+          const startDrag = (row, clientY, pointerType) => {
+            activeDragCleanup?.();
+
+            const rect = row.getBoundingClientRect();
+            const startY = clientY;
+            const placeholder = document.createElement('div');
+            placeholder.className = 'sort-placeholder';
+            placeholder.style.height = `${rect.height}px`;
+            listEl.insertBefore(placeholder, row.nextSibling);
+
+            row.classList.add('is-dragging');
+            row.style.position = 'fixed';
+            row.style.left = `${rect.left}px`;
+            row.style.top = `${rect.top}px`;
+            row.style.width = `${rect.width}px`;
+            row.style.height = `${rect.height}px`;
+            row.style.margin = '0';
+            row.style.zIndex = '120';
+            row.style.transform = 'translate3d(0, 0, 0) scale(1.02)';
+
+            if (bodyEl) bodyEl.classList.add('is-sort-dragging');
+            renumberList(listEl, row, placeholder);
+
+            const moveAt = (nextClientY) => {
+              const dy = nextClientY - startY;
+              row.style.transform = `translate3d(0, ${dy}px, 0) scale(1.02)`;
+
+              const draggedMidY = rect.top + dy + rect.height / 2;
+              const siblings = Array.from(listEl.children).filter(
+                (el) => el !== row && el !== placeholder && el.classList.contains('sort-vehicle-item')
+              );
+
+              let moved = false;
+              for (const sib of siblings) {
+                const sibRect = sib.getBoundingClientRect();
+                const sibMidY = sibRect.top + sibRect.height / 2;
+                const phIndex = Array.prototype.indexOf.call(listEl.children, placeholder);
+                const sibIndex = Array.prototype.indexOf.call(listEl.children, sib);
+                if (phIndex > sibIndex && draggedMidY < sibMidY) {
+                  listEl.insertBefore(placeholder, sib);
+                  moved = true;
+                  break;
+                }
+                if (phIndex < sibIndex && draggedMidY > sibMidY) {
+                  listEl.insertBefore(placeholder, sib.nextSibling);
+                  moved = true;
+                  break;
+                }
+              }
+              if (moved) {
+                renumberList(listEl, row, placeholder);
+              }
+            };
+
+            const onTouchMove = (ev) => {
+              if (ev.touches.length !== 1) return;
+              if (ev.cancelable) ev.preventDefault();
+              ev.stopPropagation();
+              moveAt(ev.touches[0].clientY);
+            };
+
+            const onMouseMove = (ev) => {
+              ev.preventDefault();
+              moveAt(ev.clientY);
+            };
+
+            const endDrag = () => {
+              activeDragCleanup?.();
+            };
+
+            const cleanup = () => {
+              if (activeDragCleanup === cleanup) activeDragCleanup = null;
+              window.removeEventListener('touchmove', onTouchMove);
+              window.removeEventListener('touchend', endDrag);
+              window.removeEventListener('touchcancel', endDrag);
+              window.removeEventListener('mousemove', onMouseMove);
+              window.removeEventListener('mouseup', endDrag);
+
+              row.classList.remove('is-dragging');
+              row.style.position = '';
+              row.style.left = '';
+              row.style.top = '';
+              row.style.width = '';
+              row.style.height = '';
+              row.style.margin = '';
+              row.style.zIndex = '';
+              row.style.transform = '';
+
+              if (placeholder.parentNode === listEl) {
+                listEl.insertBefore(row, placeholder);
+                placeholder.remove();
+              }
+              if (bodyEl) bodyEl.classList.remove('is-sort-dragging');
+              renumberList(listEl);
+            };
+
+            activeDragCleanup = cleanup;
+
+            if (pointerType === 'touch') {
+              window.addEventListener('touchmove', onTouchMove, { passive: false });
+              window.addEventListener('touchend', endDrag, { passive: true });
+              window.addEventListener('touchcancel', endDrag, { passive: true });
+            } else {
+              window.addEventListener('mousemove', onMouseMove);
+              window.addEventListener('mouseup', endDrag);
+            }
+          };
+
+          items.forEach((row) => {
+            const handle = row.querySelector('[data-sort-handle]');
+            if (!handle) return;
+
+            handle.addEventListener(
+              'touchstart',
+              (e) => {
+                if (e.touches.length !== 1) return;
+                if (e.cancelable) e.preventDefault();
+                e.stopPropagation();
+                startDrag(row, e.touches[0].clientY, 'touch');
+              },
+              { passive: false }
+            );
+
+            handle.addEventListener('mousedown', (e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              startDrag(row, e.clientY, 'mouse');
+            });
+          });
+        };
+
+        root.querySelectorAll('[data-sort-list]').forEach(attachDragToList);
+
+        const prevShellCleanup = this._cleanupShell;
+        this._cleanupShell = () => {
+          activeDragCleanup?.();
+          prevShellCleanup?.();
+        };
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          activeDragCleanup?.();
+          errEl.hidden = true;
+
+          const readIds = (groupKey) => {
+            const listEl = root.querySelector(`[data-sort-list="${groupKey}"]`);
+            if (!listEl) return [];
+            return Array.from(listEl.querySelectorAll('.sort-vehicle-item'))
+              .map((el) => String(el.getAttribute('data-bike-id') || '').trim())
+              .filter(Boolean);
+          };
+
+          const bikeIds = readIds('bike');
+          const carIds = readIds('car');
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+
+          try {
+            await onSave({
+              ownershipType,
+              groupOrder: selectedGroupOrder,
+              bikeIds,
+              carIds,
+            });
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '並び順の保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'この並び順を保存';
+          }
+        });
       },
     });
   }

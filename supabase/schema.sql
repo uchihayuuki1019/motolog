@@ -41,6 +41,10 @@ create table if not exists public.user_settings (
     check (rate_source in ('manual', 'api')),
   summary_currency text not null default 'JPY'
     check (summary_currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB')),
+  owned_vehicle_group_order text not null default 'bike_first'
+    check (owned_vehicle_group_order in ('bike_first', 'car_first')),
+  rental_vehicle_group_order text not null default 'bike_first'
+    check (rental_vehicle_group_order in ('bike_first', 'car_first')),
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
 );
@@ -48,7 +52,9 @@ create table if not exists public.user_settings (
 -- 既存の user_settings テーブルがある場合でも安全に多通貨対応カラム・制約を更新
 alter table public.user_settings
   add column if not exists exchange_rates jsonb not null default '{"NTD":4.7,"USD":152,"EUR":165,"KRW":0.11,"THB":4.5}'::jsonb check (jsonb_typeof(exchange_rates) = 'object'),
-  add column if not exists home_currencies jsonb not null default '["JPY"]'::jsonb check (jsonb_typeof(home_currencies) = 'array');
+  add column if not exists home_currencies jsonb not null default '["JPY"]'::jsonb check (jsonb_typeof(home_currencies) = 'array'),
+  add column if not exists owned_vehicle_group_order text not null default 'bike_first' check (owned_vehicle_group_order in ('bike_first', 'car_first')),
+  add column if not exists rental_vehicle_group_order text not null default 'bike_first' check (rental_vehicle_group_order in ('bike_first', 'car_first'));
 
 do $$
 declare
@@ -105,6 +111,7 @@ create table if not exists public.bikes (
   show_license_plate boolean not null default true,
   owned_start_date text not null default '',
   owned_end_date text not null default '',
+  sort_order integer not null default 0,
   rental_info jsonb not null default '{}'::jsonb check (jsonb_typeof(rental_info) = 'object'),
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
@@ -138,6 +145,7 @@ alter table public.bikes
   add column if not exists show_license_plate boolean not null default true,
   add column if not exists owned_start_date text not null default '',
   add column if not exists owned_end_date text not null default '',
+  add column if not exists sort_order integer not null default 0,
   add column if not exists rental_info jsonb not null default '{}'::jsonb check (jsonb_typeof(rental_info) = 'object');
 
 do $$
