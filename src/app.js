@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=33';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=33';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=33';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=34';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=34';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=34';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=33';
-import { ModalManager } from './ui/modals.js?v=33';
+import { PhotoLightbox } from './ui/lightbox.js?v=34';
+import { ModalManager } from './ui/modals.js?v=34';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=33';
+} from './utils/bikeKnowledge.js?v=34';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=33';
+} from './utils/currency.js?v=34';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=33';
+} from './utils/fuelCalculator.js?v=34';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -73,6 +73,7 @@ const state = {
   garageOwnershipTab: 'owned', // 'owned' | 'rental'
   tripFilterBikeId: 'all', // 'all' | bike.id
   activeTripId: null,
+  tripExpensesExpandedIds: new Set(),
   bikesManageTab: 'owned', // 'owned' | 'rental'
   summaryOwnershipTab: 'owned', // 'owned' | 'rental'
   summarySelectedSlot: null, // null -> 1番目の生活拠点通貨 | 通貨コード | 'other'
@@ -2460,8 +2461,14 @@ function formatTripPeriod(startDate, endDate, days) {
   return `${s} 〜 ${shortEnd}${daysSuffix}`;
 }
 
-function combineTripMeta({ spots = [], expenses = [], linkedFuels = [], tripOnlyFuels = [] }) {
-  return [...spots, ...expenses, ...linkedFuels, ...tripOnlyFuels];
+function combineTripMeta({
+  spots = [],
+  expenses = [],
+  linkedFuels = [],
+  tripOnlyFuels = [],
+  costOverrides = [],
+}) {
+  return [...spots, ...expenses, ...linkedFuels, ...tripOnlyFuels, ...costOverrides];
 }
 
 function buildTripDetailViewHtml(trip) {
@@ -2646,24 +2653,116 @@ function buildTripDetailViewHtml(trip) {
       </div>
 
       <div class="trip-cost-split">
-        <div class="trip-cost-chip">
+        <button type="button" class="trip-cost-chip is-actionable ${stats.hasFuelOverride ? 'is-overridden' : ''}" data-edit-trip-cost-total="fuel">
           <span>⛽ ガソリン代</span>
           <strong>${formatCurrency(Math.round(stats.tripFuelCost), currency)}</strong>
-          <small>${stats.tripFuelCount}回 / ${formatNumber(stats.tripFuelLiters, 2)} L</small>
-        </div>
-        <button type="button" class="trip-cost-chip is-actionable" data-edit-trip-cost-total="toll">
+          <small>${
+            stats.hasFuelOverride
+              ? '手入力を優先中'
+              : stats.tripFuelCount > 0
+                ? `${stats.tripFuelCount}回 / ${formatNumber(stats.tripFuelLiters, 1)}L`
+                : '＋ タップで入力'
+          }</small>
+        </button>
+        <button type="button" class="trip-cost-chip is-actionable ${stats.hasTollOverride ? 'is-overridden' : ''}" data-edit-trip-cost-total="toll">
           <span>🛣️ 高速・有料</span>
           <strong>${formatCurrency(Math.round(stats.tollCost), currency)}</strong>
-          <small>${stats.tollCost > 0 ? '合計を編集' : '＋ タップで合計入力'}</small>
+          <small>${
+            stats.hasTollOverride
+              ? '手入力を優先中'
+              : stats.tollCost > 0
+                ? '合計を編集'
+                : '＋ タップで入力'
+          }</small>
         </button>
-        <button type="button" class="trip-cost-chip is-actionable" data-edit-trip-cost-total="parking">
+        <button type="button" class="trip-cost-chip is-actionable ${stats.hasParkingOverride ? 'is-overridden' : ''}" data-edit-trip-cost-total="parking">
           <span>🅿️ 駐車場代</span>
           <strong>${formatCurrency(Math.round(stats.parkingCost), currency)}</strong>
-          <small>${stats.parkingCost > 0 ? '合計を編集' : '＋ タップで合計入力'}</small>
+          <small>${
+            stats.hasParkingOverride
+              ? '手入力を優先中'
+              : stats.parkingCost > 0
+                ? '合計を編集'
+                : '＋ タップで入力'
+          }</small>
         </button>
       </div>
 
-      <div class="trip-expenses-section">
+      ${(() => {
+        const tollHeld = stats.hasTollOverride;
+        const parkingHeld = stats.hasParkingOverride;
+        const allExpensesHeld =
+          (stats.expenses.length > 0 &&
+            stats.expenses.every((exp) => (exp.expense_type === 'parking' ? parkingHeld : tollHeld))) ||
+          (stats.expenses.length === 0 && (tollHeld || parkingHeld));
+
+        const heldNames = [];
+        if (tollHeld) heldNames.push('高速・有料');
+        if (parkingHeld) heldNames.push('駐車場代');
+
+        const holdBannerHtml =
+          heldNames.length > 0
+            ? `
+          <div class="trip-hold-banner">
+            <span class="trip-hold-banner-text">⏸ ${escapeHtml(heldNames.join('・'))}は上の合計入力を優先中（下の記録は保留）</span>
+            <div class="trip-hold-banner-actions">
+              ${tollHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="toll">${parkingHeld ? '高速戻す' : '合算に戻す'}</button>` : ''}
+              ${parkingHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="parking">${tollHeld ? '駐車戻す' : '合算に戻す'}</button>` : ''}
+            </div>
+          </div>
+        `
+            : '';
+
+        const expenseRowsHtml = stats.expenses
+          .map((exp) => {
+            const isParking = exp.expense_type === 'parking';
+            const isRowHeld = isParking ? parkingHeld : tollHeld;
+            const dateLabel = exp.date ? exp.date.slice(5).replace('-', '/') : '';
+            return `
+              <div class="trip-expense-row ${isRowHeld ? 'is-on-hold' : ''}">
+                <div class="trip-expense-main">
+                  <span class="trip-expense-type-pill ${isParking ? 'is-parking' : 'is-toll'}">${isParking ? '🅿️ 駐車' : '🛣️ 高速'}</span>
+                  <span class="trip-expense-label">${escapeHtml(exp.label || (isParking ? '駐車場代' : '高速・有料道路'))}</span>
+                  ${isRowHeld ? '<span class="trip-expense-hold-pill">保留</span>' : ''}
+                  ${dateLabel ? `<span class="trip-expense-date">${escapeHtml(dateLabel)}</span>` : ''}
+                </div>
+                <div class="trip-expense-right">
+                  <strong class="${isRowHeld ? 'is-held-amount' : ''}">${formatCurrency(exp.amount, currency)}</strong>
+                  <button type="button" class="care-inline-edit" data-edit-trip-expense="${escapeHtml(exp.id)}">編集</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        let expenseBodyHtml = '';
+        if (stats.expenses.length > 5) {
+          const isExpanded = state.tripExpensesExpandedIds.has(trip.id);
+          const itemsTotal = stats.tollFromItems + stats.parkingFromItems;
+          expenseBodyHtml = `
+            <details class="trip-expenses-collapse" data-trip-expenses-collapse="${escapeHtml(trip.id)}" ${isExpanded ? 'open' : ''}>
+              <summary class="trip-expenses-collapse-summary">
+                <span class="trip-collapse-label">
+                  <span class="trip-collapse-caret" aria-hidden="true">▸</span>
+                  <span>すべての記録（全 ${stats.expenses.length} 件）</span>
+                </span>
+                <span class="trip-collapse-sum">明細計 ${formatCurrency(itemsTotal, currency)}</span>
+              </summary>
+              <div class="trip-expense-list" style="margin-top:8px;">
+                ${expenseRowsHtml}
+              </div>
+            </details>
+          `;
+        } else if (stats.expenses.length > 0) {
+          expenseBodyHtml = `<div class="trip-expense-list">${expenseRowsHtml}</div>`;
+        } else if (stats.tollCost > 0 || stats.parkingCost > 0) {
+          expenseBodyHtml = `<p class="trip-expense-empty">合計金額（高速 ${formatCurrency(stats.tollCost, currency)} / 駐車 ${formatCurrency(stats.parkingCost, currency)}）が反映中。1件ずつ記録したい場合は「＋ 高速」「＋ 駐車」から追加できます。</p>`;
+        } else {
+          expenseBodyHtml = `<p class="trip-expense-empty">ETC・有料道路・コインパーキングを1件ずつ入力できます。合計金額だけ入力したい場合は上の「高速・有料」「駐車場代」をタップしてください。</p>`;
+        }
+
+        return `
+      <div class="trip-expenses-section ${allExpensesHeld ? 'is-on-hold' : ''}">
         <div class="trip-expenses-head">
           <span class="trip-expenses-title">🧾 高速・駐車場代の入力 (${stats.expenses.length}件)</span>
           <div class="trip-expense-actions">
@@ -2671,36 +2770,11 @@ function buildTripDetailViewHtml(trip) {
             <button type="button" class="care-mini-btn" data-add-trip-expense="parking">＋ 駐車</button>
           </div>
         </div>
-        ${
-          stats.expenses.length > 0
-            ? `
-          <div class="trip-expense-list">
-            ${stats.expenses
-              .map((exp) => {
-                const isParking = exp.expense_type === 'parking';
-                const dateLabel = exp.date ? exp.date.slice(5).replace('-', '/') : '';
-                return `
-                  <div class="trip-expense-row">
-                    <div class="trip-expense-main">
-                      <span class="trip-expense-type-pill ${isParking ? 'is-parking' : 'is-toll'}">${isParking ? '🅿️ 駐車' : '🛣️ 高速'}</span>
-                      <span class="trip-expense-label">${escapeHtml(exp.label || (isParking ? '駐車場代' : '高速・有料道路'))}</span>
-                      ${dateLabel ? `<span class="trip-expense-date">${escapeHtml(dateLabel)}</span>` : ''}
-                    </div>
-                    <div class="trip-expense-right">
-                      <strong>${formatCurrency(exp.amount, currency)}</strong>
-                      <button type="button" class="care-inline-edit" data-edit-trip-expense="${escapeHtml(exp.id)}">編集</button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-        `
-            : stats.tollCost > 0 || stats.parkingCost > 0
-              ? `<p class="trip-expense-empty">合計金額（高速 ${formatCurrency(stats.tollCost, currency)} / 駐車 ${formatCurrency(stats.parkingCost, currency)}）が反映中。1件ずつ記録したい場合は「＋ 高速」「＋ 駐車」から追加できます。</p>`
-              : `<p class="trip-expense-empty">ETC・有料道路・コインパーキングを1件ずつ入力できます。合計金額だけ入力したい場合は上の「高速・有料」「駐車場代」をタップしてください。</p>`
-        }
+        ${holdBannerHtml}
+        ${expenseBodyHtml}
       </div>
+        `;
+      })()}
 
       <div class="trip-fuel-kpi-row">
         <div class="trip-fuel-kpi-item">
@@ -2743,7 +2817,21 @@ function buildTripDetailViewHtml(trip) {
               : ''
           }
         </summary>
-        ${linkedFuelRowsHtml}
+        ${
+          stats.hasFuelOverride
+            ? `
+          <div class="trip-hold-banner" style="margin-top:8px;">
+            <span class="trip-hold-banner-text">⏸ ガソリン代は上の手入力（${formatCurrency(Math.round(stats.tripFuelCost), currency)}）を優先中</span>
+            <div class="trip-hold-banner-actions">
+              <button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="fuel">自動集計に戻す</button>
+            </div>
+          </div>
+        `
+            : ''
+        }
+        <div class="${stats.hasFuelOverride ? 'trip-linked-fuel-wrap is-on-hold' : 'trip-linked-fuel-wrap'}">
+          ${linkedFuelRowsHtml}
+        </div>
       </details>
     </section>
 
@@ -3535,8 +3623,31 @@ function bindMainEvents() {
       e.stopPropagation();
       const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (!trip) return;
-      const expType = btn.getAttribute('data-edit-trip-cost-total') === 'parking' ? 'parking' : 'toll';
+      const rawType = btn.getAttribute('data-edit-trip-cost-total');
+      const expType = rawType === 'fuel' || rawType === 'parking' ? rawType : 'toll';
       openTripCostTotalEditor(trip, expType);
+    });
+  });
+  appRoot.querySelectorAll('[data-clear-trip-cost-override]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const rawType = btn.getAttribute('data-clear-trip-cost-override');
+      const expType = rawType === 'fuel' || rawType === 'parking' ? rawType : 'toll';
+      clearTripCostOverride(trip.id, expType);
+    });
+  });
+  appRoot.querySelectorAll('[data-trip-expenses-collapse]').forEach((detailsEl) => {
+    detailsEl.addEventListener('toggle', () => {
+      const tid = detailsEl.getAttribute('data-trip-expenses-collapse');
+      if (!tid) return;
+      if (detailsEl.open) {
+        state.tripExpensesExpandedIds.add(tid);
+      } else {
+        state.tripExpensesExpandedIds.delete(tid);
+      }
     });
   });
   appRoot.querySelectorAll('[data-add-trip-expense]').forEach((btn) => {
@@ -4262,7 +4373,8 @@ function openBikeEditor(bike, defaults = {}) {
 async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === tripId);
   if (!latestTrip || !fuelLogId) return null;
-  const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+    splitTripSpotsAndExpenses(latestTrip);
   if (linkedFuels.some((lf) => String(lf.fuel_log_id) === String(fuelLogId))) {
     return latestTrip;
   }
@@ -4272,7 +4384,7 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   ];
   const updated = await repo.updateTripSpots(
     tripId,
-    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
     []
   );
   upsertById(state.tripLogs, updated);
@@ -4281,12 +4393,13 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
 
 async function unlinkOutOfRangeTripFuel(trip, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-  const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+    splitTripSpotsAndExpenses(latestTrip);
   const nextLinkedFuels = linkedFuels.filter((lf) => String(lf.fuel_log_id) !== String(fuelLogId));
   try {
     const updated = await repo.updateTripSpots(
       latestTrip.id,
-      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
       []
     );
     upsertById(state.tripLogs, updated);
@@ -4311,7 +4424,7 @@ function openTripFuelLinkEditor(trip) {
     linkedFuelIds: tripStats.linkedFuelIds,
     onSave: async (nextLinkedIds) => {
       const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-      const { spots, expenses, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, tripOnlyFuels, costOverrides } = splitTripSpotsAndExpenses(latestTrip);
       const nextLinkedFuels = nextLinkedIds.map((fid) => ({
         id: `link-fuel-${fid}`,
         entry_type: 'linked_fuel',
@@ -4319,7 +4432,7 @@ function openTripFuelLinkEditor(trip) {
       }));
       const updated = await repo.updateTripSpots(
         latestTrip.id,
-        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4362,7 +4475,8 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onSave: async (payload, options = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+        splitTripSpotsAndExpenses(latestTrip);
 
       // 編集中に「給油履歴にも反映する」を ON に切り替えた場合：本体 fuel_logs へ追加し旅専用から移行
       if (options.syncToFuelHistory === true) {
@@ -4382,7 +4496,13 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
             : linkedFuels;
         const updatedTrip = await repo.updateTripSpots(
           tripId,
-          combineTripMeta({ spots, expenses, linkedFuels: nextLinked, tripOnlyFuels: nextTripOnly }),
+          combineTripMeta({
+            spots,
+            expenses,
+            linkedFuels: nextLinked,
+            tripOnlyFuels: nextTripOnly,
+            costOverrides,
+          }),
           []
         );
         upsertById(state.tripLogs, updatedTrip);
@@ -4414,7 +4534,7 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
       );
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly }),
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4423,11 +4543,12 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+        splitTripSpotsAndExpenses(latestTrip);
       const nextTripOnly = tripOnlyFuels.filter((tf) => String(tf.id) !== String(target.id));
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly }),
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4497,7 +4618,8 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
       // 旅ページから「給油履歴にも反映する」OFF で保存 → この旅専用としてのみ保存
       if (fromTrip && options.syncToFuelHistory === false) {
         const latestTrip = state.tripLogs.find((t) => t.id === fromTrip.id) || fromTrip;
-        const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+        const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+          splitTripSpotsAndExpenses(latestTrip);
         const newTripFuel = {
           id: `tfuel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           entry_type: 'trip_fuel',
@@ -4516,6 +4638,7 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
             expenses,
             linkedFuels,
             tripOnlyFuels: [...tripOnlyFuels, newTripFuel],
+            costOverrides,
           }),
           []
         );
@@ -4718,38 +4841,124 @@ function openTripEditor(trip) {
   });
 }
 
+async function clearTripCostOverride(tripId, expenseType = 'toll') {
+  const latestTrip = state.tripLogs.find((t) => t.id === tripId);
+  if (!latestTrip) return;
+  const isFuel = expenseType === 'fuel';
+  const isParking = expenseType === 'parking';
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+    splitTripSpotsAndExpenses(latestTrip);
+  const nextOverrides = costOverrides.filter((ov) => ov.cost_type !== expenseType);
+
+  const patchColumns = {};
+  if (isParking) {
+    patchColumns.parking_cost = expenses
+      .filter((ex) => ex.expense_type === 'parking')
+      .reduce((sum, ex) => sum + (Number(ex.amount) || 0), 0);
+  } else if (!isFuel) {
+    patchColumns.toll_cost = expenses
+      .filter((ex) => ex.expense_type === 'toll')
+      .reduce((sum, ex) => sum + (Number(ex.amount) || 0), 0);
+  }
+
+  try {
+    const updated = await repo.updateTripExpenses(
+      tripId,
+      combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels, costOverrides: nextOverrides }),
+      patchColumns
+    );
+    upsertById(state.tripLogs, updated);
+    const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
+    showToast(
+      isFuel
+        ? `${label}の手入力を解除し、給油ログの自動集計に戻しました`
+        : `${label}の手入力を解除し、下の個別入力の合算に戻しました`,
+      'success'
+    );
+    render();
+  } catch (err) {
+    showToast(`解除エラー: ${err.message}`, 'error');
+  }
+}
+
 function openTripCostTotalEditor(trip, expenseType = 'toll') {
   const tripId = trip.id;
   const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
   const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+  const isFuel = expenseType === 'fuel';
   const isParking = expenseType === 'parking';
-  const currentTotal = isParking ? stats.parkingCost : stats.tollCost;
-  const itemCount = isParking ? stats.parkingItemCount : stats.tollItemCount;
+  const currentTotal = isFuel
+    ? stats.tripFuelCost
+    : isParking
+      ? stats.parkingCost
+      : stats.tollCost;
+  const autoTotal = isFuel
+    ? stats.fuelCostFromLogs
+    : isParking
+      ? stats.parkingFromItems
+      : stats.tollFromItems;
+  const itemCount = isFuel
+    ? stats.tripFuelCount
+    : isParking
+      ? stats.parkingItemCount
+      : stats.tollItemCount;
+  const isOverridden = isFuel
+    ? stats.hasFuelOverride
+    : isParking
+      ? stats.hasParkingOverride
+      : stats.hasTollOverride;
 
   modals.openTripCostTotalModal({
     trip,
     bike,
     expenseType,
     currentTotal,
+    autoTotal,
     itemCount,
+    isOverridden,
+    onClearOverride: async () => {
+      await clearTripCostOverride(tripId, expenseType);
+    },
     onSave: async (totalAmount) => {
+      // 空欄で保存した場合は手入力上書きを解除して自動集計／個別合算へ戻す
+      if (totalAmount === null) {
+        await clearTripCostOverride(tripId, expenseType);
+        return;
+      }
+
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
-      // 該当種別の個別明細のみクリアし、合計金額を直接設定（他種別・スポット・給油連携は完全保持）
-      const otherExpenses = expenses.filter((ex) => ex.expense_type !== expenseType);
-      const costOverrides = isParking
-        ? { parking_cost: totalAmount }
-        : { toll_cost: totalAmount };
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+        splitTripSpotsAndExpenses(latestTrip);
+      // 個別明細（expenses）は一切消さず保留のまま保持し、cost_override のみ更新して優先させる
+      const nextOverrides = [
+        ...costOverrides.filter((ov) => ov.cost_type !== expenseType),
+        {
+          id: `cost-override-${expenseType}`,
+          entry_type: 'cost_override',
+          cost_type: expenseType,
+          amount: Math.max(0, Number(totalAmount) || 0),
+        },
+      ];
+      const patchColumns = isFuel
+        ? {}
+        : isParking
+          ? { parking_cost: totalAmount }
+          : { toll_cost: totalAmount };
+
       const updated = await repo.updateTripExpenses(
         tripId,
-        combineTripMeta({ spots, expenses: otherExpenses, linkedFuels, tripOnlyFuels }),
-        costOverrides
+        combineTripMeta({
+          spots,
+          expenses,
+          linkedFuels,
+          tripOnlyFuels,
+          costOverrides: nextOverrides,
+        }),
+        patchColumns
       );
       upsertById(state.tripLogs, updated);
-      showToast(
-        `${isParking ? '駐車場代' : '高速・有料道路'}の合計金額を更新しました`,
-        'success'
-      );
+      const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
+      showToast(`${label}の合計金額を優先設定しました`, 'success');
       render();
     },
   });
@@ -4766,11 +4975,12 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
     defaultType,
     onSave: async (item) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap } =
+        splitTripSpotsAndExpenses(latestTrip);
       let nextExpenses = [...expenses];
 
-      // 該当種別の明細がまだ0件で、合計金額だけ直接入っている場合はその種別のみ自動引き継ぎ
-      if (!expense) {
+      // 該当種別の明細がまだ0件で、手入力上書きではなくレガシー合計だけ入っている場合は自動引き継ぎ
+      if (!expense && costOverrideMap[item.expense_type] == null) {
         const sameTypeCount = nextExpenses.filter((ex) => ex.expense_type === item.expense_type).length;
         if (sameTypeCount === 0) {
           const legacyVal =
@@ -4801,45 +5011,72 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
         });
       }
 
-      const costOverrides = {};
+      const patchColumns = {};
       const affectedTypes = new Set([item.expense_type]);
       if (expense?.expense_type) affectedTypes.add(expense.expense_type);
       for (const t of affectedTypes) {
-        const sum = nextExpenses
-          .filter((ex) => ex.expense_type === t)
-          .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
-        if (t === 'parking') costOverrides.parking_cost = sum;
-        else costOverrides.toll_cost = sum;
+        if (costOverrideMap[t] != null) {
+          // 上部の合計手入力が優先中なら、優先金額をそのまま維持する
+          if (t === 'parking') patchColumns.parking_cost = costOverrideMap[t];
+          else patchColumns.toll_cost = costOverrideMap[t];
+        } else {
+          const sum = nextExpenses
+            .filter((ex) => ex.expense_type === t)
+            .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
+          if (t === 'parking') patchColumns.parking_cost = sum;
+          else patchColumns.toll_cost = sum;
+        }
       }
 
       const updated = await repo.updateTripExpenses(
         tripId,
-        combineTripMeta({ spots, expenses: nextExpenses, linkedFuels, tripOnlyFuels }),
-        costOverrides
+        combineTripMeta({
+          spots,
+          expenses: nextExpenses,
+          linkedFuels,
+          tripOnlyFuels,
+          costOverrides,
+        }),
+        patchColumns
       );
       upsertById(state.tripLogs, updated);
       const kindLabel = item.expense_type === 'parking' ? '駐車場代' : '高速・有料道路';
+      const isTargetHeld = costOverrideMap[item.expense_type] != null;
       showToast(
-        expense ? `${kindLabel}を更新しました` : `${kindLabel}を記録し、旅の走行コストに反映しました`,
+        isTargetHeld
+          ? `${kindLabel}を保存しました（上の合計入力が優先中のため保留中）`
+          : expense
+            ? `${kindLabel}を更新しました`
+            : `${kindLabel}を記録し、旅の走行コストに反映しました`,
         'success'
       );
       render();
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap } =
+        splitTripSpotsAndExpenses(latestTrip);
       const nextExpenses = expenses.filter((ex) => String(ex.id) !== String(target.id));
       const targetType = target.expense_type === 'parking' ? 'parking' : 'toll';
-      const remainingSum = nextExpenses
-        .filter((ex) => ex.expense_type === targetType)
-        .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
-      const costOverrides =
-        targetType === 'parking' ? { parking_cost: remainingSum } : { toll_cost: remainingSum };
+      const effectiveVal =
+        costOverrideMap[targetType] != null
+          ? costOverrideMap[targetType]
+          : nextExpenses
+              .filter((ex) => ex.expense_type === targetType)
+              .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
+      const patchColumns =
+        targetType === 'parking' ? { parking_cost: effectiveVal } : { toll_cost: effectiveVal };
 
       const updated = await repo.updateTripExpenses(
         tripId,
-        combineTripMeta({ spots, expenses: nextExpenses, linkedFuels, tripOnlyFuels }),
-        costOverrides
+        combineTripMeta({
+          spots,
+          expenses: nextExpenses,
+          linkedFuels,
+          tripOnlyFuels,
+          costOverrides,
+        }),
+        patchColumns
       );
       upsertById(state.tripLogs, updated);
       showToast(`「${target.label || '費用'}」を削除しました`);
@@ -4858,7 +5095,7 @@ function openTripSpotEditor(trip, spot) {
     existingPhotoUrl,
     onSave: async (item, photoOptions = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
         splitTripSpotsAndExpenses(latestTrip);
       const removedPaths = [];
 
@@ -4903,10 +5140,10 @@ function openTripSpotEditor(trip, spot) {
         ];
       }
 
-      // 費用明細・期間外給油連携・旅専用給油をすべて保持して保存
+      // 費用明細・期間外給油連携・旅専用給油・手入力上書きをすべて保持して保存
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels }),
+        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
         removedPaths
       );
       upsertById(state.tripLogs, updated);
@@ -4919,13 +5156,13 @@ function openTripSpotEditor(trip, spot) {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextSpots = list.filter((s) => String(s.id) !== String(target.id));
       const removed = target.photo_path ? [target.photo_path] : [];
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels }),
+        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
         removed
       );
       upsertById(state.tripLogs, updated);
@@ -4936,7 +5173,8 @@ function openTripSpotEditor(trip, spot) {
 }
 
 async function moveTripSpot(trip, index, direction) {
-  const { spots: list, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(trip);
+  const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+    splitTripSpotsAndExpenses(trip);
   const nextIndex = index + direction;
   if (nextIndex < 0 || nextIndex >= list.length) return;
   const [moved] = list.splice(index, 1);
@@ -4944,7 +5182,7 @@ async function moveTripSpot(trip, index, direction) {
   try {
     const updated = await repo.updateTripSpots(
       trip.id,
-      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels }),
+      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
       []
     );
     upsertById(state.tripLogs, updated);

@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=33';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=34';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -3828,42 +3828,83 @@ export class ModalManager {
     bike,
     expenseType = 'toll',
     currentTotal = 0,
+    autoTotal = 0,
     itemCount = 0,
+    isOverridden = false,
     onSave,
+    onClearOverride,
   }) {
+    const isFuel = expenseType === 'fuel';
     const isParking = expenseType === 'parking';
     const curr = CURRENCIES[bike?.currency] || CURRENCIES.JPY;
-    const label = isParking ? '駐車場代' : '高速・有料道路';
+    const icon = isFuel ? '⛽' : isParking ? '🅿️' : '🛣️';
+    const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
+    const sampleVal = isFuel ? curr.sampleFuel : isParking ? curr.sampleParking : curr.sampleToll;
     let isSubmitting = false;
 
-    this._openShell({
-      title: `${isParking ? '🅿️' : '🛣️'} ${label}の合計金額を編集`,
-      subtitle: `${trip.title}（合計金額を直接設定します）`,
-      bodyHtml: `
-        <form id="trip-cost-total-form" class="form-stack">
-          ${
-            itemCount > 0
-              ? `
+    let hintBoxHtml = '';
+    if (isFuel) {
+      hintBoxHtml =
+        itemCount > 0 || autoTotal > 0
+          ? `
             <div class="auth-hint-box" style="margin:0;">
-              現在 ${itemCount} 件の個別入力があります。ここで合計金額を保存すると、${escapeHtml(label)}の個別入力を置き換えてこの合計金額が適用されます（1件ずつ追加する場合は詳細画面の「高速・駐車場代の入力」をご利用ください）。
+              給油ログの自動集計は <strong>${formatCurrency(Math.round(autoTotal), curr.code)}</strong>（${itemCount}回）です。ここで金額を入力すると、給油ログは残したままこの金額を優先して総走行コストに反映します。
             </div>
           `
-              : ''
-          }
+          : `
+            <div class="auth-hint-box" style="margin:0;">
+              ODOや給油量を忘れてしまった場合でも、ガソリン代の金額だけでこの旅の総走行コストに反映できます。
+            </div>
+          `;
+    } else if (itemCount > 0) {
+      hintBoxHtml = `
+        <div class="auth-hint-box" style="margin:0;">
+          下の個別入力（${itemCount}件・計 <strong>${formatCurrency(Math.round(autoTotal), curr.code)}</strong>）は<strong>消さずに保留のまま残し</strong>、ここで入力した合計金額を優先して反映します。
+        </div>
+      `;
+    }
+
+    const inputInitialVal = isOverridden
+      ? currentTotal
+      : !isFuel && itemCount === 0 && currentTotal > 0
+        ? currentTotal
+        : '';
+
+    this._openShell({
+      title: `${icon} ${label}の合計金額を${isFuel ? '入力' : '編集'}`,
+      subtitle: isFuel
+        ? `${trip.title}（ODO不要・金額だけで記録できます）`
+        : `${trip.title}（下の個別記録を残したまま合計金額を優先設定）`,
+      bodyHtml: `
+        <form id="trip-cost-total-form" class="form-stack">
+          ${hintBoxHtml}
           <div class="field">
             <label for="trip-total-amount">${escapeHtml(label)} 合計金額 (${curr.symbol})</label>
             <div class="input-prefix-wrap">
               <span class="input-prefix">${curr.symbol}</span>
               <input id="trip-total-amount" name="total_amount" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
-                placeholder="例: ${isParking ? curr.sampleParking : curr.sampleToll}"
-                value="${currentTotal > 0 ? currentTotal : ''}" />
+                placeholder="例: ${sampleVal}"
+                value="${inputInitialVal}" />
             </div>
-            <span class="field-hint">0 または空欄で保存すると ${escapeHtml(label)} 合計を 0 にリセットします</span>
+            <span class="field-hint">
+              ${
+                isFuel
+                  ? '空欄で保存すると手入力を解除し、給油ログの自動集計に戻します'
+                  : itemCount > 0
+                    ? '空欄で保存すると手入力を解除し、下の個別入力の合算に戻します'
+                    : `0 または空欄で保存すると ${escapeHtml(label)} 合計を 0 にリセットします`
+              }
+            </span>
           </div>
 
           <div class="form-error" id="trip-cost-total-error" hidden></div>
 
           <div class="form-actions">
+            ${
+              isOverridden && typeof onClearOverride === 'function'
+                ? `<button type="button" class="btn btn-secondary" id="trip-cost-clear-override">${isFuel ? '自動集計に戻す' : '個別合算に戻す'}</button>`
+                : ''
+            }
             <button type="submit" class="btn btn-primary btn-grow" id="trip-cost-total-submit">合計金額を保存</button>
           </div>
         </form>
@@ -3873,14 +3914,32 @@ export class ModalManager {
         const amountInput = root.querySelector('#trip-total-amount');
         const errEl = root.querySelector('#trip-cost-total-error');
         const submitBtn = root.querySelector('#trip-cost-total-submit');
+        const clearBtn = root.querySelector('#trip-cost-clear-override');
+
+        clearBtn?.addEventListener('click', async () => {
+          if (isSubmitting) return;
+          isSubmitting = true;
+          clearBtn.disabled = true;
+          submitBtn.disabled = true;
+          try {
+            await onClearOverride();
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '解除に失敗しました。';
+            errEl.hidden = false;
+            clearBtn.disabled = false;
+            submitBtn.disabled = false;
+          }
+        });
 
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           if (isSubmitting) return;
           errEl.hidden = true;
           const raw = amountInput.value.trim();
-          const val = raw === '' ? 0 : Number(raw);
-          if (!Number.isFinite(val) || val < 0) {
+          const val = raw === '' ? null : Number(raw);
+          if (val !== null && (!Number.isFinite(val) || val < 0)) {
             errEl.textContent = '0 以上の金額を入力してください。';
             errEl.hidden = false;
             return;
@@ -3888,6 +3947,7 @@ export class ModalManager {
 
           isSubmitting = true;
           submitBtn.disabled = true;
+          if (clearBtn) clearBtn.disabled = true;
           submitBtn.textContent = '保存中...';
           try {
             await onSave(val);
@@ -3897,6 +3957,7 @@ export class ModalManager {
             errEl.textContent = err.message || '保存に失敗しました。';
             errEl.hidden = false;
             submitBtn.disabled = false;
+            if (clearBtn) clearBtn.disabled = false;
             submitBtn.textContent = '合計金額を保存';
           }
         });

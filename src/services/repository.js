@@ -752,9 +752,22 @@ function normalizeTripSpots(list) {
   if (!Array.isArray(src)) return [];
   const result = [];
   const seenLinkedFuelIds = new Set();
+  const costOverrideByType = new Map();
   for (const item of src) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'expense') {
+    if (item.entry_type === 'cost_override') {
+      const cType = item.cost_type === 'fuel' || item.cost_type === 'parking' || item.cost_type === 'toll'
+        ? item.cost_type
+        : '';
+      if (cType && item.amount !== '' && item.amount != null && Number.isFinite(Number(item.amount))) {
+        costOverrideByType.set(cType, {
+          id: String(item.id || `cost-override-${cType}`),
+          entry_type: 'cost_override',
+          cost_type: cType,
+          amount: Math.max(0, Number(item.amount)),
+        });
+      }
+    } else if (item.entry_type === 'expense') {
       const amount = Math.max(0, Number(item.amount) || 0);
       const expense_type = item.expense_type === 'parking' ? 'parking' : 'toll';
       const dateRaw = String(item.date || '').trim();
@@ -805,6 +818,9 @@ function normalizeTripSpots(list) {
         });
       }
     }
+  }
+  for (const ov of costOverrideByType.values()) {
+    result.push(ov);
   }
   return result;
 }
@@ -1744,16 +1760,26 @@ export class MotoRepository {
     const parkingItems = normalized.filter(
       (item) => item.entry_type === 'expense' && item.expense_type === 'parking'
     );
+    const tollOverride = normalized.find(
+      (item) => item.entry_type === 'cost_override' && item.cost_type === 'toll'
+    );
+    const parkingOverride = normalized.find(
+      (item) => item.entry_type === 'cost_override' && item.cost_type === 'parking'
+    );
 
     const patch = { spots: normalized };
     if ('toll_cost' in costOverrides && costOverrides.toll_cost != null) {
       patch.toll_cost = Math.max(0, Number(costOverrides.toll_cost) || 0);
+    } else if (tollOverride) {
+      patch.toll_cost = Math.max(0, Number(tollOverride.amount) || 0);
     } else if (tollItems.length > 0) {
       patch.toll_cost = tollItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
     }
 
     if ('parking_cost' in costOverrides && costOverrides.parking_cost != null) {
       patch.parking_cost = Math.max(0, Number(costOverrides.parking_cost) || 0);
+    } else if (parkingOverride) {
+      patch.parking_cost = Math.max(0, Number(parkingOverride.amount) || 0);
     } else if (parkingItems.length > 0) {
       patch.parking_cost = parkingItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
     }

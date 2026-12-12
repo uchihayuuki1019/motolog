@@ -617,6 +617,7 @@ export function calculateOverallSummary(
  * - expenses: 逐一記録された高速・駐車場代明細 (entry_type === 'expense')
  * - linkedFuels: 旅期間外の既存給油ログ連携 (entry_type === 'linked_fuel')
  * - tripOnlyFuels: 給油履歴に反映しない旅専用給油ログ (entry_type === 'trip_fuel')
+ * - costOverrides: 上部タップで直接入力された合計金額の優先上書き (entry_type === 'cost_override')
  */
 export function splitTripSpotsAndExpenses(trip) {
   let raw = trip?.spots;
@@ -633,10 +634,24 @@ export function splitTripSpotsAndExpenses(trip) {
   const linkedFuels = [];
   const seenLinkedIds = new Set();
   const tripOnlyFuels = [];
+  const overrideByType = new Map();
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'expense') {
+    if (item.entry_type === 'cost_override') {
+      const cType =
+        item.cost_type === 'fuel' || item.cost_type === 'parking' || item.cost_type === 'toll'
+          ? item.cost_type
+          : '';
+      if (cType && item.amount !== '' && item.amount != null && Number.isFinite(Number(item.amount))) {
+        overrideByType.set(cType, {
+          id: String(item.id || `cost-override-${cType}`),
+          entry_type: 'cost_override',
+          cost_type: cType,
+          amount: Math.max(0, Number(item.amount)),
+        });
+      }
+    } else if (item.entry_type === 'expense') {
       const expType = item.expense_type === 'parking' ? 'parking' : 'toll';
       const amount = Math.max(0, Number(item.amount) || 0);
       expenses.push({
@@ -684,12 +699,21 @@ export function splitTripSpotsAndExpenses(trip) {
     }
   }
 
+  const costOverrides = Array.from(overrideByType.values());
+  const costOverrideMap = {
+    fuel: overrideByType.has('fuel') ? overrideByType.get('fuel').amount : null,
+    toll: overrideByType.has('toll') ? overrideByType.get('toll').amount : null,
+    parking: overrideByType.has('parking') ? overrideByType.get('parking').amount : null,
+  };
+
   return {
     spots,
     expenses,
     linkedFuels,
     linkedFuelIds: linkedFuels.map((lf) => lf.fuel_log_id),
     tripOnlyFuels,
+    costOverrides,
+    costOverrideMap,
   };
 }
 
@@ -721,7 +745,7 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
   const tripDistance =
     startOdo != null && endOdo != null && endOdo >= startOdo ? endOdo - startOdo : null;
 
-  const { spots, expenses, linkedFuels, linkedFuelIds, tripOnlyFuels } =
+  const { spots, expenses, linkedFuels, linkedFuelIds, tripOnlyFuels, costOverrides, costOverrideMap } =
     splitTripSpotsAndExpenses(trip);
   const linkedFuelIdSet = new Set(linkedFuelIds);
 
@@ -787,7 +811,10 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     (l) => (Number(l.liters) || 0) > 0 || (Number(l.amount) || 0) > 0
   ).length;
   const tripFuelLiters = tripFuelLogs.reduce((sum, l) => sum + (Number(l.liters) || 0), 0);
-  const tripFuelCost = tripFuelLogs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const fuelCostFromLogs = tripFuelLogs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const hasFuelOverride = costOverrideMap.fuel != null;
+  const fuelOverrideAmount = hasFuelOverride ? costOverrideMap.fuel : null;
+  const tripFuelCost = hasFuelOverride ? fuelOverrideAmount : fuelCostFromLogs;
 
   // 旅の平均燃費（優先1: 満タン法成立区間の加重平均、優先2: 旅ODO距離÷合計給油量）
   let calcDistSum = 0;
@@ -809,16 +836,26 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     avgKmPerLiterSource = 'odo_estimate';
   }
 
-  // 高速・駐車は種別ごとに独立判定（片方を合計直接入力・もう片方を個別明細入力しても整合する）
+  // 高速・駐車は種別ごとに独立判定（手入力の合計金額があれば下の個別明細を保留のまま優先）
   const tollExpenses = expenses.filter((e) => e.expense_type === 'toll');
   const parkingExpenses = expenses.filter((e) => e.expense_type === 'parking');
   const tollFromItems = tollExpenses.reduce((sum, e) => sum + e.amount, 0);
   const parkingFromItems = parkingExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const hasTollOverride = costOverrideMap.toll != null;
+  const hasParkingOverride = costOverrideMap.parking != null;
+  const tollOverrideAmount = hasTollOverride ? costOverrideMap.toll : null;
+  const parkingOverrideAmount = hasParkingOverride ? costOverrideMap.parking : null;
 
-  const tollCost =
-    tollExpenses.length > 0 ? tollFromItems : Math.max(0, Number(trip?.toll_cost) || 0);
-  const parkingCost =
-    parkingExpenses.length > 0 ? parkingFromItems : Math.max(0, Number(trip?.parking_cost) || 0);
+  const tollCost = hasTollOverride
+    ? tollOverrideAmount
+    : tollExpenses.length > 0
+      ? tollFromItems
+      : Math.max(0, Number(trip?.toll_cost) || 0);
+  const parkingCost = hasParkingOverride
+    ? parkingOverrideAmount
+    : parkingExpenses.length > 0
+      ? parkingFromItems
+      : Math.max(0, Number(trip?.parking_cost) || 0);
   const tripTotalCost = tripFuelCost + tollCost + parkingCost;
   const costPerKm =
     tripDistance != null && tripDistance > 0 && tripTotalCost > 0
@@ -835,6 +872,9 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     tripFuelLogs,
     tripFuelCount,
     tripFuelLiters,
+    fuelCostFromLogs,
+    hasFuelOverride,
+    fuelOverrideAmount,
     tripFuelCost,
     tripAvgKmPerLiter,
     avgKmPerLiterSource,
@@ -844,6 +884,14 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     tripOnlyFuels,
     tollCost,
     parkingCost,
+    tollFromItems,
+    parkingFromItems,
+    hasTollOverride,
+    hasParkingOverride,
+    tollOverrideAmount,
+    parkingOverrideAmount,
+    costOverrides,
+    costOverrideMap,
     tollItemCount: tollExpenses.length,
     parkingItemCount: parkingExpenses.length,
     tripTotalCost,
