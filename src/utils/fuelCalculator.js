@@ -5,6 +5,49 @@ import {
 } from './currency.js';
 
 /**
+ * メンテナンス記録が「エンジンオイル交換トラッカー」の連動対象かを判定する。
+ * - synced_trackers.engine_oil が boolean で明示されている場合（新形式）はその値を最優先する。
+ * - 旧記録（engine_oil キー未保存）は後方互換として category === 'oil' を対象にするが、
+ *   フロントフォークオイル・ギアオイル等の別オイル連動のみと判別できる記録は除外する。
+ * @param {object} log
+ * @returns {boolean}
+ */
+export function isEngineOilMaintenanceLog(log) {
+  if (!log || typeof log !== 'object') return false;
+  let raw = log.synced_trackers;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+  }
+  if (raw && typeof raw === 'object' && typeof raw.engine_oil === 'boolean') {
+    return raw.engine_oil;
+  }
+
+  // レガシー記録（engine_oil キー未保存）の後方互換判定
+  if (log.category !== 'oil') return false;
+
+  const details = String(log.details || '');
+  if (/(エンジンオイル|エンジン\s*oil)/i.test(details)) {
+    return true;
+  }
+
+  const trackerIds = Array.isArray(raw?.tracker_ids) ? raw.tracker_ids.filter(Boolean) : [];
+  if (trackerIds.length > 0) {
+    // 他の消耗品トラッカー（フロントフォークオイル交換・ギアオイル交換等）のみ連動していた旧記録
+    return false;
+  }
+
+  if (/(フォークオイル|ギアオイル|デフオイル|ミッションオイル|cvt|atフルード|トランスファー)/i.test(details)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * 任意の走行距離トラッカー（タイヤ・自由追加消耗品）の残り距離と進捗率を計算
  */
 export function evaluateDistanceTracker(lastOdo, intervalKm, latestOdometer) {
@@ -311,9 +354,9 @@ export function calculateBikeStats(
   const avgCostPerKm = validDistanceTotal > 0 ? validAmountTotal / validDistanceTotal : null;
   const latestKmPerLiter = chartPoints.length > 0 ? chartPoints[chartPoints.length - 1].kmPerLiter : null;
 
-  // 前回のオイル交換からの走行距離
+  // 前回のエンジンオイル交換からの走行距離（トラッカー自動連動の選択を反映）
   const oilLogs = bikeMaint
-    .filter((m) => m.category === 'oil')
+    .filter((m) => isEngineOilMaintenanceLog(m))
     .sort((a, b) => {
       const odoDiff = Number(b.odometer) - Number(a.odometer);
       if (odoDiff !== 0) return odoDiff;

@@ -24,6 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=31';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -1913,6 +1914,7 @@ export class ModalManager {
       }
     }
     const prevSynced = {
+      engine_oil: isEdit ? isEngineOilMaintenanceLog(log) : false,
       front_tire: Boolean(rawPrevSynced?.front_tire),
       rear_tire: Boolean(rawPrevSynced?.rear_tire),
       car_tire: Boolean(rawPrevSynced?.car_tire),
@@ -1925,6 +1927,7 @@ export class ModalManager {
       ? prevSynced.car_tire
       : prevSynced.front_tire || prevSynced.rear_tire;
     const prevSyncedCount =
+      (prevSynced.engine_oil ? 1 : 0) +
       (isCar ? (prevSynced.car_tire ? 1 : 0) : (prevSynced.front_tire ? 1 : 0) + (prevSynced.rear_tire ? 1 : 0)) +
       prevSynced.tracker_ids.length;
 
@@ -1962,12 +1965,24 @@ export class ModalManager {
     `
     ).join('');
 
-    const customTrackerCheckboxesHtml =
-      customTrackers.length > 0
-        ? `
+    const wasEngineOilSynced = isEdit && prevSynced.engine_oil;
+    const engineOilChipHtml = `
+              <label class="sync-check-chip ${wasEngineOilSynced ? 'is-previously-synced' : ''}"
+                id="maint-engine-oil-sync-chip"
+                data-tracker-item
+                data-engine-oil-tracker="1"
+                data-tracker-cats="oil"
+                data-prev-synced="${wasEngineOilSynced ? '1' : '0'}">
+                <input type="checkbox" id="sync-engine-oil" name="sync_engine_oil" value="1" ${wasEngineOilSynced ? 'checked' : ''} />
+                <span>🛢️ エンジンオイル交換${wasEngineOilSynced ? '<em class="sync-done-pill">連動済</em>' : ''}</span>
+              </label>
+            `;
+
+    const customTrackerCheckboxesHtml = `
         <div class="sync-sub-group" id="maint-custom-sync-group">
-          <div class="sync-sub-label">前回実施距離を施工時ODOにリセットする消耗品トラッカー</div>
+          <div class="sync-sub-label">前回実施距離を施工時ODOに更新・リセットするトラッカー</div>
           <div class="sync-chip-grid" id="maint-custom-sync-grid">
+            ${engineOilChipHtml}
             ${customTrackers
               .map((t) => {
                 const tid = String(t.id);
@@ -1986,8 +2001,7 @@ export class ModalManager {
               .join('')}
           </div>
         </div>
-      `
-        : '';
+      `;
 
     this._openShell({
       title: isEdit ? 'メンテナンス記録を編集' : 'メンテナンス・修理を記録',
@@ -2047,9 +2061,6 @@ export class ModalManager {
                   ? `<div class="sync-prev-banner">✓ 登録時に選択された連動トラッカーをハイライト表示しています</div>`
                   : ''
               }
-              <div class="sync-auto-note" id="maint-oil-auto-note" hidden>
-                ✓ エンジンオイル交換トラッカーは「オイル交換」カテゴリで保存すると自動で更新されます
-              </div>
               ${
                 isCar
                   ? `
@@ -2182,7 +2193,8 @@ export class ModalManager {
         const oilFilterCb = root.querySelector('#maint-oil-filter-changed');
         const syncDetails = root.querySelector('#maint-tracker-sync-details');
         const syncSummaryBadge = root.querySelector('#maint-sync-summary-badge');
-        const oilAutoNote = root.querySelector('#maint-oil-auto-note');
+        const engineOilChip = root.querySelector('#maint-engine-oil-sync-chip');
+        const engineOilCb = root.querySelector('#sync-engine-oil');
         const tireSyncGroup = root.querySelector('#maint-tire-sync-group');
         const customSyncGroup = root.querySelector('#maint-custom-sync-group');
         const customTrackerLabels = Array.from(root.querySelectorAll('[data-tracker-item]'));
@@ -2272,7 +2284,7 @@ export class ModalManager {
             syncSummaryBadge.textContent = cat === 'tire' ? 'タイヤ連動可' : `候補 ${totalAvailable}件`;
             syncSummaryBadge.hidden = false;
           } else {
-            syncSummaryBadge.textContent = cat === 'oil' ? '自動更新' : '該当なし';
+            syncSummaryBadge.textContent = '該当なし';
             syncSummaryBadge.hidden = false;
           }
         };
@@ -2281,8 +2293,7 @@ export class ModalManager {
           const cat = form.querySelector('input[name="category"]:checked')?.value || 'other';
           const catMeta = MAINTENANCE_CATEGORIES.find((c) => c.id === cat);
           if (syncDetails) syncDetails.classList.toggle('is-tire-focus', cat === 'tire');
-          if (oilFilterWrap) oilFilterWrap.hidden = cat !== 'oil';
-          if (oilAutoNote) oilAutoNote.hidden = cat !== 'oil';
+          if (oilFilterWrap) oilFilterWrap.hidden = !(cat === 'oil' || Boolean(engineOilCb?.checked));
           renderQuickDetailsForCategory(cat);
 
           // タイヤ交換連動は「タイヤ」カテゴリ（または全表示トグルON、または編集時に以前連動済み）のみ表示
@@ -2360,7 +2371,13 @@ export class ModalManager {
         rearTireCb?.addEventListener('change', updateSyncHighlights);
         carTireCb?.addEventListener('change', updateSyncHighlights);
         customTrackerLabels.forEach((lbl) => {
-          lbl.querySelector('input[type="checkbox"]')?.addEventListener('change', updateSyncBadge);
+          lbl.querySelector('input[type="checkbox"]')?.addEventListener('change', () => {
+            if (oilFilterWrap) {
+              const cat = form.querySelector('input[name="category"]:checked')?.value || 'other';
+              oilFilterWrap.hidden = !(cat === 'oil' || Boolean(engineOilCb?.checked));
+            }
+            updateSyncBadge();
+          });
         });
         showAllSyncBtn?.addEventListener('click', () => {
           showAllSyncTrackers = !showAllSyncTrackers;
@@ -2466,8 +2483,9 @@ export class ModalManager {
           const fd = new FormData(form);
           const cat = String(fd.get('category') || 'other');
           const tireGroupActive = Boolean(tireSyncGroup && !tireSyncGroup.hidden);
+          const updateEngineOil = Boolean(engineOilChip && !engineOilChip.hidden && engineOilCb?.checked);
           const activeResetIds = customTrackerLabels
-            .filter((lbl) => !lbl.hidden)
+            .filter((lbl) => !lbl.hidden && lbl.getAttribute('data-engine-oil-tracker') !== '1')
             .map((lbl) => lbl.querySelector('input[type="checkbox"]'))
             .filter((cb) => cb && cb.checked)
             .map((cb) => String(cb.value));
@@ -2483,8 +2501,9 @@ export class ModalManager {
             odometer: Number(fd.get('odometer')),
             amount: Number(fd.get('amount')) || 0,
             details: String(fd.get('details') || '').trim(),
-            oil_filter_changed: isCar && cat === 'oil' ? Boolean(oilFilterCb?.checked) : false,
+            oil_filter_changed: isCar && (updateEngineOil || cat === 'oil') ? Boolean(oilFilterCb?.checked) : false,
             synced_trackers: {
+              engine_oil: updateEngineOil,
               front_tire: updateFrontTire,
               rear_tire: updateRearTire,
               car_tire: updateCarTire,
@@ -2493,6 +2512,7 @@ export class ModalManager {
           };
 
           const trackerSync = {
+            updateEngineOil,
             updateFrontTire,
             frontTireBrand: String(fd.get('sync_front_brand') || '').trim(),
             frontTireSize: String(fd.get('sync_front_size') || '').trim(),

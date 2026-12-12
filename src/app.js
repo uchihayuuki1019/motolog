@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=30';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=30';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=30';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=31';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=31';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=31';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=30';
-import { ModalManager } from './ui/modals.js?v=30';
+import { PhotoLightbox } from './ui/lightbox.js?v=31';
+import { ModalManager } from './ui/modals.js?v=31';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=30';
+} from './utils/bikeKnowledge.js?v=31';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=30';
+} from './utils/currency.js?v=31';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=30';
+} from './utils/fuelCalculator.js?v=31';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1507,6 +1507,9 @@ function getSyncedTrackerLabelsForLog(bike, log) {
   }
   if (!raw || typeof raw !== 'object') return [];
   const labels = [];
+  if (raw.engine_oil === true) {
+    labels.push('エンジンオイル');
+  }
   if (raw.car_tire) {
     labels.push('タイヤ4本');
   } else {
@@ -2024,7 +2027,7 @@ function buildMaintenanceTabHtml(bike, stats) {
       <div class="kpi-card">
         <div class="kpi-label">前回オイル交換から</div>
         <div class="kpi-value">${stats.distanceSinceLastOil != null ? `${formatNumber(stats.distanceSinceLastOil, 1)} <small>km</small>` : '未記録'}</div>
-        <div class="kpi-sub">${stats.lastOilLog ? `前回 ${formatNumber(stats.lastOilLog.odometer, 0)} km時` : 'オイル交換を記録すると算出'}</div>
+        <div class="kpi-sub">${stats.lastOilLog ? `前回 ${formatNumber(stats.lastOilLog.odometer, 0)} km時` : 'エンジンオイル交換を連動すると算出'}</div>
       </div>
     </div>
 
@@ -2036,7 +2039,7 @@ function buildMaintenanceTabHtml(bike, stats) {
             ${
               stats.lastOilLog
                 ? `前回施工: ${escapeHtml(formatDate(stats.lastOilLog.recorded_at))}（ODO ${formatNumber(stats.lastOilLog.odometer, 1)} km）`
-                : '「オイル交換」カテゴリで記録すると走行距離を自動カウントします'
+                : '記録時の「トラッカー自動連動 → エンジンオイル交換」で自動カウントします'
             }
           </div>
         </div>
@@ -5223,7 +5226,9 @@ function openAddMaintenanceModal() {
     onSave: async (payload, photoState, trackerSync) => {
       const created = await repo.createMaintenanceLog(payload, photoState.newCompressedPhotos);
       upsertById(state.maintenanceLogs, created);
-      const synced = await applyMaintenanceTrackerSync(ctx.bike, payload.odometer, trackerSync);
+      const synced =
+        (await applyMaintenanceTrackerSync(ctx.bike, payload.odometer, trackerSync)) ||
+        Boolean(trackerSync?.updateEngineOil);
       await hydratePhotoUrls();
       showToast(
         synced
@@ -5256,7 +5261,9 @@ function openEditMaintenanceModal(log) {
       );
       const idx = state.maintenanceLogs.findIndex((l) => l.id === log.id);
       if (idx >= 0) state.maintenanceLogs[idx] = updated;
-      const synced = await applyMaintenanceTrackerSync(bike, payload.odometer, trackerSync);
+      const synced =
+        (await applyMaintenanceTrackerSync(bike, payload.odometer, trackerSync)) ||
+        Boolean(trackerSync?.updateEngineOil);
       await hydratePhotoUrls();
       showToast(
         synced

@@ -490,7 +490,7 @@ function createInitialDemoData() {
         odometer: 11330,
         details: '前後タイヤを Michelin City Grip 2 に交換',
         amount: 4200,
-        synced_trackers: { front_tire: true, rear_tire: true, car_tire: false, tracker_ids: [] },
+        synced_trackers: { engine_oil: false, front_tire: true, rear_tire: true, car_tire: false, tracker_ids: [] },
         photo_paths: [],
         created_at: new Date(now - 68 * day).toISOString(),
       },
@@ -503,7 +503,7 @@ function createInitialDemoData() {
         odometer: 12250,
         details: 'エンジンオイル交換（10W-40 全合成油 0.8L）＋ギアオイル同時交換',
         amount: 550,
-        synced_trackers: { front_tire: false, rear_tire: false, car_tire: false, tracker_ids: ['demo-trk-tw-1'] },
+        synced_trackers: { engine_oil: true, front_tire: false, rear_tire: false, car_tire: false, tracker_ids: ['demo-trk-tw-1'] },
         photo_paths: [],
         created_at: new Date(now - 25 * day).toISOString(),
       },
@@ -555,6 +555,7 @@ function createInitialDemoData() {
         odometer: 24520,
         details: 'Honda G2 10W-40 オイル＆フィルター交換（3.0L）',
         amount: 6800,
+        synced_trackers: { engine_oil: true, front_tire: false, rear_tire: false, car_tire: false, tracker_ids: [] },
         photo_paths: [],
         created_at: new Date(now - 30 * day).toISOString(),
       },
@@ -581,6 +582,7 @@ function createInitialDemoData() {
         details: '0W-20 エンジンオイルのみ交換',
         amount: 4800,
         oil_filter_changed: false,
+        synced_trackers: { engine_oil: true, front_tire: false, rear_tire: false, car_tire: false, tracker_ids: [] },
         photo_paths: [],
         created_at: new Date(now - 20 * day).toISOString(),
       },
@@ -730,6 +732,7 @@ function normalizeSyncedTrackers(raw) {
     ? [...new Set(src.tracker_ids.map((v) => String(v || '').trim()).filter(Boolean))]
     : [];
   return {
+    engine_oil: Boolean(src.engine_oil),
     front_tire: Boolean(src.front_tire),
     rear_tire: Boolean(src.rear_tire),
     car_tire: Boolean(src.car_tire),
