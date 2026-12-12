@@ -66,6 +66,19 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* ダブルタップズーム拡大＆タップ遅延を無効化（ピンチ操作・スクロールは維持） */
+html,
+body,
+button,
+a,
+input,
+select,
+textarea,
+label,
+summary {
+  touch-action: manipulation;
+}
+
 html.modal-open,
 body.modal-open {
   overflow: hidden;
@@ -78,6 +91,13 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+/* iOS Safari で入力欄タップ時に自動拡大されないよう 16px 以上に統一 */
+input,
+select,
+textarea {
+  font-size: 16px;
 }
 
 button {
@@ -5151,14 +5171,15 @@ input[type="number"] {
 
 .summary-inline-select {
   width: 100%;
-  min-height: 36px;
+  min-height: 40px;
   padding: 6px 8px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(15, 23, 42, 0.7);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 700;
+  text-overflow: ellipsis;
 }
 
 :root.is-light-hero .summary-inline-select {

@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=34';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=35';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**

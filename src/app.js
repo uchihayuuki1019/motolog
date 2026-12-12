@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=34';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=34';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=34';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=35';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=35';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=35';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=34';
-import { ModalManager } from './ui/modals.js?v=34';
+import { PhotoLightbox } from './ui/lightbox.js?v=35';
+import { ModalManager } from './ui/modals.js?v=35';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=34';
+} from './utils/bikeKnowledge.js?v=35';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=34';
+} from './utils/currency.js?v=35';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=34';
+} from './utils/fuelCalculator.js?v=35';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
