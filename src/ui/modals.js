@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=32';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=33';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -929,14 +929,14 @@ export class ModalManager {
               value="${escapeHtml(bike?.model_year_code || '')}" />
           </div>
 
-          <div class="field-row">
+          <div class="field-row" id="bike-cc-odo-row">
             <div class="field">
               <label for="bike-cc">排気量 (cc)</label>
               <input id="bike-cc" name="displacement_cc" type="number" inputmode="numeric" min="0" max="10000" step="1"
                 placeholder="例: 155 / 1500"
                 value="${bike?.displacement_cc ?? ''}" />
             </div>
-            <div class="field">
+            <div class="field" id="bike-odo-field">
               <label for="bike-odo">初期オドメーター (km) <span class="req">*</span></label>
               <input id="bike-odo" name="initial_odometer" type="number" inputmode="decimal" required min="0" step="0.1"
                 placeholder="例: 12000"
@@ -1321,10 +1321,17 @@ export class ModalManager {
           renderCategoryChips();
         };
 
+        const ccOdoRow = root.querySelector('#bike-cc-odo-row');
+        const odoField = root.querySelector('#bike-odo-field');
+        const odoInput = root.querySelector('#bike-odo');
+
         const syncOwnershipUi = () => {
           const isRental = selectedOwnershipType === 'rental';
           ownedOnlySection.hidden = isRental;
           oilInput.required = !isRental;
+          if (odoField) odoField.hidden = isRental;
+          if (odoInput) odoInput.required = !isRental;
+          if (ccOdoRow) ccOdoRow.classList.toggle('is-single-col', isRental);
         };
 
         const syncCurrencyUi = () => {
@@ -1521,7 +1528,10 @@ export class ModalManager {
             show_license_plate: Boolean(root.querySelector('#bike-show-plate')?.checked),
             theme_color: selectedThemeColor,
             displacement_cc: fd.get('displacement_cc'),
-            initial_odometer: Number(fd.get('initial_odometer')),
+            initial_odometer:
+              selectedOwnershipType === 'rental'
+                ? Number(bike?.initial_odometer) || 0
+                : Number(fd.get('initial_odometer')) || 0,
             currency: selectedCurrency,
             oil_change_interval_km:
               Number.isFinite(oilInterval) && oilInterval >= 100

@@ -2703,6 +2703,10 @@ input[type="number"] {
   gap: 10px;
 }
 
+.field-row.is-single-col {
+  grid-template-columns: 1fr;
+}
+
 .input-prefix-wrap {
   position: relative;
   display: flex;
