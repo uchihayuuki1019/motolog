@@ -16,7 +16,9 @@ export class PhotoLightbox {
   }
 
   _syncBodyScrollLock() {
-    const anyOpen = Boolean(document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open'));
+    const anyOpen = Boolean(
+      document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open, .cover-crop-overlay')
+    );
     document.body.classList.toggle('modal-open', anyOpen);
     document.documentElement.classList.toggle('modal-open', anyOpen);
   }

@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=31';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=32';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -39,16 +39,23 @@ export class ModalManager {
     this.root = document.getElementById('modal-root');
     this.onCloseCallback = null;
     this._cleanupShell = null;
+    this._cleanupCoverCrop = null;
   }
 
   _syncBodyScrollLock() {
-    const anyOpen = Boolean(document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open'));
+    const anyOpen = Boolean(
+      document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open, .cover-crop-overlay')
+    );
     document.body.classList.toggle('modal-open', anyOpen);
     document.documentElement.classList.toggle('modal-open', anyOpen);
   }
 
   close() {
     if (!this.root) return;
+    const cleanupCrop = this._cleanupCoverCrop;
+    this._cleanupCoverCrop = null;
+    cleanupCrop?.();
+
     const cleanup = this._cleanupShell;
     this._cleanupShell = null;
     cleanup?.();
@@ -422,7 +429,10 @@ export class ModalManager {
 
     // Escape キーでも安全に閉じられるようにする
     const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !document.querySelector('.lightbox-overlay.is-open')) {
+      if (
+        e.key === 'Escape' &&
+        !document.querySelector('.lightbox-overlay.is-open, .cover-crop-overlay')
+      ) {
         this.close();
       }
     };
@@ -440,6 +450,302 @@ export class ModalManager {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('keydown', onKeyDown);
+    };
+  }
+
+  /**
+   * カバー写真の表示範囲・拡大縮小を専用ポップアップウィンドウで調整する
+   * - 背面モーダルのスワイプダウン終了とは完全に分離し誤操作を防止
+   * - iPhone / Android 共通の2本指ピンチ拡大縮小＋1本指ドラッグ＋下部ズームバー＋PCマウス/ホイール対応
+   */
+  _openCoverCropDialog({ imageUrl, initialPosX = 50, initialPosY = 50, initialScale = 1, onApply }) {
+    if (!imageUrl) return;
+    this._cleanupCoverCrop?.();
+    this._cleanupCoverCrop = null;
+
+    const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+    let draftPosX = clamp(Number(initialPosX ?? 50), 0, 100);
+    let draftPosY = clamp(Number(initialPosY ?? 50), 0, 100);
+    let draftScale = clamp(Number(initialScale ?? 1) || 1, 1, 2.5);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'cover-crop-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'カバー写真の表示範囲を調整');
+    overlay.innerHTML = `
+      <div class="cover-crop-backdrop" data-crop-cancel></div>
+      <div class="cover-crop-dialog">
+        <div class="cover-crop-header">
+          <div>
+            <h3 class="cover-crop-title">カバー写真の表示範囲を調整</h3>
+            <p class="cover-crop-sub">1本指で位置移動・2本指ピンチまたは下のバーで拡大縮小</p>
+          </div>
+          <button type="button" class="icon-btn" data-crop-cancel aria-label="閉じる">✕</button>
+        </div>
+        <div class="cover-crop-body">
+          <div class="cover-crop-stage" id="cover-crop-stage">
+            <img class="cover-crop-img" id="cover-crop-img" src="${escapeHtml(imageUrl)}" alt="カバー画像調整プレビュー" draggable="false" />
+            <div class="cover-preview-scrim"></div>
+            <div class="cover-crop-grid" aria-hidden="true"></div>
+            <span class="cover-crop-stage-badge" id="cover-crop-scale-badge">1.00×</span>
+          </div>
+          <div class="cover-crop-controls">
+            <button type="button" class="cover-crop-zoom-btn" id="cover-crop-zoom-out" aria-label="縮小">−</button>
+            <input type="range" class="cover-crop-slider" id="cover-crop-slider" min="100" max="250" step="1" value="${Math.round(draftScale * 100)}" aria-label="拡大率" />
+            <button type="button" class="cover-crop-zoom-btn" id="cover-crop-zoom-in" aria-label="拡大">＋</button>
+            <button type="button" class="cover-crop-reset-btn" id="cover-crop-reset">リセット</button>
+          </div>
+        </div>
+        <div class="cover-crop-footer">
+          <button type="button" class="btn btn-secondary" data-crop-cancel>キャンセル</button>
+          <button type="button" class="btn btn-primary btn-grow" id="cover-crop-apply">この範囲で決定</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    this._syncBodyScrollLock();
+
+    const stage = overlay.querySelector('#cover-crop-stage');
+    const img = overlay.querySelector('#cover-crop-img');
+    const scaleBadge = overlay.querySelector('#cover-crop-scale-badge');
+    const slider = overlay.querySelector('#cover-crop-slider');
+    const zoomOutBtn = overlay.querySelector('#cover-crop-zoom-out');
+    const zoomInBtn = overlay.querySelector('#cover-crop-zoom-in');
+    const resetBtn = overlay.querySelector('#cover-crop-reset');
+    const applyBtn = overlay.querySelector('#cover-crop-apply');
+
+    const syncVisuals = () => {
+      if (img) {
+        const px = Math.round(draftPosX);
+        const py = Math.round(draftPosY);
+        img.style.objectPosition = `${px}% ${py}%`;
+        img.style.transform = `scale(${draftScale.toFixed(2)})`;
+        img.style.transformOrigin = `${px}% ${py}%`;
+      }
+      if (scaleBadge) {
+        scaleBadge.textContent = `${draftScale.toFixed(2)}×`;
+      }
+      if (slider) {
+        slider.value = String(Math.round(draftScale * 100));
+      }
+      if (zoomOutBtn) zoomOutBtn.disabled = draftScale <= 1.001;
+      if (zoomInBtn) zoomInBtn.disabled = draftScale >= 2.499;
+    };
+    syncVisuals();
+
+    // タッチ操作（1本指パン＆2本指ピンチイン/アウト：iOS Safari / Android Chrome 両対応）
+    let touchMode = 'idle'; // 'idle' | 'pan' | 'pinch'
+    let panStartX = 0;
+    let panStartY = 0;
+    let panStartPosX = draftPosX;
+    let panStartPosY = draftPosY;
+    let pinchStartDist = 1;
+    let pinchStartScale = draftScale;
+    let pinchStartMidX = 0;
+    let pinchStartMidY = 0;
+    let pinchStartPosX = draftPosX;
+    let pinchStartPosY = draftPosY;
+
+    const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onStageTouchStart = (e) => {
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchMode = 'pan';
+        panStartX = t.clientX;
+        panStartY = t.clientY;
+        panStartPosX = draftPosX;
+        panStartPosY = draftPosY;
+        stage.classList.add('is-dragging');
+        if (e.cancelable) e.preventDefault();
+      } else if (e.touches.length >= 2) {
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        touchMode = 'pinch';
+        pinchStartDist = Math.max(10, getTouchDist(t1, t2));
+        pinchStartScale = draftScale;
+        pinchStartMidX = (t1.clientX + t2.clientX) / 2;
+        pinchStartMidY = (t1.clientY + t2.clientY) / 2;
+        pinchStartPosX = draftPosX;
+        pinchStartPosY = draftPosY;
+        stage.classList.add('is-dragging');
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+
+    const onStageTouchMove = (e) => {
+      if (e.cancelable) e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+
+      if (touchMode === 'pinch' && e.touches.length >= 2) {
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = getTouchDist(t1, t2);
+        const midX = (t1.clientX + t2.clientX) / 2;
+        const midY = (t1.clientY + t2.clientY) / 2;
+        const nextScale = clamp(pinchStartScale * (dist / pinchStartDist), 1, 2.5);
+        draftScale = nextScale;
+        const sensitivity = 110 / Math.sqrt(nextScale);
+        draftPosX = clamp(pinchStartPosX - ((midX - pinchStartMidX) / w) * sensitivity, 0, 100);
+        draftPosY = clamp(pinchStartPosY - ((midY - pinchStartMidY) / h) * sensitivity, 0, 100);
+        syncVisuals();
+      } else if (touchMode === 'pan' && e.touches.length === 1) {
+        const t = e.touches[0];
+        const sensitivity = 120 / Math.sqrt(draftScale);
+        draftPosX = clamp(panStartPosX - ((t.clientX - panStartX) / w) * sensitivity, 0, 100);
+        draftPosY = clamp(panStartPosY - ((t.clientY - panStartY) / h) * sensitivity, 0, 100);
+        syncVisuals();
+      }
+    };
+
+    const onStageTouchEnd = (e) => {
+      if (e.touches.length === 1) {
+        // 2本指から1本指に戻ったときは残った指を基準に滑らかに引き継ぐ
+        const t = e.touches[0];
+        touchMode = 'pan';
+        panStartX = t.clientX;
+        panStartY = t.clientY;
+        panStartPosX = draftPosX;
+        panStartPosY = draftPosY;
+      } else if (e.touches.length === 0) {
+        touchMode = 'idle';
+        stage.classList.remove('is-dragging');
+      }
+    };
+
+    // iOS Safari 固有のページピンチズーム誤作動を完全に防止
+    const preventSafariGesture = (e) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    // ステージ外の背景スワイプによる背面スクロール・更新を防止
+    const onOverlayTouchMove = (e) => {
+      if (e.target === slider) return;
+      if (!stage.contains(e.target) && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
+    // PC マウスドラッグ＆ホイール拡大縮小
+    let mouseDragging = false;
+    let mouseStartX = 0;
+    let mouseStartY = 0;
+    let mouseStartPosX = draftPosX;
+    let mouseStartPosY = draftPosY;
+
+    const onMouseDown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      mouseDragging = true;
+      mouseStartX = e.clientX;
+      mouseStartY = e.clientY;
+      mouseStartPosX = draftPosX;
+      mouseStartPosY = draftPosY;
+      stage.classList.add('is-dragging');
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    };
+
+    const onMouseMove = (e) => {
+      if (!mouseDragging) return;
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const sensitivity = 120 / Math.sqrt(draftScale);
+      draftPosX = clamp(mouseStartPosX - ((e.clientX - mouseStartX) / Math.max(1, rect.width)) * sensitivity, 0, 100);
+      draftPosY = clamp(mouseStartPosY - ((e.clientY - mouseStartY) / Math.max(1, rect.height)) * sensitivity, 0, 100);
+      syncVisuals();
+    };
+
+    const onMouseUp = () => {
+      mouseDragging = false;
+      stage.classList.remove('is-dragging');
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    const onStageWheel = (e) => {
+      e.preventDefault();
+      draftScale = clamp(draftScale - e.deltaY * 0.0015, 1, 2.5);
+      syncVisuals();
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeDialog();
+      }
+    };
+
+    const closeDialog = () => {
+      const fn = this._cleanupCoverCrop;
+      this._cleanupCoverCrop = null;
+      fn?.();
+    };
+
+    stage.addEventListener('touchstart', onStageTouchStart, { passive: false });
+    stage.addEventListener('touchmove', onStageTouchMove, { passive: false });
+    stage.addEventListener('touchend', onStageTouchEnd, { passive: false });
+    stage.addEventListener('touchcancel', onStageTouchEnd, { passive: false });
+    stage.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    stage.addEventListener('gesturechange', preventSafariGesture, { passive: false });
+    stage.addEventListener('gestureend', preventSafariGesture, { passive: false });
+    stage.addEventListener('mousedown', onMouseDown);
+    stage.addEventListener('wheel', onStageWheel, { passive: false });
+    overlay.addEventListener('touchmove', onOverlayTouchMove, { passive: false });
+    document.addEventListener('keydown', onKeyDown, true);
+
+    slider?.addEventListener('input', () => {
+      draftScale = clamp(Number(slider.value) / 100, 1, 2.5);
+      syncVisuals();
+    });
+    zoomOutBtn?.addEventListener('click', () => {
+      draftScale = clamp(draftScale - 0.15, 1, 2.5);
+      syncVisuals();
+    });
+    zoomInBtn?.addEventListener('click', () => {
+      draftScale = clamp(draftScale + 0.15, 1, 2.5);
+      syncVisuals();
+    });
+    resetBtn?.addEventListener('click', () => {
+      draftPosX = 50;
+      draftPosY = 50;
+      draftScale = 1;
+      syncVisuals();
+    });
+
+    overlay.querySelectorAll('[data-crop-cancel]').forEach((btn) => {
+      btn.addEventListener('click', closeDialog);
+    });
+    applyBtn?.addEventListener('click', () => {
+      const result = {
+        posX: Math.round(draftPosX),
+        posY: Math.round(draftPosY),
+        scale: Number(draftScale.toFixed(2)),
+      };
+      closeDialog();
+      onApply?.(result);
+    });
+
+    this._cleanupCoverCrop = () => {
+      stage.removeEventListener('touchstart', onStageTouchStart);
+      stage.removeEventListener('touchmove', onStageTouchMove);
+      stage.removeEventListener('touchend', onStageTouchEnd);
+      stage.removeEventListener('touchcancel', onStageTouchEnd);
+      stage.removeEventListener('gesturestart', preventSafariGesture);
+      stage.removeEventListener('gesturechange', preventSafariGesture);
+      stage.removeEventListener('gestureend', preventSafariGesture);
+      stage.removeEventListener('mousedown', onMouseDown);
+      stage.removeEventListener('wheel', onStageWheel);
+      overlay.removeEventListener('touchmove', onOverlayTouchMove);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('keydown', onKeyDown, true);
+      overlay.remove();
+      this._syncBodyScrollLock();
     };
   }
 
@@ -519,7 +825,7 @@ export class ModalManager {
 
     let posX = Math.max(0, Math.min(100, Number(bike?.photo_pos_x ?? 50)));
     let posY = Math.max(0, Math.min(100, Number(bike?.photo_pos_y ?? 50)));
-    let photoScale = Math.max(1, Math.min(2, Number(bike?.photo_scale ?? 1) || 1));
+    let photoScale = Math.max(1, Math.min(2.5, Number(bike?.photo_scale ?? 1) || 1));
 
     const themeSwatchesHtml = BIKE_THEME_COLORS.map((c) => {
       const swatchColor = c.swatch || c.accent;
@@ -1077,15 +1383,6 @@ export class ModalManager {
         const getImgTransformStyle = () =>
           `object-position:${Math.round(posX)}% ${Math.round(posY)}%;transform:scale(${photoScale.toFixed(2)});transform-origin:${Math.round(posX)}% ${Math.round(posY)}%;`;
 
-        const syncCoverAdjustDom = () => {
-          const img = previewSlot.querySelector('.cover-preview-img');
-          if (img) {
-            img.style.objectPosition = `${Math.round(posX)}% ${Math.round(posY)}%`;
-            img.style.transform = `scale(${photoScale.toFixed(2)})`;
-            img.style.transformOrigin = `${Math.round(posX)}% ${Math.round(posY)}%`;
-          }
-        };
-
         const renderCoverPreview = () => {
           const activeUrl = newCompressedPhoto
             ? newCompressedPhoto.dataUrl
@@ -1105,17 +1402,18 @@ export class ModalManager {
           const badgeHtml = newCompressedPhoto
             ? `<span class="photo-badge is-compressed">${newCompressedPhoto.width}×${newCompressedPhoto.height}</span><span class="cover-preview-size">${formatBytes(newCompressedPhoto.originalSize)} → ${formatBytes(newCompressedPhoto.compressedSize)}</span>`
             : `<span class="photo-badge">登録済みカバー画像</span>`;
+          const scaleLabel = photoScale > 1.01 ? ` (${photoScale.toFixed(2)}×)` : '';
 
           previewSlot.innerHTML = `
             <div class="cover-editor-wrap">
-              <div class="cover-preview-box is-interactive" id="bike-cover-stage" data-no-sheet-drag title="ドラッグで表示位置を調整">
+              <div class="cover-preview-box is-tappable" id="bike-cover-preview-trigger" role="button" tabindex="0" aria-label="カバー写真の表示範囲と拡大率を調整">
                 ${
                   activeUrl
                     ? `<img class="cover-preview-img" src="${escapeHtml(activeUrl)}" alt="カバー画像プレビュー" style="${getImgTransformStyle()}" draggable="false" />`
                     : '<div class="cover-preview-empty">保存済み画像を読み込み中...</div>'
                 }
                 <div class="cover-preview-scrim"></div>
-                <span class="cover-drag-hint">✋ ドラッグで位置調整</span>
+                <span class="cover-drag-hint">✂️ タップして位置・拡大を調整${scaleLabel}</span>
                 <div class="cover-preview-overlay">${badgeHtml}</div>
                 <button type="button" class="photo-remove-btn" id="bike-remove-cover-btn" aria-label="写真を外す">✕</button>
               </div>
@@ -1137,42 +1435,32 @@ export class ModalManager {
             renderCoverPreview();
           });
 
-          const stage = previewSlot.querySelector('#bike-cover-stage');
-          if (stage) {
-            let dragging = false;
-            let startClientX = 0;
-            let startClientY = 0;
-            let startPosX = posX;
-            let startPosY = posY;
-
-            stage.addEventListener('pointerdown', (e) => {
-              if (e.target.closest('button')) return;
-              dragging = true;
-              startClientX = e.clientX;
-              startClientY = e.clientY;
-              startPosX = posX;
-              startPosY = posY;
-              stage.setPointerCapture?.(e.pointerId);
-              stage.classList.add('is-dragging');
-            });
-
-            stage.addEventListener('pointermove', (e) => {
-              if (!dragging) return;
-              const rect = stage.getBoundingClientRect();
-              const dx = e.clientX - startClientX;
-              const dy = e.clientY - startClientY;
-              const sensitivity = 120;
-              posX = Math.max(0, Math.min(100, startPosX - (dx / Math.max(1, rect.width)) * sensitivity));
-              posY = Math.max(0, Math.min(100, startPosY - (dy / Math.max(1, rect.height)) * sensitivity));
-              syncCoverAdjustDom();
-            });
-
-            const stopDrag = () => {
-              dragging = false;
-              stage.classList.remove('is-dragging');
+          const trigger = previewSlot.querySelector('#bike-cover-preview-trigger');
+          if (trigger && activeUrl) {
+            const openAdjustWindow = () => {
+              this._openCoverCropDialog({
+                imageUrl: activeUrl,
+                initialPosX: posX,
+                initialPosY: posY,
+                initialScale: photoScale,
+                onApply: ({ posX: nextX, posY: nextY, scale: nextScale }) => {
+                  posX = nextX;
+                  posY = nextY;
+                  photoScale = nextScale;
+                  renderCoverPreview();
+                },
+              });
             };
-            stage.addEventListener('pointerup', stopDrag);
-            stage.addEventListener('pointercancel', stopDrag);
+            trigger.addEventListener('click', (e) => {
+              if (e.target.closest('button')) return;
+              openAdjustWindow();
+            });
+            trigger.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openAdjustWindow();
+              }
+            });
           }
         };
 

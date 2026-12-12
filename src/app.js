@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=31';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=31';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=31';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=32';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=32';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=32';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=31';
-import { ModalManager } from './ui/modals.js?v=31';
+import { PhotoLightbox } from './ui/lightbox.js?v=32';
+import { ModalManager } from './ui/modals.js?v=32';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=31';
+} from './utils/bikeKnowledge.js?v=32';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=31';
+} from './utils/currency.js?v=32';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=31';
+} from './utils/fuelCalculator.js?v=32';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1056,7 +1056,7 @@ function buildRentalTabHtml(bike, stats) {
   const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
   const totalTripCost = r.base_fee + stats.totalFuelCost;
   const matchedTrip = findMatchingTripForRental(bike, r);
-  const canCreateTrip = Boolean(r.start_date && r.start_odo != null && !state.tripTableMissing);
+  const canCreateTrip = Boolean(r.start_date && !state.tripTableMissing);
 
   let tripLinkCardHtml = '';
   if (!state.tripTableMissing) {
@@ -1084,14 +1084,18 @@ function buildRentalTabHtml(bike, stats) {
         ? `${r.start_date.replace(/-/g, '/')} 〜 ${r.end_date.replace(/-/g, '/')}`
         : `${r.start_date.replace(/-/g, '/')} 〜（旅しながら追記OK）`;
       const previewOdo =
-        r.return_odo != null
+        r.start_odo != null && r.return_odo != null
           ? `ODO ${formatNumber(r.start_odo, 1)} → ${formatNumber(r.return_odo, 1)} km`
-          : `出発 ODO ${formatNumber(r.start_odo, 1)} km`;
+          : r.start_odo != null
+            ? `出発 ODO ${formatNumber(r.start_odo, 1)} km`
+            : r.return_odo != null
+              ? `返却 ODO ${formatNumber(r.return_odo, 1)} km`
+              : '';
       tripLinkCardHtml = `
         <section class="card rental-trip-link-card is-ready">
           <div class="rental-trip-link-top">
             <span class="rental-trip-badge">🗺️ 旅・お出かけログ自動連携</span>
-            <p class="rental-trip-link-sub">${escapeHtml(previewPeriod)} ・ ${escapeHtml(previewOdo)}</p>
+            <p class="rental-trip-link-sub">${escapeHtml(previewPeriod)}${previewOdo ? ` ・ ${escapeHtml(previewOdo)}` : ''}</p>
           </div>
           <button type="button" class="btn btn-primary btn-block btn-sm" data-action="create-trip-from-rental">
             ＋ このレンタルから旅ログをワンタップ作成
@@ -1102,7 +1106,7 @@ function buildRentalTabHtml(bike, stats) {
       tripLinkCardHtml = `
         <section class="card rental-trip-link-card is-hint">
           <span class="rental-trip-badge is-muted">🗺️ 旅・お出かけログ連携</span>
-          <p class="rental-trip-link-note">下の「利用開始日」と「レンタル ODO」を保存すると、車両・日程・ODOがセットされた旅ログをワンタップで自動作成できます。</p>
+          <p class="rental-trip-link-note">下の「利用開始日」を保存すると、車両・日程がセットされた旅ログをワンタップで自動作成できます（ODOは未入力でもOK）。</p>
         </section>
       `;
     }
@@ -1136,7 +1140,7 @@ function buildRentalTabHtml(bike, stats) {
       <div class="care-card-header" style="margin-bottom:10px;">
         <div>
           <h3 class="care-card-title">🔑 レンタル・代車情報の記録</h3>
-          <p class="settings-desc" style="margin-top:2px;">出発時は「利用開始日」と「レンタル ODO」だけで保存OK。返却日・返却ODOは帰宅後に追記できます。</p>
+          <p class="settings-desc" style="margin-top:2px;">利用開始日だけで保存OK。レンタル・返却ODOや返却日はあとから追記できます。</p>
         </div>
       </div>
 
@@ -1157,9 +1161,12 @@ function buildRentalTabHtml(bike, stats) {
 
         <div class="field-row">
           <div class="field">
-            <label for="rtab-start-odo">レンタル ODO (km) <span class="req">*</span></label>
-            <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" required min="0" step="0.1"
-              placeholder="例: 6200"
+            <label for="rtab-start-odo">
+              レンタル ODO (km)
+              <span class="field-hint">任意</span>
+            </label>
+            <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
+              placeholder="例: 6200（任意）"
               value="${r.start_odo ?? ''}" />
           </div>
           <div class="field">
@@ -3701,15 +3708,19 @@ function bindMainEvents() {
       showToast('利用開始日を入力してください', 'error');
       return;
     }
-    if (startOdo == null || !Number.isFinite(startOdo) || startOdo < 0) {
-      showToast('レンタル ODO (km) を入力してください', 'error');
+    if (startOdo != null && (!Number.isFinite(startOdo) || startOdo < 0)) {
+      showToast('レンタル ODO (km) は 0 以上の数値を入力してください', 'error');
       return;
     }
     if (endDate && endDate < startDate) {
       showToast('返却日は利用開始日以降を指定してください', 'error');
       return;
     }
-    if (returnOdo != null && (!Number.isFinite(returnOdo) || returnOdo < startOdo)) {
+    if (returnOdo != null && (!Number.isFinite(returnOdo) || returnOdo < 0)) {
+      showToast('返却 ODO (km) は 0 以上の数値を入力してください', 'error');
+      return;
+    }
+    if (startOdo != null && returnOdo != null && returnOdo < startOdo) {
       showToast('返却 ODO はレンタル ODO 以上の値を入力してください', 'error');
       return;
     }
@@ -3739,8 +3750,10 @@ function bindMainEvents() {
           const tripPatch = {
             start_date: rental_info.start_date,
             end_date: rental_info.end_date || matchedTrip.end_date || rental_info.start_date,
-            start_odo: rental_info.start_odo,
           };
+          if (rental_info.start_odo != null) {
+            tripPatch.start_odo = rental_info.start_odo;
+          }
           if (rental_info.return_odo != null) {
             tripPatch.end_odo = rental_info.return_odo;
           }
@@ -3752,7 +3765,7 @@ function bindMainEvents() {
         }
       }
 
-      const maxSavedOdo = Math.max(startOdo, returnOdo ?? -1);
+      const maxSavedOdo = Math.max(startOdo ?? -1, returnOdo ?? -1);
       if (syncedTripTitle) {
         showToast(`レンタル情報を保存し、旅ログ「${syncedTripTitle}」のODOも自動同期しました`, 'success');
       } else if (!state.tripTableMissing) {
@@ -4573,8 +4586,8 @@ async function createTripFromActiveRental() {
   const ctx = getActiveBikeAndStats();
   if (!ctx || !ctx.stats.isRental) return;
   const r = ctx.stats.rentalSummary;
-  if (!r.start_date || r.start_odo == null) {
-    showToast('先に「利用開始日」と「レンタル ODO」を保存してください', 'warn');
+  if (!r.start_date) {
+    showToast('先に「利用開始日」を保存してください', 'warn');
     return;
   }
   const existing = findMatchingTripForRental(ctx.bike, r);
