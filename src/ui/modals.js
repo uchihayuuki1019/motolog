@@ -1,0 +1,3769 @@
+import { APP_CONFIG } from '../../config.js';
+import {
+  BIKE_THEME_COLORS,
+  COOLING_TYPES,
+  getCategoriesByVehicleType,
+  getDeadlinePresetsByCurrency,
+  getManufacturerPresets,
+  getThemeColorMeta,
+  getTrackerMatchingCategories,
+} from '../utils/bikeKnowledge.js';
+import {
+  CAR_OIL_INTERVAL_PRESETS,
+  CURRENCIES,
+  CURRENCY_ORDER,
+  MAINTENANCE_CATEGORIES,
+  MAINTENANCE_QUICK_DETAILS_BY_CATEGORY,
+  OIL_INTERVAL_PRESETS,
+  escapeHtml,
+  formatCurrency,
+  formatNumber,
+  getCurrencyMeta,
+  getFuelTypePlaceholderByCurrency,
+  getFuelTypePresetsByCurrency,
+  normalizeCurrencyCode,
+  toDateInputValue,
+} from '../utils/currency.js';
+import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
+
+/**
+ * ボトムシート型モーダルマネージャー
+ * - 車両登録・編集（バイク/車・所有/レンタル・カバー画像トリミング・ナンバー表示ON/OFF・通貨連動油種・16色テーマ）
+ * - 給油記録（日付のみ・通貨別油種プリセット＆デフォルト自動入力）
+ * - メンテナンス記録（日付のみ・写真圧縮・作業メモ任意・前後タイヤ＆カスタムトラッカー自動連動）
+ * - 前後タイヤ / 自由消耗品トラッカー / 期限メモの個別クイック編集モーダル
+ */
+export class ModalManager {
+  constructor() {
+    this.root = document.getElementById('modal-root');
+    this.onCloseCallback = null;
+  }
+
+  close() {
+    if (!this.root) return;
+    const cb = this.onCloseCallback;
+    this.onCloseCallback = null;
+    this.root.innerHTML = '';
+    this.root.classList.remove('is-open');
+    document.body.classList.remove('modal-open');
+    cb?.();
+  }
+
+  _openShell({ title, subtitle = '', bodyHtml, onMount }) {
+    this.root.innerHTML = `
+      <div class="modal-backdrop" data-modal-close></div>
+      <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+        <div class="modal-handle"></div>
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${escapeHtml(title)}</h2>
+            ${subtitle ? `<p class="modal-subtitle">${escapeHtml(subtitle)}</p>` : ''}
+          </div>
+          <button type="button" class="icon-btn" data-modal-close aria-label="閉じる">✕</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+      </div>
+    `;
+    this.root.classList.add('is-open');
+    document.body.classList.add('modal-open');
+
+    this.root.querySelectorAll('[data-modal-close]').forEach((el) => {
+      el.addEventListener('click', () => this.close());
+    });
+
+    onMount?.(this.root);
+  }
+
+  /**
+   * 車両登録・編集モーダル
+   */
+  openBikeModal({
+    bike = null,
+    defaultVehicleType = 'bike',
+    defaultOwnershipType = 'owned',
+    existingPhotoResolvedUrl = '',
+    onPreviewTheme,
+    onCancelTheme,
+    onSave,
+    onDelete,
+  }) {
+    const isEdit = Boolean(bike);
+    let selectedVehicleType = bike?.vehicle_type === 'car' ? 'car' : defaultVehicleType === 'car' ? 'car' : 'bike';
+    let selectedOwnershipType = bike?.ownership_type === 'rental' ? 'rental' : defaultOwnershipType === 'rental' ? 'rental' : 'owned';
+    let selectedCurrency = normalizeCurrencyCode(bike?.currency, 'JPY');
+
+    const initialPhotoPath = bike?.photo_url || '';
+    const defaultOilInterval =
+      Number(bike?.oil_change_interval_km) ||
+      (selectedVehicleType === 'car' ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000);
+    const defaultFuelType = bike?.default_fuel_type || '';
+    const selectedCooling = bike?.cooling_type || '';
+    let selectedCategory = bike?.bike_category || '';
+    let selectedThemeColor = getThemeColorMeta(bike?.theme_color).id;
+    let isSubmitting = false;
+
+    const showPlateChecked = bike ? bike.show_license_plate !== false : true;
+    const rental = bike?.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+    const initialOwnedStartDate = String(bike?.owned_start_date || rental.owned_start_date || '').trim();
+    const initialOwnedEndDate = String(bike?.owned_end_date || rental.owned_end_date || '').trim();
+    const hasOwnershipPeriod = Boolean(initialOwnedStartDate || initialOwnedEndDate);
+    const frontTire = bike?.tires_info?.front || {};
+    const rearTire = bike?.tires_info?.rear || {};
+    const carTireAll =
+      bike?.tires_info?.all &&
+      (bike.tires_info.all.brand ||
+        bike.tires_info.all.size ||
+        bike.tires_info.all.installed_odo != null ||
+        bike.tires_info.all.interval_km != null)
+        ? bike.tires_info.all
+        : selectedVehicleType === 'car'
+          ? frontTire
+          : {};
+    const carTireNote = bike?.tires_info?.note || '';
+
+    const hasTireData = Boolean(
+      frontTire.brand ||
+        frontTire.size ||
+        frontTire.installed_odo != null ||
+        frontTire.interval_km != null ||
+        rearTire.brand ||
+        rearTire.size ||
+        rearTire.installed_odo != null ||
+        rearTire.interval_km != null ||
+        carTireAll.brand ||
+        carTireAll.size ||
+        carTireAll.installed_odo != null ||
+        carTireAll.interval_km != null ||
+        carTireNote
+    );
+    const hasQuickSpecs = Boolean(
+      (bike?.front_tire_pressure || '').trim() ||
+        (bike?.rear_tire_pressure || '').trim() ||
+        (bike?.oil_capacity || '').trim()
+    );
+    const hasBikeType = Boolean(selectedCooling || selectedCategory);
+
+    let hasExistingPhoto = Boolean(initialPhotoPath);
+    let removeExistingPhoto = false;
+    let newCompressedPhoto = null;
+    let isCompressing = false;
+
+    let posX = Math.max(0, Math.min(100, Number(bike?.photo_pos_x ?? 50)));
+    let posY = Math.max(0, Math.min(100, Number(bike?.photo_pos_y ?? 50)));
+    let photoScale = Math.max(1, Math.min(2, Number(bike?.photo_scale ?? 1) || 1));
+
+    const themeSwatchesHtml = BIKE_THEME_COLORS.map((c) => {
+      const swatchColor = c.swatch || c.accent;
+      const swatchEnd = c.swatchEnd || (c.isLightHero ? '#cbd5e1' : c.heroStart);
+      const ringBorder = c.swatchBorder ? `box-shadow:inset 0 0 0 1px ${c.swatchBorder};` : '';
+      return `
+      <button type="button" class="color-swatch-btn ${c.id === selectedThemeColor ? 'is-active' : ''}"
+        data-theme-color="${c.id}"
+        aria-label="${escapeHtml(c.name)}"
+        title="${escapeHtml(c.name)}"
+        style="--swatch:${swatchColor};--swatch-dark:${swatchEnd};">
+        <span class="color-swatch-dot" style="${ringBorder}"></span>
+      </button>
+    `;
+    }).join('');
+
+    const coolingOptionsHtml = COOLING_TYPES.map(
+      (c) => `
+      <label class="segment-option">
+        <input type="radio" name="cooling_type" value="${c.id}" ${selectedCooling === c.id ? 'checked' : ''} />
+        <span>${c.icon ? `${c.icon} ` : ''}${escapeHtml(c.label)}</span>
+      </label>
+    `
+    ).join('');
+
+    this.onCloseCallback = () => onCancelTheme?.();
+
+    this._openShell({
+      title: isEdit ? '車両情報を編集' : '新しい車両を登録',
+      subtitle: 'バイク・車、所有車両・レンタル/代車のどちらにも対応しています',
+      bodyHtml: `
+        <form id="bike-form" class="form-stack">
+          <!-- カバー画像（任意・一番上） -->
+          <div class="field" id="bike-cover-field">
+            <label>カバー画像（任意）</label>
+            <div class="cover-preview-slot" id="bike-cover-preview"></div>
+            <div class="photo-picker-row">
+              <label class="photo-picker-btn" for="bike-photo-library">
+                <span>🖼️ 写真を選択</span>
+                <input id="bike-photo-library" type="file" accept="image/*" hidden />
+              </label>
+              <label class="photo-picker-btn" for="bike-photo-camera">
+                <span>📷 カメラで撮影</span>
+                <input id="bike-photo-camera" type="file" accept="image/*" capture="environment" hidden />
+              </label>
+            </div>
+            <div class="compression-status" id="bike-compress-status" hidden></div>
+          </div>
+
+          <div class="field">
+            <label for="bike-name">車両名 <span class="req">*</span></label>
+            <input id="bike-name" name="name" type="text" required maxlength="60"
+              placeholder="例: YZF-R15 / G6 125 / Fit e:HEV"
+              value="${escapeHtml(bike?.name || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="bike-manufacturer">
+              メーカー（任意）
+              <span class="field-hint">プリセットまたは自由入力</span>
+            </label>
+            <input id="bike-manufacturer" name="manufacturer" type="text" maxlength="40"
+              placeholder="例: Yamaha / Honda / Toyota / Vespa"
+              value="${escapeHtml(bike?.manufacturer || '')}" />
+            <div class="quick-chip-row is-compact" id="bike-maker-chips"></div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label>車両種別</label>
+              <div class="segment-group" role="radiogroup" aria-label="車両種別">
+                <label class="segment-option">
+                  <input type="radio" name="vehicle_type" value="bike" ${selectedVehicleType === 'bike' ? 'checked' : ''} />
+                  <span>🏍️ バイク</span>
+                </label>
+                <label class="segment-option">
+                  <input type="radio" name="vehicle_type" value="car" ${selectedVehicleType === 'car' ? 'checked' : ''} />
+                  <span>🚗 車</span>
+                </label>
+              </div>
+            </div>
+            <div class="field">
+              <label>所有区分</label>
+              <div class="segment-group" role="radiogroup" aria-label="所有区分">
+                <label class="segment-option">
+                  <input type="radio" name="ownership_type" value="owned" ${selectedOwnershipType === 'owned' ? 'checked' : ''} />
+                  <span>🏠 所有</span>
+                </label>
+                <label class="segment-option">
+                  <input type="radio" name="ownership_type" value="rental" ${selectedOwnershipType === 'rental' ? 'checked' : ''} />
+                  <span>🔑 レンタル</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="bike-model-year">年式 / 型式（任意）</label>
+            <input id="bike-model-year" name="model_year_code" type="text" maxlength="50"
+              placeholder="例: 2023年式 / 8BK-RG74J"
+              value="${escapeHtml(bike?.model_year_code || '')}" />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="bike-cc">排気量 (cc)</label>
+              <input id="bike-cc" name="displacement_cc" type="number" inputmode="numeric" min="0" max="10000" step="1"
+                placeholder="例: 155 / 1500"
+                value="${bike?.displacement_cc ?? ''}" />
+            </div>
+            <div class="field">
+              <label for="bike-odo">初期オドメーター (km) <span class="req">*</span></label>
+              <input id="bike-odo" name="initial_odometer" type="number" inputmode="decimal" required min="0" step="0.1"
+                placeholder="例: 12000"
+                value="${bike?.initial_odometer ?? 0}" />
+            </div>
+          </div>
+
+          <!-- ナンバー（任意）＋ ヒーロー表示 ON/OFF -->
+          <div class="plate-field-box">
+            <div class="field">
+              <label for="bike-license-plate">ナンバー（任意）</label>
+              <input id="bike-license-plate" name="license_plate" type="text" maxlength="30"
+                placeholder="例: 品川 500 あ 12-34 / ABC-1234"
+                value="${escapeHtml(bike?.license_plate || '')}" />
+            </div>
+            <label class="toggle-row is-compact" for="bike-show-plate">
+              <div>
+                <strong>ヒーローに表示する</strong>
+                <p class="toggle-desc">ONにすると車両ヒーローの下部に表示されます</p>
+              </div>
+              <input id="bike-show-plate" name="show_license_plate" type="checkbox" class="toggle-switch" ${showPlateChecked ? 'checked' : ''} />
+            </label>
+          </div>
+
+          <div class="field">
+            <label>基準通貨 <span class="req">*</span></label>
+            <div class="currency-select-grid" role="radiogroup" aria-label="基準通貨">
+              ${CURRENCY_ORDER.map((code) => {
+                const cm = CURRENCIES[code];
+                return `
+                  <label class="segment-option currency-option">
+                    <input type="radio" name="currency" value="${code}" ${selectedCurrency === code ? 'checked' : ''} />
+                    <span><strong>${cm.symbol} ${code}</strong><small>${cm.name}</small></span>
+                  </label>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- デフォルト油種（基準通貨で瞬時切替） -->
+          <div class="field">
+            <label for="bike-fuel-type">
+              ガソリンの種類（デフォルト油種）
+              <span class="field-hint">給油時に自動入力</span>
+            </label>
+            <input id="bike-fuel-type" name="default_fuel_type" type="text" maxlength="30"
+              placeholder="${escapeHtml(getFuelTypePlaceholderByCurrency(selectedCurrency))}"
+              value="${escapeHtml(defaultFuelType)}" />
+            <div class="quick-chip-row" id="bike-fuel-chips"></div>
+          </div>
+
+          <!-- 所有車両専用ブロック（レンタル時は自動非表示） -->
+          <div id="bike-owned-only-section" class="form-stack" ${selectedOwnershipType === 'rental' ? 'hidden' : ''}>
+            <div class="field">
+              <label for="bike-oil-interval">
+                オイル交換の目安 (km) <span class="req">*</span>
+                <span class="field-hint">トラッカーに反映</span>
+              </label>
+              <input id="bike-oil-interval" name="oil_change_interval_km" type="number" inputmode="numeric" required min="100" max="50000" step="100"
+                placeholder="例: 3000"
+                value="${defaultOilInterval}" />
+              <div class="quick-chip-row" id="bike-oil-chips"></div>
+            </div>
+
+            <!-- 車両タイプ（デフォルト収納・整備Tips連動） -->
+            <details class="form-details-box" id="bike-type-details">
+              <summary class="details-summary-row">
+                <span>🏷️ 車両タイプ（整備Tips連動）</span>
+                ${hasBikeType ? '<span class="details-set-badge">設定済</span>' : ''}
+              </summary>
+              <div class="form-details-body">
+                <div class="field" id="bike-cooling-field" ${selectedVehicleType === 'car' ? 'hidden' : ''}>
+                  <label>冷却方式</label>
+                  <div class="segment-group is-3col" role="radiogroup" aria-label="冷却方式">
+                    ${coolingOptionsHtml}
+                  </div>
+                </div>
+                <div class="field">
+                  <label>車種カテゴリ</label>
+                  <div class="category-grid" id="bike-category-grid"></div>
+                </div>
+              </div>
+            </details>
+
+            <!-- クイック整備スペック（デフォルト収納） -->
+            <details class="form-details-box" id="bike-quick-specs-details">
+              <summary class="details-summary-row">
+                <span id="bike-quick-specs-title">📋 クイック整備スペック</span>
+                ${hasQuickSpecs ? '<span class="details-set-badge">設定済</span>' : ''}
+              </summary>
+              <div class="form-details-body">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bike-front-psi">指定空気圧 (フロント)</label>
+                    <input id="bike-front-psi" name="front_tire_pressure" type="text" maxlength="30"
+                      placeholder="例: 230kPa / 29psi"
+                      value="${escapeHtml(bike?.front_tire_pressure || '')}" />
+                  </div>
+                  <div class="field">
+                    <label for="bike-rear-psi">指定空気圧 (リア)</label>
+                    <input id="bike-rear-psi" name="rear_tire_pressure" type="text" maxlength="30"
+                      placeholder="例: 220kPa / 32psi"
+                      value="${escapeHtml(bike?.rear_tire_pressure || '')}" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="bike-oil-cap">オイル規定量</label>
+                  <input id="bike-oil-cap" name="oil_capacity" type="text" maxlength="40"
+                    placeholder="例: 0.8L / 3.4L"
+                    value="${escapeHtml(bike?.oil_capacity || '')}" />
+                </div>
+              </div>
+            </details>
+
+            <!-- タイヤ管理（バイク: 前後別 / 車: 4本共通・デフォルト収納） -->
+            <details class="form-details-box" id="bike-tires-details">
+              <summary class="details-summary-row">
+                <span id="bike-tires-summary-title">${selectedVehicleType === 'car' ? '🛞 タイヤ情報（4本共通）' : '🛞 前後タイヤ情報（銘柄／サイズ／距離／目安）'}</span>
+                ${hasTireData ? '<span class="details-set-badge">設定済</span>' : ''}
+              </summary>
+              <div class="form-details-body">
+                <!-- バイク用: フロント・リア別 -->
+                <div id="bike-tires-moto-wrap" class="form-stack" ${selectedVehicleType === 'car' ? 'hidden' : ''}>
+                  <div class="tire-sub-title">フロントタイヤ</div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-ft-brand">タイヤ銘柄</label>
+                      <input id="bike-ft-brand" name="front_tire_brand" type="text" maxlength="50"
+                        placeholder="例: Michelin City Grip 2"
+                        value="${escapeHtml(frontTire.brand || '')}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-ft-size">タイヤサイズ</label>
+                      <input id="bike-ft-size" name="front_tire_size" type="text" maxlength="30"
+                        placeholder="例: 120/70-13"
+                        value="${escapeHtml(frontTire.size || '')}" />
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-ft-odo">交換時 ODO (km)</label>
+                      <input id="bike-ft-odo" name="front_tire_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                        placeholder="例: 12000"
+                        value="${frontTire.installed_odo ?? ''}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-ft-int">交換目安 (km・任意)</label>
+                      <input id="bike-ft-int" name="front_tire_interval" type="number" inputmode="numeric" min="100" step="100"
+                        placeholder="例: 10000"
+                        value="${frontTire.interval_km ?? ''}" />
+                    </div>
+                  </div>
+
+                  <div class="tire-sub-title" style="margin-top:6px;">リアタイヤ</div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-rt-brand">タイヤ銘柄</label>
+                      <input id="bike-rt-brand" name="rear_tire_brand" type="text" maxlength="50"
+                        placeholder="例: Michelin City Grip 2"
+                        value="${escapeHtml(rearTire.brand || '')}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-rt-size">タイヤサイズ</label>
+                      <input id="bike-rt-size" name="rear_tire_size" type="text" maxlength="30"
+                        placeholder="例: 130/70-13"
+                        value="${escapeHtml(rearTire.size || '')}" />
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-rt-odo">交換時 ODO (km)</label>
+                      <input id="bike-rt-odo" name="rear_tire_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                        placeholder="例: 12000"
+                        value="${rearTire.installed_odo ?? ''}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-rt-int">交換目安 (km・任意)</label>
+                      <input id="bike-rt-int" name="rear_tire_interval" type="number" inputmode="numeric" min="100" step="100"
+                        placeholder="例: 8000"
+                        value="${rearTire.interval_km ?? ''}" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 車用: 4本共通（1セット）＋ 異径車向け補足メモ -->
+                <div id="bike-tires-car-wrap" class="form-stack" ${selectedVehicleType === 'car' ? '' : 'hidden'}>
+                  <div class="tire-sub-title">4本共通（1セット）</div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-ct-brand">タイヤ銘柄</label>
+                      <input id="bike-ct-brand" name="car_tire_brand" type="text" maxlength="50"
+                        placeholder="例: Yokohama BluEarth-GT"
+                        value="${escapeHtml(carTireAll.brand || '')}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-ct-size">タイヤサイズ</label>
+                      <input id="bike-ct-size" name="car_tire_size" type="text" maxlength="30"
+                        placeholder="例: 185/60R15"
+                        value="${escapeHtml(carTireAll.size || '')}" />
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bike-ct-odo">交換時 ODO (km)</label>
+                      <input id="bike-ct-odo" name="car_tire_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                        placeholder="例: 18000"
+                        value="${carTireAll.installed_odo ?? ''}" />
+                    </div>
+                    <div class="field">
+                      <label for="bike-ct-int">交換目安 (km・任意)</label>
+                      <input id="bike-ct-int" name="car_tire_interval" type="number" inputmode="numeric" min="100" step="100"
+                        placeholder="例: 30000"
+                        value="${carTireAll.interval_km ?? ''}" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="bike-ct-note">補足メモ（前後異径サイズ等・任意）</label>
+                    <input id="bike-ct-note" name="car_tire_note" type="text" maxlength="100"
+                      placeholder="例: F 225/40R18 / R 255/35R18、スタッドレス併用など"
+                      value="${escapeHtml(carTireNote)}" />
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <!-- 所有期間（納車日・手放した日・デフォルト折りたたみ・メモの上） -->
+            <details class="form-details-box" id="bike-ownership-period-details">
+              <summary class="details-summary-row">
+                <span>📅 所有期間（納車日・手放した日）</span>
+                ${hasOwnershipPeriod ? '<span class="details-set-badge">設定済</span>' : ''}
+              </summary>
+              <div class="form-details-body">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bike-owned-start-date">納車日</label>
+                    <input id="bike-owned-start-date" name="owned_start_date" type="date"
+                      value="${escapeHtml(initialOwnedStartDate)}" />
+                  </div>
+                  <div class="field">
+                    <label for="bike-owned-end-date">手放した日</label>
+                    <input id="bike-owned-end-date" name="owned_end_date" type="date"
+                      value="${escapeHtml(initialOwnedEndDate)}" />
+                  </div>
+                </div>
+                <span class="field-hint">記入するとヒーロー画面の ODO の下に「2026/9/17~」のように表示されます（未記入なら非表示）</span>
+              </div>
+            </details>
+          </div>
+
+          <div class="field">
+            <label for="bike-memo">メモ</label>
+            <textarea id="bike-memo" name="memo" rows="2" placeholder="特徴・ショップ連絡先・思い出メモなど">${escapeHtml(bike?.memo || '')}</textarea>
+          </div>
+
+          <!-- 車両ごとのテーマカラー選択（一番下） -->
+          <div class="form-section-box" id="bike-theme-section">
+            <div class="theme-picker-head">
+              <span class="form-section-title">🎨 テーマカラー（アプリ全体が連動）</span>
+              <span class="theme-selected-name" id="bike-theme-name">${escapeHtml(getThemeColorMeta(selectedThemeColor).name)}</span>
+            </div>
+            <div class="color-swatch-grid" role="radiogroup" aria-label="テーマカラー">
+              ${themeSwatchesHtml}
+            </div>
+          </div>
+
+          <div class="form-error" id="bike-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="bike-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="bike-submit-btn">
+              ${isEdit ? '変更を保存' : '車両を登録'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#bike-form');
+        const errEl = root.querySelector('#bike-form-error');
+        const submitBtn = root.querySelector('#bike-submit-btn');
+        const previewSlot = root.querySelector('#bike-cover-preview');
+        const statusEl = root.querySelector('#bike-compress-status');
+        const libraryInput = root.querySelector('#bike-photo-library');
+        const cameraInput = root.querySelector('#bike-photo-camera');
+        const oilInput = root.querySelector('#bike-oil-interval');
+        const fuelTypeInput = root.querySelector('#bike-fuel-type');
+        const makerInput = root.querySelector('#bike-manufacturer');
+        const themeNameEl = root.querySelector('#bike-theme-name');
+
+        const makerChipsBox = root.querySelector('#bike-maker-chips');
+        const fuelChipsBox = root.querySelector('#bike-fuel-chips');
+        const oilChipsBox = root.querySelector('#bike-oil-chips');
+        const categoryGrid = root.querySelector('#bike-category-grid');
+        const coolingField = root.querySelector('#bike-cooling-field');
+        const ownedOnlySection = root.querySelector('#bike-owned-only-section');
+        const motoTiresWrap = root.querySelector('#bike-tires-moto-wrap');
+        const carTiresWrap = root.querySelector('#bike-tires-car-wrap');
+        const tiresSummaryTitle = root.querySelector('#bike-tires-summary-title');
+
+        const renderMakerChips = () => {
+          const makers = getManufacturerPresets(selectedVehicleType);
+          makerChipsBox.innerHTML = makers
+            .map(
+              (m) =>
+                `<button type="button" class="quick-chip ${m.toLowerCase() === makerInput.value.trim().toLowerCase() ? 'is-active' : ''}" data-maker-preset="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+            )
+            .join('');
+          makerChipsBox.querySelectorAll('[data-maker-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              makerInput.value = btn.getAttribute('data-maker-preset');
+              renderMakerChips();
+            });
+          });
+        };
+
+        const renderFuelChips = () => {
+          const presets = getFuelTypePresetsByCurrency(selectedCurrency);
+          fuelTypeInput.placeholder = getFuelTypePlaceholderByCurrency(selectedCurrency);
+          fuelChipsBox.innerHTML = presets
+            .map(
+              (label) =>
+                `<button type="button" class="quick-chip ${label === fuelTypeInput.value.trim() ? 'is-active' : ''}" data-bike-fuel-preset="${escapeHtml(label)}">${escapeHtml(label)}</button>`
+            )
+            .join('');
+          fuelChipsBox.querySelectorAll('[data-bike-fuel-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              fuelTypeInput.value = btn.getAttribute('data-bike-fuel-preset');
+              renderFuelChips();
+            });
+          });
+        };
+
+        const renderOilChips = () => {
+          const presets = selectedVehicleType === 'car' ? CAR_OIL_INTERVAL_PRESETS : OIL_INTERVAL_PRESETS;
+          oilChipsBox.innerHTML = presets
+            .map(
+              (km) =>
+                `<button type="button" class="quick-chip ${km === Number(oilInput.value) ? 'is-active' : ''}" data-oil-preset="${km}">${formatNumber(km)} km</button>`
+            )
+            .join('');
+          oilChipsBox.querySelectorAll('[data-oil-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              oilInput.value = btn.getAttribute('data-oil-preset');
+              renderOilChips();
+            });
+          });
+        };
+
+        const renderCategoryChips = () => {
+          const categories = getCategoriesByVehicleType(selectedVehicleType);
+          if (!categories.some((c) => c.id === selectedCategory)) {
+            selectedCategory = '';
+          }
+          categoryGrid.innerHTML = categories
+            .map(
+              (cat) => `
+              <label class="category-chip">
+                <input type="radio" name="bike_category" value="${cat.id}" ${selectedCategory === cat.id ? 'checked' : ''} />
+                <span>${cat.icon ? `${cat.icon} ` : ''}${escapeHtml(cat.label)}</span>
+              </label>
+            `
+            )
+            .join('');
+          categoryGrid.querySelectorAll('input[name="bike_category"]').forEach((r) => {
+            r.addEventListener('change', () => {
+              selectedCategory = r.value;
+            });
+          });
+        };
+
+        const syncVehicleTypeUi = () => {
+          const isCar = selectedVehicleType === 'car';
+          coolingField.hidden = isCar;
+          if (motoTiresWrap) motoTiresWrap.hidden = isCar;
+          if (carTiresWrap) carTiresWrap.hidden = !isCar;
+          if (tiresSummaryTitle) {
+            tiresSummaryTitle.textContent = isCar
+              ? '🛞 タイヤ情報（4本共通）'
+              : '🛞 前後タイヤ情報（銘柄／サイズ／距離／目安）';
+          }
+          renderMakerChips();
+          renderOilChips();
+          renderCategoryChips();
+        };
+
+        const syncOwnershipUi = () => {
+          const isRental = selectedOwnershipType === 'rental';
+          ownedOnlySection.hidden = isRental;
+          oilInput.required = !isRental;
+        };
+
+        const syncCurrencyUi = () => {
+          renderFuelChips();
+        };
+
+        form.querySelectorAll('input[name="vehicle_type"]').forEach((r) => {
+          r.addEventListener('change', () => {
+            const prevType = selectedVehicleType;
+            selectedVehicleType = r.value === 'car' ? 'car' : 'bike';
+            if (!isEdit && prevType !== selectedVehicleType) {
+              if (selectedVehicleType === 'car' && Number(oilInput.value) === 3000) {
+                oilInput.value = '5000';
+              } else if (selectedVehicleType === 'bike' && Number(oilInput.value) === 5000) {
+                oilInput.value = '3000';
+              }
+            }
+            syncVehicleTypeUi();
+          });
+        });
+
+        form.querySelectorAll('input[name="ownership_type"]').forEach((r) => {
+          r.addEventListener('change', () => {
+            selectedOwnershipType = r.value === 'rental' ? 'rental' : 'owned';
+            syncOwnershipUi();
+          });
+        });
+
+        form.querySelectorAll('input[name="currency"]').forEach((r) => {
+          r.addEventListener('change', () => {
+            selectedCurrency = normalizeCurrencyCode(r.value, 'JPY');
+            syncCurrencyUi();
+          });
+        });
+
+        root.querySelectorAll('[data-theme-color]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedThemeColor = btn.getAttribute('data-theme-color');
+            root.querySelectorAll('[data-theme-color]').forEach((b) =>
+              b.classList.toggle('is-active', b === btn)
+            );
+            const meta = getThemeColorMeta(selectedThemeColor);
+            if (themeNameEl) themeNameEl.textContent = meta.name;
+            onPreviewTheme?.(selectedThemeColor);
+          });
+        });
+
+        makerInput.addEventListener('input', renderMakerChips);
+        oilInput.addEventListener('input', renderOilChips);
+        fuelTypeInput.addEventListener('input', renderFuelChips);
+
+        syncVehicleTypeUi();
+        syncOwnershipUi();
+        syncCurrencyUi();
+
+        const getImgTransformStyle = () =>
+          `object-position:${Math.round(posX)}% ${Math.round(posY)}%;transform:scale(${photoScale.toFixed(2)});transform-origin:${Math.round(posX)}% ${Math.round(posY)}%;`;
+
+        const syncCoverAdjustDom = () => {
+          const img = previewSlot.querySelector('.cover-preview-img');
+          if (img) {
+            img.style.objectPosition = `${Math.round(posX)}% ${Math.round(posY)}%`;
+            img.style.transform = `scale(${photoScale.toFixed(2)})`;
+            img.style.transformOrigin = `${Math.round(posX)}% ${Math.round(posY)}%`;
+          }
+        };
+
+        const renderCoverPreview = () => {
+          const activeUrl = newCompressedPhoto
+            ? newCompressedPhoto.dataUrl
+            : hasExistingPhoto && !removeExistingPhoto
+              ? existingPhotoResolvedUrl || (initialPhotoPath.startsWith('data:') ? initialPhotoPath : '')
+              : '';
+
+          if (!activeUrl && !(hasExistingPhoto && !removeExistingPhoto)) {
+            previewSlot.innerHTML = `
+              <div class="cover-preview-empty">
+                <span>🖼️ カバー画像未設定（長辺${APP_CONFIG.IMAGE_MAX_DIMENSION}px以下・JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%に自動圧縮）</span>
+              </div>
+            `;
+            return;
+          }
+
+          const badgeHtml = newCompressedPhoto
+            ? `<span class="photo-badge is-compressed">${newCompressedPhoto.width}×${newCompressedPhoto.height}</span><span class="cover-preview-size">${formatBytes(newCompressedPhoto.originalSize)} → ${formatBytes(newCompressedPhoto.compressedSize)}</span>`
+            : `<span class="photo-badge">登録済みカバー画像</span>`;
+
+          previewSlot.innerHTML = `
+            <div class="cover-editor-wrap">
+              <div class="cover-preview-box is-interactive" id="bike-cover-stage" title="ドラッグで表示位置を調整">
+                ${
+                  activeUrl
+                    ? `<img class="cover-preview-img" src="${escapeHtml(activeUrl)}" alt="カバー画像プレビュー" style="${getImgTransformStyle()}" draggable="false" />`
+                    : '<div class="cover-preview-empty">保存済み画像を読み込み中...</div>'
+                }
+                <div class="cover-preview-scrim"></div>
+                <span class="cover-drag-hint">✋ ドラッグで位置調整</span>
+                <div class="cover-preview-overlay">${badgeHtml}</div>
+                <button type="button" class="photo-remove-btn" id="bike-remove-cover-btn" aria-label="写真を外す">✕</button>
+              </div>
+            </div>
+          `;
+
+          previewSlot.querySelector('#bike-remove-cover-btn')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (newCompressedPhoto) {
+              newCompressedPhoto = null;
+              statusEl.hidden = true;
+            } else if (hasExistingPhoto) {
+              removeExistingPhoto = true;
+              hasExistingPhoto = false;
+            }
+            posX = 50;
+            posY = 50;
+            photoScale = 1;
+            renderCoverPreview();
+          });
+
+          const stage = previewSlot.querySelector('#bike-cover-stage');
+          if (stage) {
+            let dragging = false;
+            let startClientX = 0;
+            let startClientY = 0;
+            let startPosX = posX;
+            let startPosY = posY;
+
+            stage.addEventListener('pointerdown', (e) => {
+              if (e.target.closest('button')) return;
+              dragging = true;
+              startClientX = e.clientX;
+              startClientY = e.clientY;
+              startPosX = posX;
+              startPosY = posY;
+              stage.setPointerCapture?.(e.pointerId);
+              stage.classList.add('is-dragging');
+            });
+
+            stage.addEventListener('pointermove', (e) => {
+              if (!dragging) return;
+              const rect = stage.getBoundingClientRect();
+              const dx = e.clientX - startClientX;
+              const dy = e.clientY - startClientY;
+              const sensitivity = 120;
+              posX = Math.max(0, Math.min(100, startPosX - (dx / Math.max(1, rect.width)) * sensitivity));
+              posY = Math.max(0, Math.min(100, startPosY - (dy / Math.max(1, rect.height)) * sensitivity));
+              syncCoverAdjustDom();
+            });
+
+            const stopDrag = () => {
+              dragging = false;
+              stage.classList.remove('is-dragging');
+            };
+            stage.addEventListener('pointerup', stopDrag);
+            stage.addEventListener('pointercancel', stopDrag);
+          }
+        };
+
+        const handleCoverSelect = async (fileList) => {
+          const file = fileList && fileList[0];
+          if (!file) return;
+
+          isCompressing = true;
+          submitBtn.disabled = true;
+          errEl.hidden = true;
+          statusEl.hidden = false;
+          statusEl.className = 'compression-status is-working';
+          statusEl.textContent = 'カバー画像を圧縮しています...';
+
+          try {
+            const compressed = await compressImageFile(file, {
+              maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+              quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+            });
+            newCompressedPhoto = compressed;
+            removeExistingPhoto = false;
+            posX = 50;
+            posY = 50;
+            photoScale = 1;
+            statusEl.className = 'compression-status is-done';
+            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
+          } catch (err) {
+            statusEl.hidden = true;
+            errEl.textContent = err.message || 'カバー画像の圧縮に失敗しました。';
+            errEl.hidden = false;
+          } finally {
+            isCompressing = false;
+            submitBtn.disabled = false;
+            libraryInput.value = '';
+            cameraInput.value = '';
+            renderCoverPreview();
+          }
+        };
+
+        libraryInput.addEventListener('change', (e) => handleCoverSelect(e.target.files));
+        cameraInput.addEventListener('change', (e) => handleCoverSelect(e.target.files));
+        renderCoverPreview();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isCompressing || isSubmitting) return;
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const oilInterval = Math.round(Number(fd.get('oil_change_interval_km')));
+
+          const payload = {
+            name: String(fd.get('name') || '').trim(),
+            manufacturer: String(fd.get('manufacturer') || '').trim(),
+            model_year_code: String(fd.get('model_year_code') || '').trim(),
+            vehicle_type: selectedVehicleType,
+            ownership_type: selectedOwnershipType,
+            license_plate: String(fd.get('license_plate') || '').trim(),
+            show_license_plate: Boolean(root.querySelector('#bike-show-plate')?.checked),
+            theme_color: selectedThemeColor,
+            displacement_cc: fd.get('displacement_cc'),
+            initial_odometer: Number(fd.get('initial_odometer')),
+            currency: selectedCurrency,
+            oil_change_interval_km:
+              Number.isFinite(oilInterval) && oilInterval >= 100
+                ? oilInterval
+                : selectedVehicleType === 'car'
+                  ? 5000
+                  : 3000,
+            default_fuel_type: String(fd.get('default_fuel_type') || '').trim(),
+            cooling_type: selectedVehicleType === 'bike' ? String(fd.get('cooling_type') || '') : '',
+            bike_category: selectedCategory,
+            front_tire_pressure: String(fd.get('front_tire_pressure') || '').trim(),
+            rear_tire_pressure: String(fd.get('rear_tire_pressure') || '').trim(),
+            oil_capacity: String(fd.get('oil_capacity') || '').trim(),
+            // メンテナンスタブ側で登録する任意スペックは車両編集で消さないよう既存値を維持
+            oil_viscosity: bike?.oil_viscosity || '',
+            oil_filter_code: bike?.oil_filter_code || '',
+            wiper_size: bike?.wiper_size || '',
+            tires_info: {
+              front: {
+                brand: String(fd.get('front_tire_brand') || '').trim(),
+                size: String(fd.get('front_tire_size') || '').trim(),
+                installed_odo: fd.get('front_tire_odo'),
+                interval_km: fd.get('front_tire_interval'),
+              },
+              rear: {
+                brand: String(fd.get('rear_tire_brand') || '').trim(),
+                size: String(fd.get('rear_tire_size') || '').trim(),
+                installed_odo: fd.get('rear_tire_odo'),
+                interval_km: fd.get('rear_tire_interval'),
+              },
+              all: {
+                brand: String(fd.get('car_tire_brand') || '').trim(),
+                size: String(fd.get('car_tire_size') || '').trim(),
+                installed_odo: fd.get('car_tire_odo'),
+                interval_km: fd.get('car_tire_interval'),
+              },
+              note: String(fd.get('car_tire_note') || '').trim(),
+            },
+            // 既存レンタル情報はレンタル情報タブで管理するためそのまま保持
+            rental_info: rental,
+            owned_start_date:
+              selectedOwnershipType === 'owned' ? String(fd.get('owned_start_date') || '').trim() : '',
+            owned_end_date:
+              selectedOwnershipType === 'owned' ? String(fd.get('owned_end_date') || '').trim() : '',
+            memo: String(fd.get('memo') || ''),
+            photo_pos_x: Math.round(posX),
+            photo_pos_y: Math.round(posY),
+            photo_scale: Number(photoScale.toFixed(2)),
+          };
+
+          if (!payload.name) {
+            errEl.textContent = '車両名を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (
+            payload.owned_start_date &&
+            payload.owned_end_date &&
+            payload.owned_end_date < payload.owned_start_date
+          ) {
+            errEl.textContent = '手放した日は納車日以降の日付を指定してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = newCompressedPhoto ? '写真アップロード＆保存中...' : '保存中...';
+          try {
+            await onSave(payload, {
+              newCompressedPhoto,
+              removeExistingPhoto,
+              existingPhotoUrl: initialPhotoPath,
+            });
+            this.onCloseCallback = null;
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '車両を登録';
+          }
+        });
+
+        const delBtn = root.querySelector('#bike-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`「${bike.name}」と紐づくすべての記録を削除しますか？`)) {
+              return;
+            }
+            delBtn.disabled = true;
+            try {
+              await onDelete(bike);
+              this.onCloseCallback = null;
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * 給油記録 登録・編集モーダル（日付のみ・通貨別油種プリセット・0L基準点入力・レンタル1回給油自動算出対応）
+   */
+  openFuelModal({
+    bike,
+    log = null,
+    defaultDate: overrideDefaultDate = '',
+    latestOdometer = 0,
+    lastFullOdometer = null,
+    hasAnyFuelLog = false,
+    rentalStartOdo = null,
+    rentalStartDate = '',
+    getOdoCandidates = null,
+    tripContext = null,
+    onSave,
+    onDelete,
+  }) {
+    const isEdit = Boolean(log);
+    const isFromTrip = Boolean(tripContext?.trip);
+    const isTripOnlyEdit = Boolean(tripContext?.isTripOnlyEdit);
+    const showOdoCandidates = Boolean(getOdoCandidates);
+    const initialSyncHistory = isTripOnlyEdit ? false : true;
+    const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+    const defaultDate = log
+      ? toDateInputValue(log.recorded_at)
+      : overrideDefaultDate && /^\d{4}-\d{2}-\d{2}$/.test(overrideDefaultDate)
+        ? overrideDefaultDate
+        : toDateInputValue(new Date());
+    const defaultOdo = log && log.odometer != null ? log.odometer : '';
+    const isFullChecked = log ? Boolean(log.is_full_tank) : true;
+    const initialFuelType = isEdit ? (log.fuel_type || '') : (bike.default_fuel_type || '');
+    const fuelPresets = getFuelTypePresetsByCurrency(bike.currency);
+    const canOfferRentalAutoBase =
+      !isEdit &&
+      bike?.ownership_type === 'rental' &&
+      !hasAnyFuelLog &&
+      rentalStartOdo != null &&
+      Number.isFinite(Number(rentalStartOdo)) &&
+      Number(rentalStartOdo) >= 0;
+    let isSubmitting = false;
+
+    const fuelPresetChipsHtml = fuelPresets
+      .map(
+        (label) =>
+          `<button type="button" class="quick-chip" data-fuel-preset="${escapeHtml(label)}">${escapeHtml(label)}</button>`
+      )
+      .join('');
+
+    this._openShell({
+      title: isTripOnlyEdit
+        ? '旅専用の給油記録を編集'
+        : isEdit
+          ? '給油記録を編集'
+          : isFromTrip
+            ? 'この旅の給油を記録'
+            : '給油を記録',
+      subtitle: isFromTrip
+        ? `${tripContext.trip.title} / ${bike.name}（${curr.shortLabel}）`
+        : `${bike.name}（${curr.shortLabel}）`,
+      bodyHtml: `
+        <form id="fuel-form" class="form-stack">
+          ${
+            !isEdit
+              ? `
+            <button type="button" class="fuel-baseline-helper-btn" id="fuel-zero-baseline-btn">
+              <span>🏁 満タン出発の基準点（0L / 0${curr.symbol === '¥' ? '円' : ''}）をセット</span>
+              <span class="fuel-baseline-helper-sub">レンタカー・納車直後の開始ODO記録用</span>
+            </button>
+          `
+              : ''
+          }
+
+          <div class="field">
+            <label for="fuel-date">給油日 <span class="req">*</span></label>
+            <input id="fuel-date" name="recorded_at" type="date" required value="${escapeHtml(defaultDate)}" />
+          </div>
+
+          ${isFromTrip && !isEdit ? `<div id="fuel-trip-match-box" class="trip-fuel-match-box" hidden></div>` : ''}
+
+          <div class="field">
+            <label for="fuel-type">
+              油種
+              ${bike.default_fuel_type ? `<span class="field-hint">既定: ${escapeHtml(bike.default_fuel_type)}</span>` : ''}
+            </label>
+            <input id="fuel-type" name="fuel_type" type="text" maxlength="30"
+              placeholder="${escapeHtml(getFuelTypePlaceholderByCurrency(bike.currency))}"
+              value="${escapeHtml(initialFuelType)}" />
+            <div class="quick-chip-row">${fuelPresetChipsHtml}</div>
+          </div>
+
+          <div class="field">
+            <label for="fuel-odo">
+              給油時オドメーター (km) <span class="req" id="fuel-odo-req" ${isTripOnlyEdit ? 'hidden' : ''}>*</span>
+              <span class="field-hint" id="fuel-odo-hint">現在目安: ${formatNumber(latestOdometer, 1)} km</span>
+            </label>
+            <input id="fuel-odo" name="odometer" type="number" inputmode="decimal" ${isTripOnlyEdit ? '' : 'required'} min="0" step="0.1"
+              placeholder="${latestOdometer > 0 ? `例: ${Math.round(latestOdometer + 180)}` : '例: 12500'}"
+              value="${defaultOdo}" />
+            ${showOdoCandidates ? '<div class="quick-chip-row is-compact" id="fuel-odo-chips"></div>' : ''}
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="fuel-liters">
+                給油量 (L) <span class="req">*</span>
+                <span class="field-hint">0可</span>
+              </label>
+              <input id="fuel-liters" name="liters" type="number" inputmode="decimal" required min="0" step="0.01"
+                placeholder="例: 5.50 / 基準点は0"
+                value="${log?.liters ?? ''}" />
+            </div>
+            <div class="field">
+              <label for="fuel-amount">
+                金額 (${curr.symbol})
+                <span class="field-hint">0可</span>
+              </label>
+              <div class="input-prefix-wrap">
+                <span class="input-prefix">${curr.symbol}</span>
+                <input id="fuel-amount" name="amount" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+                  placeholder="例: ${curr.sampleFuel} / 0"
+                  value="${log?.amount ?? ''}" />
+              </div>
+            </div>
+          </div>
+
+          <label class="toggle-row" for="fuel-full-tank">
+            <div>
+              <strong>満タン給油</strong>
+              <p class="toggle-desc">OFFにすると部分給油として次回満タン時に合算計算します（0L＋満タンONは基準点として登録）</p>
+            </div>
+            <input id="fuel-full-tank" name="is_full_tank" type="checkbox" class="toggle-switch" ${isFullChecked ? 'checked' : ''} />
+          </label>
+
+          ${
+            isFromTrip
+              ? `
+            <label class="toggle-row trip-sync-history-row" for="fuel-sync-history">
+              <div>
+                <strong>⛽ 車両の給油履歴にも反映する</strong>
+                <p class="toggle-desc" id="fuel-sync-history-desc">
+                  ${
+                    initialSyncHistory
+                      ? 'ON：車両の給油履歴・燃費グラフにも反映します（旅期間外の日付でもこの旅に自動連携）'
+                      : 'OFF：給油履歴には反映せず、この旅ページ専用のガソリン代・燃費にのみ計上します'
+                  }
+                </p>
+              </div>
+              <input id="fuel-sync-history" name="sync_to_history" type="checkbox" class="toggle-switch" ${initialSyncHistory ? 'checked' : ''} />
+            </label>
+          `
+              : ''
+          }
+
+          ${
+            canOfferRentalAutoBase
+              ? `
+            <label class="toggle-row rental-auto-base-row" id="fuel-rental-auto-base-wrap" for="fuel-rental-auto-base">
+              <div>
+                <strong>🔑 満タン貸出（ODO ${formatNumber(rentalStartOdo, 1)} km）を基準に1回で燃費計算</strong>
+                <p class="toggle-desc">ONのまま返却時給油を保存すると、貸出時（0L・0）の基準点も自動作成して燃費を算出します</p>
+              </div>
+              <input id="fuel-rental-auto-base" name="rental_auto_base" type="checkbox" class="toggle-switch" checked />
+            </label>
+          `
+              : ''
+          }
+
+          <div class="live-preview-box" id="fuel-live-preview" hidden></div>
+
+          <div class="field">
+            <label for="fuel-memo">メモ</label>
+            <input id="fuel-memo" name="memo" type="text" maxlength="120"
+              placeholder="例: ツーリング後 / 満タン出発（基準点）"
+              value="${escapeHtml(log?.memo || '')}" />
+          </div>
+
+          <div class="form-error" id="fuel-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="fuel-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="fuel-submit-btn">
+              ${isEdit ? '変更を保存' : '給油を保存'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#fuel-form');
+        const dateEl = root.querySelector('#fuel-date');
+        const fuelTypeEl = root.querySelector('#fuel-type');
+        const odoEl = root.querySelector('#fuel-odo');
+        const odoReqEl = root.querySelector('#fuel-odo-req');
+        const odoHintEl = root.querySelector('#fuel-odo-hint');
+        const odoChipsBox = root.querySelector('#fuel-odo-chips');
+        const litersEl = root.querySelector('#fuel-liters');
+        const amountEl = root.querySelector('#fuel-amount');
+        const fullEl = root.querySelector('#fuel-full-tank');
+        const syncHistoryEl = root.querySelector('#fuel-sync-history');
+        const syncHistoryDescEl = root.querySelector('#fuel-sync-history-desc');
+        const tripMatchBox = root.querySelector('#fuel-trip-match-box');
+        const memoEl = root.querySelector('#fuel-memo');
+        const zeroBaseBtn = root.querySelector('#fuel-zero-baseline-btn');
+        const rentalAutoBaseWrap = root.querySelector('#fuel-rental-auto-base-wrap');
+        const rentalAutoBaseEl = root.querySelector('#fuel-rental-auto-base');
+        const previewEl = root.querySelector('#fuel-live-preview');
+        const errEl = root.querySelector('#fuel-form-error');
+        const submitBtn = root.querySelector('#fuel-submit-btn');
+        let userEditedOdo = isEdit;
+
+        const syncFuelChips = () => {
+          root.querySelectorAll('[data-fuel-preset]').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.getAttribute('data-fuel-preset') === fuelTypeEl.value.trim());
+          });
+        };
+        root.querySelectorAll('[data-fuel-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            fuelTypeEl.value = btn.getAttribute('data-fuel-preset');
+            syncFuelChips();
+          });
+        });
+        fuelTypeEl.addEventListener('input', syncFuelChips);
+        syncFuelChips();
+
+        // 旅ページから開いた場合：選択日（特に期間外の日付）に既存の記録済み給油ログがあればワンタップ連携を提案
+        const refreshTripExistingFuelMatches = () => {
+          if (!tripMatchBox || !isFromTrip || isEdit) return;
+          const pickedDate = String(dateEl.value || '').trim();
+          const trip = tripContext.trip;
+          const allBikeLogs = Array.isArray(tripContext.existingBikeFuelLogs)
+            ? tripContext.existingBikeFuelLogs
+            : [];
+          const autoSet = new Set(tripContext.autoMatchedFuelIds || []);
+          const linkedSet = new Set(tripContext.linkedFuelIds || []);
+
+          const tStart = String(trip?.start_date || '');
+          const tEnd = String(trip?.end_date || tStart);
+          const isOutOfRange = Boolean(pickedDate && tStart && (pickedDate < tStart || pickedDate > tEnd));
+
+          const exactMatches = allBikeLogs.filter(
+            (item) => toDateInputValue(item.recorded_at) === pickedDate && !autoSet.has(item.id)
+          );
+
+          if (exactMatches.length === 0) {
+            tripMatchBox.hidden = true;
+            tripMatchBox.innerHTML = '';
+            return;
+          }
+
+          tripMatchBox.innerHTML = `
+            <div class="trip-fuel-match-head">
+              <strong>🔗 ${escapeHtml(pickedDate.replace(/-/g, '/'))} の既存給油ログが見つかりました${isOutOfRange ? '（旅の期間外）' : ''}</strong>
+              <span>再入力せず、記録済みの給油ログをこの旅へそのまま連携できます</span>
+            </div>
+            <div class="trip-fuel-match-list">
+              ${exactMatches
+                .map((m) => {
+                  const alreadyLinked = linkedSet.has(m.id);
+                  return `
+                    <div class="trip-fuel-match-row">
+                      <div class="trip-fuel-match-info">
+                        <strong>${formatCurrency(m.amount, bike.currency)}</strong>
+                        <span>${formatNumber(m.liters, 2)} L ・ ODO ${formatNumber(m.odometer, 1)} km</span>
+                        ${m.memo ? `<small>${escapeHtml(m.memo)}</small>` : ''}
+                      </div>
+                      ${
+                        alreadyLinked
+                          ? `<span class="log-tag is-full">連携済み</span>`
+                          : `<button type="button" class="btn btn-primary btn-sm" data-quick-link-fuel="${escapeHtml(m.id)}">この記録を連携</button>`
+                      }
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `;
+          tripMatchBox.hidden = false;
+
+          tripMatchBox.querySelectorAll('[data-quick-link-fuel]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const targetId = btn.getAttribute('data-quick-link-fuel');
+              const found = exactMatches.find((x) => String(x.id) === String(targetId));
+              if (!found || !tripContext.onLinkExistingFuel) return;
+              btn.disabled = true;
+              btn.textContent = '連携中...';
+              try {
+                await tripContext.onLinkExistingFuel(found);
+                this.close();
+              } catch (err) {
+                errEl.textContent = err.message || '連携に失敗しました。';
+                errEl.hidden = false;
+                btn.disabled = false;
+                btn.textContent = 'この記録を連携';
+              }
+            });
+          });
+        };
+
+        const updateSyncHistoryUi = () => {
+          if (!isFromTrip || !syncHistoryEl) return;
+          const syncOn = Boolean(syncHistoryEl.checked);
+          if (syncHistoryDescEl) {
+            syncHistoryDescEl.textContent = syncOn
+              ? 'ON：車両の給油履歴・燃費グラフにも反映します（旅期間外の日付でもこの旅に自動連携）'
+              : 'OFF：給油履歴には反映せず、この旅ページ専用のガソリン代・燃費にのみ計上します';
+          }
+          // 旅専用（履歴未反映）時は ODO 未入力でも保存できるように任意化
+          odoEl.required = syncOn;
+          if (odoReqEl) odoReqEl.hidden = !syncOn;
+          if (rentalAutoBaseWrap && !syncOn) {
+            rentalAutoBaseWrap.hidden = true;
+            if (rentalAutoBaseEl) rentalAutoBaseEl.checked = false;
+          }
+        };
+
+        const refreshOdoCandidates = ({ allowAutoPreset = false } = {}) => {
+          if (!getOdoCandidates || !odoChipsBox) return;
+          const res = getOdoCandidates(dateEl.value) || {
+            suggestedOdo: null,
+            suggestedReason: '',
+            chips: [],
+          };
+
+          if (allowAutoPreset && !isEdit && !userEditedOdo && res.suggestedOdo != null) {
+            odoEl.value = String(res.suggestedOdo);
+            if (odoHintEl && res.suggestedReason) {
+              odoHintEl.textContent = `自動プリセット: ${res.suggestedReason}`;
+            }
+          } else if (odoHintEl) {
+            odoHintEl.textContent = `現在目安: ${formatNumber(latestOdometer, 1)} km`;
+          }
+
+          const currentNum = odoEl.value !== '' ? Number(odoEl.value) : null;
+          odoChipsBox.innerHTML = (res.chips || [])
+            .map((c) => {
+              const isActive = currentNum != null && Math.abs(currentNum - c.odo) < 0.05;
+              return `<button type="button" class="quick-chip ${isActive ? 'is-active' : ''}" data-fuel-odo-chip="${c.odo}">${escapeHtml(c.label)}: ${formatNumber(c.odo, 1)}km</button>`;
+            })
+            .join('');
+
+          odoChipsBox.querySelectorAll('[data-fuel-odo-chip]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              odoEl.value = btn.getAttribute('data-fuel-odo-chip');
+              userEditedOdo = true;
+              refreshOdoCandidates({ allowAutoPreset: false });
+              updateLivePreview();
+            });
+          });
+        };
+
+        const updateLivePreview = () => {
+          const odo = Number(odoEl.value);
+          const hasLiters = litersEl.value !== '';
+          const liters = hasLiters ? Number(litersEl.value) : NaN;
+          const amount = amountEl.value !== '' ? Number(amountEl.value) : 0;
+          const isFull = fullEl.checked;
+          const syncToHistory = !isFromTrip || !syncHistoryEl || Boolean(syncHistoryEl.checked);
+
+          // 0L入力時または旅専用（履歴反映OFF）時はレンタル自動基準点トグルを非表示
+          if (rentalAutoBaseWrap && rentalAutoBaseEl) {
+            const hideAutoBase = (hasLiters && liters === 0) || !syncToHistory;
+            rentalAutoBaseWrap.hidden = hideAutoBase;
+            if (hideAutoBase) rentalAutoBaseEl.checked = false;
+          }
+
+          if (!syncToHistory) {
+            previewEl.hidden = true;
+            return;
+          }
+
+          if (!isEdit && isFull && hasLiters && liters === 0 && Number.isFinite(odo) && odo >= 0 && odoEl.value !== '') {
+            previewEl.innerHTML = `
+              <span class="live-preview-badge">基準点登録</span>
+              <span>ODO <strong>${formatNumber(odo, 1)} km</strong> を満タン開始点（0L）として記録します</span>
+            `;
+            previewEl.hidden = false;
+            return;
+          }
+
+          const useRentalBase = Boolean(
+            canOfferRentalAutoBase && rentalAutoBaseEl && !rentalAutoBaseWrap?.hidden && rentalAutoBaseEl.checked
+          );
+          const effectivePrevFullOdo = useRentalBase ? Number(rentalStartOdo) : lastFullOdometer;
+
+          if (!isEdit && isFull && effectivePrevFullOdo != null && odo > effectivePrevFullOdo && liters > 0) {
+            const dist = odo - effectivePrevFullOdo;
+            const kml = dist / liters;
+            const cpk = amount >= 0 ? amount / dist : null;
+            previewEl.innerHTML = `
+              <span class="live-preview-badge">${useRentalBase ? '貸出基準で試算' : '満タン試算'}</span>
+              <span>区間 <strong>${formatNumber(dist, 1)} km</strong></span>
+              <span>•</span>
+              <span><strong>${formatNumber(kml, 1)} km/L</strong></span>
+              ${cpk != null ? `<span>•</span><span><strong>${formatCurrency(cpk, bike.currency, 2)}/km</strong></span>` : ''}
+            `;
+            previewEl.hidden = false;
+          } else {
+            previewEl.hidden = true;
+          }
+        };
+
+        zeroBaseBtn?.addEventListener('click', () => {
+          litersEl.value = '0';
+          amountEl.value = '0';
+          fullEl.checked = true;
+          if (
+            bike?.ownership_type === 'rental' &&
+            (!odoEl.value || !userEditedOdo) &&
+            rentalStartOdo != null &&
+            Number.isFinite(Number(rentalStartOdo))
+          ) {
+            odoEl.value = String(Number(rentalStartOdo));
+            userEditedOdo = true;
+          } else if (!odoEl.value) {
+            odoEl.focus();
+          }
+          if (!memoEl.value.trim()) {
+            memoEl.value = '満タン出発（基準点）';
+          }
+          if (rentalAutoBaseEl) rentalAutoBaseEl.checked = false;
+          refreshOdoCandidates({ allowAutoPreset: false });
+          updateLivePreview();
+        });
+
+        dateEl.addEventListener('change', () => {
+          refreshTripExistingFuelMatches();
+          refreshOdoCandidates({ allowAutoPreset: true });
+          updateLivePreview();
+        });
+        odoEl.addEventListener('input', () => {
+          userEditedOdo = true;
+          refreshOdoCandidates({ allowAutoPreset: false });
+          updateLivePreview();
+        });
+        [litersEl, amountEl, fullEl].forEach((el) =>
+          el.addEventListener('input', updateLivePreview)
+        );
+        fullEl.addEventListener('change', updateLivePreview);
+        rentalAutoBaseEl?.addEventListener('change', updateLivePreview);
+        syncHistoryEl?.addEventListener('change', () => {
+          updateSyncHistoryUi();
+          updateLivePreview();
+        });
+        updateSyncHistoryUi();
+        refreshTripExistingFuelMatches();
+        refreshOdoCandidates({ allowAutoPreset: !isEdit });
+        updateLivePreview();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          const syncToFuelHistory = !isFromTrip || !syncHistoryEl || Boolean(syncHistoryEl.checked);
+          const rawOdo = odoEl.value.trim();
+          const parsedOdo = rawOdo === '' ? null : Number(rawOdo);
+          const payload = {
+            bike_id: bike.id,
+            recorded_at: form.recorded_at.value,
+            fuel_type: fuelTypeEl.value.trim(),
+            odometer: parsedOdo,
+            liters: litersEl.value === '' ? NaN : Number(litersEl.value),
+            amount: amountEl.value === '' ? 0 : Number(amountEl.value),
+            is_full_tank: fullEl.checked,
+            memo: form.memo.value,
+          };
+
+          if (syncToFuelHistory) {
+            if (payload.odometer == null || !Number.isFinite(payload.odometer) || payload.odometer < 0) {
+              errEl.textContent = '有効なオドメーター値を入力してください。';
+              errEl.hidden = false;
+              return;
+            }
+          } else if (payload.odometer != null && (!Number.isFinite(payload.odometer) || payload.odometer < 0)) {
+            errEl.textContent = 'オドメーターは 0 以上の数値を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (!Number.isFinite(payload.liters) || payload.liters < 0) {
+            errEl.textContent = '給油量（L）は 0 以上の値を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (!Number.isFinite(payload.amount) || payload.amount < 0) {
+            errEl.textContent = '金額は 0 以上の値を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          const useRentalBase = Boolean(
+            syncToFuelHistory &&
+              canOfferRentalAutoBase &&
+              rentalAutoBaseEl &&
+              !rentalAutoBaseWrap?.hidden &&
+              rentalAutoBaseEl.checked &&
+              payload.is_full_tank &&
+              payload.liters > 0 &&
+              payload.odometer > Number(rentalStartOdo)
+          );
+          const saveOptions = {
+            syncToFuelHistory,
+            ...(useRentalBase
+              ? {
+                  autoBaseline: {
+                    recorded_at:
+                      rentalStartDate && rentalStartDate <= payload.recorded_at
+                        ? rentalStartDate
+                        : payload.recorded_at,
+                    odometer: Number(rentalStartOdo),
+                    fuel_type: payload.fuel_type,
+                  },
+                }
+              : {}),
+          };
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(payload, saveOptions);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '給油を保存';
+          }
+        });
+
+        const delBtn = root.querySelector('#fuel-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm('この給油記録を削除しますか？')) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(log);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * 写真付きメンテナンス・修理記録 登録・編集モーダル
+   */
+  openMaintenanceModal({
+    bike,
+    log = null,
+    latestOdometer = 0,
+    existingPhotoUrls = new Map(),
+    onSave,
+    onDelete,
+  }) {
+    const isEdit = Boolean(log);
+    const isCar = bike?.vehicle_type === 'car';
+    const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+    const defaultDate = log ? toDateInputValue(log.recorded_at) : toDateInputValue(new Date());
+    const selectedCategory = log?.category || 'oil';
+    const initialOilFilterChanged = Boolean(log?.oil_filter_changed);
+    let rawPrevSynced = log?.synced_trackers;
+    if (typeof rawPrevSynced === 'string') {
+      try {
+        rawPrevSynced = JSON.parse(rawPrevSynced);
+      } catch {
+        rawPrevSynced = {};
+      }
+    }
+    const prevSynced = {
+      front_tire: Boolean(rawPrevSynced?.front_tire),
+      rear_tire: Boolean(rawPrevSynced?.rear_tire),
+      car_tire: Boolean(rawPrevSynced?.car_tire),
+      tracker_ids: Array.isArray(rawPrevSynced?.tracker_ids)
+        ? rawPrevSynced.tracker_ids.map((v) => String(v))
+        : [],
+    };
+    const prevSyncedIdSet = new Set(prevSynced.tracker_ids);
+    const hasPrevTireSync = isCar
+      ? prevSynced.car_tire
+      : prevSynced.front_tire || prevSynced.rear_tire;
+    const prevSyncedCount =
+      (isCar ? (prevSynced.car_tire ? 1 : 0) : (prevSynced.front_tire ? 1 : 0) + (prevSynced.rear_tire ? 1 : 0)) +
+      prevSynced.tracker_ids.length;
+
+    let rawTrackers = bike?.custom_trackers;
+    if (typeof rawTrackers === 'string') {
+      try {
+        rawTrackers = JSON.parse(rawTrackers);
+      } catch {
+        rawTrackers = [];
+      }
+    }
+    const customTrackers = Array.isArray(rawTrackers)
+      ? rawTrackers.filter((t) => t && String(t.name || '').trim().length > 0)
+      : [];
+    const currentFrontBrand = bike?.tires_info?.front?.brand || '';
+    const currentFrontSize = bike?.tires_info?.front?.size || '';
+    const currentRearBrand = bike?.tires_info?.rear?.brand || '';
+    const currentRearSize = bike?.tires_info?.rear?.size || '';
+    const currentCarTireBrand = bike?.tires_info?.all?.brand || currentFrontBrand || '';
+    const currentCarTireSize = bike?.tires_info?.all?.size || currentFrontSize || '';
+
+    const existingPaths = Array.isArray(log?.photo_paths) ? [...log.photo_paths] : [];
+    const removedPaths = [];
+    const newlyCompressed = [];
+    let isCompressing = false;
+    let isSubmitting = false;
+    let showAllSyncTrackers = false;
+
+    const categoryChipsHtml = MAINTENANCE_CATEGORIES.map(
+      (cat) => `
+      <label class="category-chip">
+        <input type="radio" name="category" value="${cat.id}" ${selectedCategory === cat.id ? 'checked' : ''} />
+        <span>${escapeHtml(cat.label)}</span>
+      </label>
+    `
+    ).join('');
+
+    const customTrackerCheckboxesHtml =
+      customTrackers.length > 0
+        ? `
+        <div class="sync-sub-group" id="maint-custom-sync-group">
+          <div class="sync-sub-label">前回実施距離を施工時ODOにリセットする消耗品トラッカー</div>
+          <div class="sync-chip-grid" id="maint-custom-sync-grid">
+            ${customTrackers
+              .map((t) => {
+                const tid = String(t.id);
+                const matchCats = getTrackerMatchingCategories(t.name);
+                const wasSynced = isEdit && prevSyncedIdSet.has(tid);
+                return `
+              <label class="sync-check-chip ${wasSynced ? 'is-previously-synced' : ''}"
+                data-tracker-item
+                data-tracker-cats="${escapeHtml(matchCats.join(','))}"
+                data-prev-synced="${wasSynced ? '1' : '0'}">
+                <input type="checkbox" name="reset_tracker_id" value="${escapeHtml(tid)}" ${wasSynced ? 'checked' : ''} />
+                <span>🔄 ${escapeHtml(t.name)}${wasSynced ? '<em class="sync-done-pill">連動済</em>' : ''}</span>
+              </label>
+            `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+        : '';
+
+    this._openShell({
+      title: isEdit ? 'メンテナンス記録を編集' : 'メンテナンス・修理を記録',
+      subtitle: `${bike.name}（${curr.shortLabel}）`,
+      bodyHtml: `
+        <form id="maint-form" class="form-stack">
+          <div class="field">
+            <label for="maint-date">施工日 <span class="req">*</span></label>
+            <input id="maint-date" name="recorded_at" type="date" required value="${escapeHtml(defaultDate)}" />
+          </div>
+
+          <div class="field">
+            <label>カテゴリ <span class="req">*</span></label>
+            <div class="category-grid">${categoryChipsHtml}</div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="maint-odo">施工時オドメーター (km) <span class="req">*</span></label>
+              <input id="maint-odo" name="odometer" type="number" inputmode="decimal" required min="0" step="0.1"
+                placeholder="${formatNumber(latestOdometer, 0)}"
+                value="${log ? log.odometer : latestOdometer > 0 ? latestOdometer : ''}" />
+            </div>
+            <div class="field">
+              <label for="maint-amount">金額 (${curr.symbol})</label>
+              <div class="input-prefix-wrap">
+                <span class="input-prefix">${curr.symbol}</span>
+                <input id="maint-amount" name="amount" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+                  placeholder="例: ${curr.sampleMaint}"
+                  value="${log?.amount ?? 0}" />
+              </div>
+            </div>
+          </div>
+
+          ${
+            isCar
+              ? `
+          <label class="toggle-row oil-filter-toggle-row" id="maint-oil-filter-wrap" for="maint-oil-filter-changed" ${selectedCategory === 'oil' ? '' : 'hidden'}>
+            <div>
+              <strong>🔧 オイルエレメント（フィルター）も同時交換</strong>
+              <p class="toggle-desc">未交換で記録すると、次回オイル交換時にエレメント交換推奨バッジを表示します</p>
+            </div>
+            <input id="maint-oil-filter-changed" name="oil_filter_changed" type="checkbox" class="toggle-switch" ${initialOilFilterChanged ? 'checked' : ''} />
+          </label>
+          `
+              : ''
+          }
+
+          <details class="form-details-box tracker-sync-details ${isEdit && prevSyncedCount > 0 ? 'has-synced' : ''}" id="maint-tracker-sync-details" ${isEdit && prevSyncedCount > 0 ? 'open' : ''}>
+            <summary class="details-summary-row">
+              <span>🔗 トラッカー自動連動（任意）</span>
+              <span class="details-set-badge ${isEdit && prevSyncedCount > 0 ? 'is-synced' : 'is-subtle'}" id="maint-sync-summary-badge"></span>
+            </summary>
+            <div class="form-details-body" id="maint-tracker-sync-box">
+              ${
+                isEdit && prevSyncedCount > 0
+                  ? `<div class="sync-prev-banner">✓ 登録時に選択された連動トラッカーをハイライト表示しています</div>`
+                  : ''
+              }
+              <div class="sync-auto-note" id="maint-oil-auto-note" hidden>
+                ✓ エンジンオイル交換トラッカーは「オイル交換」カテゴリで保存すると自動で更新されます
+              </div>
+              ${
+                isCar
+                  ? `
+              <div class="sync-sub-group" id="maint-tire-sync-group">
+                <div class="sync-sub-label">タイヤ交換を記録する場合、4本共通の装着距離を施工時ODOへ自動更新できます</div>
+                <div class="sync-chip-grid">
+                  <label class="sync-check-chip ${isEdit && prevSynced.car_tire ? 'is-previously-synced' : ''}">
+                    <input type="checkbox" id="sync-car-tire" name="sync_car_tire" value="1" ${isEdit && prevSynced.car_tire ? 'checked' : ''} />
+                    <span>🛞 タイヤ4本交換${isEdit && prevSynced.car_tire ? '<em class="sync-done-pill">連動済</em>' : ''}</span>
+                  </label>
+                </div>
+                <div class="field-row" id="sync-car-brand-wrap" hidden style="margin-top:6px;">
+                  <div class="field">
+                    <label for="sync-car-brand">新しいタイヤ銘柄（変更時）</label>
+                    <input id="sync-car-brand" name="sync_car_brand" type="text" maxlength="50"
+                      placeholder="${currentCarTireBrand ? `現在: ${escapeHtml(currentCarTireBrand)}` : '例: Yokohama BluEarth-GT'}"
+                      value="" />
+                  </div>
+                  <div class="field">
+                    <label for="sync-car-size">新しいサイズ（変更時）</label>
+                    <input id="sync-car-size" name="sync_car_size" type="text" maxlength="30"
+                      placeholder="${currentCarTireSize ? `現在: ${escapeHtml(currentCarTireSize)}` : '例: 185/60R15'}"
+                      value="" />
+                  </div>
+                </div>
+              </div>
+              `
+                  : `
+              <div class="sync-sub-group" id="maint-tire-sync-group">
+                <div class="sync-sub-label">タイヤ交換を記録する場合、装着距離を施工時ODOへ自動更新できます</div>
+                <div class="sync-chip-grid">
+                  <label class="sync-check-chip ${isEdit && prevSynced.front_tire ? 'is-previously-synced' : ''}">
+                    <input type="checkbox" id="sync-front-tire" name="sync_front_tire" value="1" ${isEdit && prevSynced.front_tire ? 'checked' : ''} />
+                    <span>🛞 フロントタイヤ交換${isEdit && prevSynced.front_tire ? '<em class="sync-done-pill">連動済</em>' : ''}</span>
+                  </label>
+                  <label class="sync-check-chip ${isEdit && prevSynced.rear_tire ? 'is-previously-synced' : ''}">
+                    <input type="checkbox" id="sync-rear-tire" name="sync_rear_tire" value="1" ${isEdit && prevSynced.rear_tire ? 'checked' : ''} />
+                    <span>🛞 リアタイヤ交換${isEdit && prevSynced.rear_tire ? '<em class="sync-done-pill">連動済</em>' : ''}</span>
+                  </label>
+                </div>
+                <div class="field-row" id="sync-front-brand-wrap" hidden style="margin-top:6px;">
+                  <div class="field">
+                    <label for="sync-front-brand">新しいFタイヤ銘柄（変更時）</label>
+                    <input id="sync-front-brand" name="sync_front_brand" type="text" maxlength="50"
+                      placeholder="${currentFrontBrand ? `現在: ${escapeHtml(currentFrontBrand)}` : '例: Michelin City Grip 2'}"
+                      value="" />
+                  </div>
+                  <div class="field">
+                    <label for="sync-front-size">新しいFサイズ（変更時）</label>
+                    <input id="sync-front-size" name="sync_front_size" type="text" maxlength="30"
+                      placeholder="${currentFrontSize ? `現在: ${escapeHtml(currentFrontSize)}` : '例: 120/70-13'}"
+                      value="" />
+                  </div>
+                </div>
+                <div class="field-row" id="sync-rear-brand-wrap" hidden style="margin-top:6px;">
+                  <div class="field">
+                    <label for="sync-rear-brand">新しいRタイヤ銘柄（変更時）</label>
+                    <input id="sync-rear-brand" name="sync_rear_brand" type="text" maxlength="50"
+                      placeholder="${currentRearBrand ? `現在: ${escapeHtml(currentRearBrand)}` : '例: Michelin City Grip 2'}"
+                      value="" />
+                  </div>
+                  <div class="field">
+                    <label for="sync-rear-size">新しいRサイズ（変更時）</label>
+                    <input id="sync-rear-size" name="sync_rear_size" type="text" maxlength="30"
+                      placeholder="${currentRearSize ? `現在: ${escapeHtml(currentRearSize)}` : '例: 130/70-13'}"
+                      value="" />
+                  </div>
+                </div>
+              </div>
+              `
+              }
+              ${customTrackerCheckboxesHtml}
+              <div class="sync-empty-note" id="maint-sync-empty-note" hidden></div>
+              <button type="button" class="sync-toggle-all-btn" id="maint-sync-show-all-btn" hidden></button>
+            </div>
+          </details>
+
+          <div class="field">
+            <label for="maint-details">作業内容・詳細メモ（任意）</label>
+            <div class="maint-quick-details-box" id="maint-quick-details-wrap" hidden>
+              <div class="sync-sub-label" id="maint-quick-details-hint"></div>
+              <div class="quick-chip-row" id="maint-quick-details-chips"></div>
+            </div>
+            <textarea id="maint-details" name="details" rows="3"
+              placeholder="例: エンジンオイル交換、フィルター同時交換">${escapeHtml(log?.details || '')}</textarea>
+          </div>
+
+          <div class="field">
+            <label>写真添付（自動圧縮：長辺${APP_CONFIG.IMAGE_MAX_DIMENSION}px以下 / JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）</label>
+            <div class="photo-picker-row">
+              <label class="photo-picker-btn" for="maint-photo-library">
+                <span>🖼️ ライブラリから選択</span>
+                <input id="maint-photo-library" type="file" accept="image/*" multiple hidden />
+              </label>
+              <label class="photo-picker-btn" for="maint-photo-camera">
+                <span>📷 カメラで撮影</span>
+                <input id="maint-photo-camera" type="file" accept="image/*" capture="environment" hidden />
+              </label>
+            </div>
+            <div class="compression-status" id="maint-compress-status" hidden></div>
+            <div class="photo-preview-list" id="maint-photo-previews"></div>
+          </div>
+
+          <div class="form-error" id="maint-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="maint-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="maint-submit-btn">
+              ${isEdit ? '変更を保存' : '記録を保存'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#maint-form');
+        const libraryInput = root.querySelector('#maint-photo-library');
+        const cameraInput = root.querySelector('#maint-photo-camera');
+        const statusEl = root.querySelector('#maint-compress-status');
+        const previewsEl = root.querySelector('#maint-photo-previews');
+        const errEl = root.querySelector('#maint-form-error');
+        const submitBtn = root.querySelector('#maint-submit-btn');
+
+        const frontTireCb = root.querySelector('#sync-front-tire');
+        const rearTireCb = root.querySelector('#sync-rear-tire');
+        const carTireCb = root.querySelector('#sync-car-tire');
+        const frontBrandWrap = root.querySelector('#sync-front-brand-wrap');
+        const rearBrandWrap = root.querySelector('#sync-rear-brand-wrap');
+        const carBrandWrap = root.querySelector('#sync-car-brand-wrap');
+        const oilFilterWrap = root.querySelector('#maint-oil-filter-wrap');
+        const oilFilterCb = root.querySelector('#maint-oil-filter-changed');
+        const syncDetails = root.querySelector('#maint-tracker-sync-details');
+        const syncSummaryBadge = root.querySelector('#maint-sync-summary-badge');
+        const oilAutoNote = root.querySelector('#maint-oil-auto-note');
+        const tireSyncGroup = root.querySelector('#maint-tire-sync-group');
+        const customSyncGroup = root.querySelector('#maint-custom-sync-group');
+        const customTrackerLabels = Array.from(root.querySelectorAll('[data-tracker-item]'));
+        const syncEmptyNote = root.querySelector('#maint-sync-empty-note');
+        const showAllSyncBtn = root.querySelector('#maint-sync-show-all-btn');
+        const detailsInput = root.querySelector('#maint-details');
+        const quickDetailsWrap = root.querySelector('#maint-quick-details-wrap');
+        const quickDetailsHint = root.querySelector('#maint-quick-details-hint');
+        const quickDetailsChips = root.querySelector('#maint-quick-details-chips');
+
+        const syncQuickDetailChipStates = () => {
+          if (!quickDetailsChips || !detailsInput) return;
+          const val = detailsInput.value;
+          quickDetailsChips.querySelectorAll('[data-quick-detail]').forEach((btn) => {
+            const phrase = btn.getAttribute('data-quick-detail') || '';
+            btn.classList.toggle('is-active', Boolean(phrase && val.includes(phrase)));
+          });
+        };
+
+        const renderQuickDetailsForCategory = (cat) => {
+          const preset = MAINTENANCE_QUICK_DETAILS_BY_CATEGORY[cat];
+          if (!quickDetailsWrap || !quickDetailsChips || !detailsInput) return;
+          if (!preset) {
+            quickDetailsWrap.hidden = true;
+            detailsInput.placeholder = '例: エンジンオイル交換、フィルター同時交換';
+            return;
+          }
+          quickDetailsWrap.hidden = false;
+          if (quickDetailsHint) quickDetailsHint.textContent = preset.hint;
+          detailsInput.placeholder = preset.placeholder;
+          quickDetailsChips.innerHTML = preset.chips
+            .map(
+              (label) =>
+                `<button type="button" class="quick-chip" data-quick-detail="${escapeHtml(label)}">${escapeHtml(label)}</button>`
+            )
+            .join('');
+          quickDetailsChips.querySelectorAll('[data-quick-detail]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const phrase = btn.getAttribute('data-quick-detail') || '';
+              if (!phrase) return;
+              const current = detailsInput.value.trim();
+              if (!current) {
+                detailsInput.value = phrase;
+              } else if (!current.includes(phrase)) {
+                detailsInput.value = `${current}\n${phrase}`;
+              }
+              syncQuickDetailChipStates();
+            });
+          });
+          syncQuickDetailChipStates();
+        };
+
+        detailsInput?.addEventListener('input', syncQuickDetailChipStates);
+
+        const updateSyncBadge = () => {
+          if (!syncSummaryBadge) return;
+          const cat = form.querySelector('input[name="category"]:checked')?.value || 'other';
+          let checkedCount = 0;
+          if (tireSyncGroup && !tireSyncGroup.hidden) {
+            if (frontTireCb?.checked) checkedCount += 1;
+            if (rearTireCb?.checked) checkedCount += 1;
+            if (carTireCb?.checked) checkedCount += 1;
+          }
+          for (const lbl of customTrackerLabels) {
+            if (!lbl.hidden && lbl.querySelector('input')?.checked) {
+              checkedCount += 1;
+            }
+          }
+          if (syncDetails) {
+            syncDetails.classList.toggle('has-synced', checkedCount > 0);
+          }
+          if (checkedCount > 0) {
+            syncSummaryBadge.textContent = isEdit && prevSyncedCount > 0
+              ? `✓ 連動中 ${checkedCount}件`
+              : `✓ ${checkedCount}件選択中`;
+            syncSummaryBadge.classList.remove('is-subtle');
+            syncSummaryBadge.classList.add('is-synced');
+            syncSummaryBadge.hidden = false;
+            return;
+          }
+          syncSummaryBadge.classList.remove('is-synced');
+          const visibleCustomCount = customTrackerLabels.filter((lbl) => !lbl.hidden).length;
+          const tireOptionCount = tireSyncGroup && !tireSyncGroup.hidden ? (isCar ? 1 : 2) : 0;
+          const totalAvailable = visibleCustomCount + tireOptionCount;
+          syncSummaryBadge.classList.add('is-subtle');
+          if (totalAvailable > 0) {
+            syncSummaryBadge.textContent = cat === 'tire' ? 'タイヤ連動可' : `候補 ${totalAvailable}件`;
+            syncSummaryBadge.hidden = false;
+          } else {
+            syncSummaryBadge.textContent = cat === 'oil' ? '自動更新' : '該当なし';
+            syncSummaryBadge.hidden = false;
+          }
+        };
+
+        const updateSyncHighlights = () => {
+          const cat = form.querySelector('input[name="category"]:checked')?.value || 'other';
+          const catMeta = MAINTENANCE_CATEGORIES.find((c) => c.id === cat);
+          if (syncDetails) syncDetails.classList.toggle('is-tire-focus', cat === 'tire');
+          if (oilFilterWrap) oilFilterWrap.hidden = cat !== 'oil';
+          if (oilAutoNote) oilAutoNote.hidden = cat !== 'oil';
+          renderQuickDetailsForCategory(cat);
+
+          // タイヤ交換連動は「タイヤ」カテゴリ（または全表示トグルON、または編集時に以前連動済み）のみ表示
+          const keepPrevTireVisible = isEdit && hasPrevTireSync && cat === selectedCategory;
+          const showTireGroup = cat === 'tire' || showAllSyncTrackers || keepPrevTireVisible;
+          if (tireSyncGroup) {
+            tireSyncGroup.hidden = !showTireGroup;
+            if (!showTireGroup) {
+              if (frontTireCb) frontTireCb.checked = false;
+              if (rearTireCb) rearTireCb.checked = false;
+              if (carTireCb) carTireCb.checked = false;
+            }
+          }
+
+          // 消耗品トラッカーは選択カテゴリに該当する項目（または編集時に連動済みだった項目）を表示
+          let visibleCustomCount = 0;
+          let hiddenOtherCount = showTireGroup ? 0 : isCar ? 1 : 2;
+          for (const lbl of customTrackerLabels) {
+            const cats = (lbl.getAttribute('data-tracker-cats') || '').split(',').filter(Boolean);
+            const isPrevSyncedItem =
+              isEdit && lbl.getAttribute('data-prev-synced') === '1' && cat === selectedCategory;
+            const matches = showAllSyncTrackers || cats.includes(cat) || isPrevSyncedItem;
+            lbl.hidden = !matches;
+            if (matches) {
+              visibleCustomCount += 1;
+            } else {
+              hiddenOtherCount += 1;
+              const cb = lbl.querySelector('input[type="checkbox"]');
+              if (cb) cb.checked = false;
+            }
+          }
+          if (customSyncGroup) {
+            customSyncGroup.hidden = visibleCustomCount === 0;
+          }
+
+          if (syncEmptyNote) {
+            const hasAnyVisible = showTireGroup || visibleCustomCount > 0;
+            if (!hasAnyVisible) {
+              const catName = catMeta?.label || 'このカテゴリ';
+              syncEmptyNote.textContent =
+                customTrackerLabels.length === 0 && cat !== 'tire'
+                  ? `「${catName}」に該当する消耗品トラッカーはまだ登録されていません（メンテナンスタブから追加できます）。`
+                  : `「${catName}」に該当する連動トラッカーはありません。`;
+              syncEmptyNote.hidden = false;
+            } else {
+              syncEmptyNote.hidden = true;
+            }
+          }
+
+          if (showAllSyncBtn) {
+            if (showAllSyncTrackers) {
+              showAllSyncBtn.textContent = '▲ 選択カテゴリの項目のみに戻す';
+              showAllSyncBtn.hidden = false;
+            } else if (hiddenOtherCount > 0) {
+              showAllSyncBtn.textContent = `＋ 他カテゴリの連動項目も表示 (${hiddenOtherCount}件)`;
+              showAllSyncBtn.hidden = false;
+            } else {
+              showAllSyncBtn.hidden = true;
+            }
+          }
+
+          if (frontBrandWrap) frontBrandWrap.hidden = !(showTireGroup && frontTireCb?.checked);
+          if (rearBrandWrap) rearBrandWrap.hidden = !(showTireGroup && rearTireCb?.checked);
+          if (carBrandWrap) carBrandWrap.hidden = !(showTireGroup && carTireCb?.checked);
+          updateSyncBadge();
+        };
+
+        form.querySelectorAll('input[name="category"]').forEach((r) =>
+          r.addEventListener('change', () => {
+            showAllSyncTrackers = false;
+            updateSyncHighlights();
+          })
+        );
+        frontTireCb?.addEventListener('change', updateSyncHighlights);
+        rearTireCb?.addEventListener('change', updateSyncHighlights);
+        carTireCb?.addEventListener('change', updateSyncHighlights);
+        customTrackerLabels.forEach((lbl) => {
+          lbl.querySelector('input[type="checkbox"]')?.addEventListener('change', updateSyncBadge);
+        });
+        showAllSyncBtn?.addEventListener('click', () => {
+          showAllSyncTrackers = !showAllSyncTrackers;
+          updateSyncHighlights();
+        });
+        updateSyncHighlights();
+
+        const renderPreviews = () => {
+          const items = [];
+          existingPaths.forEach((path, idx) => {
+            const url = existingPhotoUrls.get(path) || (path.startsWith('data:') ? path : '');
+            items.push(`
+              <div class="photo-preview-card">
+                <img src="${escapeHtml(url)}" alt="保存済み写真" />
+                <div class="photo-preview-meta">
+                  <span class="photo-badge">保存済み</span>
+                </div>
+                <button type="button" class="photo-remove-btn" data-remove-existing="${idx}" aria-label="写真を削除">✕</button>
+              </div>
+            `);
+          });
+
+          newlyCompressed.forEach((item, idx) => {
+            items.push(`
+              <div class="photo-preview-card">
+                <img src="${item.dataUrl}" alt="${escapeHtml(item.originalName)}" />
+                <div class="photo-preview-meta">
+                  <span class="photo-badge is-compressed">${item.width}×${item.height}</span>
+                  <span class="photo-size-info">${formatBytes(item.originalSize)} → <strong>${formatBytes(item.compressedSize)}</strong></span>
+                </div>
+                <button type="button" class="photo-remove-btn" data-remove-new="${idx}" aria-label="写真を削除">✕</button>
+              </div>
+            `);
+          });
+
+          previewsEl.innerHTML = items.join('');
+
+          previewsEl.querySelectorAll('[data-remove-existing]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const idx = Number(btn.getAttribute('data-remove-existing'));
+              const [removed] = existingPaths.splice(idx, 1);
+              if (removed) removedPaths.push(removed);
+              renderPreviews();
+            });
+          });
+
+          previewsEl.querySelectorAll('[data-remove-new]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const idx = Number(btn.getAttribute('data-remove-new'));
+              newlyCompressed.splice(idx, 1);
+              renderPreviews();
+            });
+          });
+        };
+
+        const handleFileSelection = async (fileList) => {
+          const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/') || !f.type);
+          if (files.length === 0) return;
+
+          isCompressing = true;
+          submitBtn.disabled = true;
+          errEl.hidden = true;
+          statusEl.hidden = false;
+          statusEl.className = 'compression-status is-working';
+          statusEl.textContent = `${files.length}枚の写真を圧縮しています...`;
+
+          const summaries = [];
+          try {
+            for (const file of files) {
+              const compressed = await compressImageFile(file, {
+                maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+                quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+              });
+              newlyCompressed.push(compressed);
+              summaries.push(
+                `${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`
+              );
+            }
+            statusEl.className = 'compression-status is-done';
+            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${escapeHtml(summaries.join(' / '))}`;
+          } catch (err) {
+            statusEl.hidden = true;
+            errEl.textContent = err.message || '写真の圧縮に失敗しました。';
+            errEl.hidden = false;
+          } finally {
+            isCompressing = false;
+            submitBtn.disabled = false;
+            libraryInput.value = '';
+            cameraInput.value = '';
+            renderPreviews();
+          }
+        };
+
+        libraryInput.addEventListener('change', (e) => handleFileSelection(e.target.files));
+        cameraInput.addEventListener('change', (e) => handleFileSelection(e.target.files));
+        renderPreviews();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isCompressing || isSubmitting) return;
+          errEl.hidden = true;
+
+          const fd = new FormData(form);
+          const cat = String(fd.get('category') || 'other');
+          const tireGroupActive = Boolean(tireSyncGroup && !tireSyncGroup.hidden);
+          const activeResetIds = customTrackerLabels
+            .filter((lbl) => !lbl.hidden)
+            .map((lbl) => lbl.querySelector('input[type="checkbox"]'))
+            .filter((cb) => cb && cb.checked)
+            .map((cb) => String(cb.value));
+
+          const updateFrontTire = tireGroupActive && Boolean(frontTireCb?.checked);
+          const updateRearTire = tireGroupActive && Boolean(rearTireCb?.checked);
+          const updateCarTire = tireGroupActive && Boolean(carTireCb?.checked);
+
+          const payload = {
+            bike_id: bike.id,
+            recorded_at: String(fd.get('recorded_at') || ''),
+            category: cat,
+            odometer: Number(fd.get('odometer')),
+            amount: Number(fd.get('amount')) || 0,
+            details: String(fd.get('details') || '').trim(),
+            oil_filter_changed: isCar && cat === 'oil' ? Boolean(oilFilterCb?.checked) : false,
+            synced_trackers: {
+              front_tire: updateFrontTire,
+              rear_tire: updateRearTire,
+              car_tire: updateCarTire,
+              tracker_ids: activeResetIds,
+            },
+          };
+
+          const trackerSync = {
+            updateFrontTire,
+            frontTireBrand: String(fd.get('sync_front_brand') || '').trim(),
+            frontTireSize: String(fd.get('sync_front_size') || '').trim(),
+            updateRearTire,
+            rearTireBrand: String(fd.get('sync_rear_brand') || '').trim(),
+            rearTireSize: String(fd.get('sync_rear_size') || '').trim(),
+            updateCarTire,
+            carTireBrand: String(fd.get('sync_car_brand') || '').trim(),
+            carTireSize: String(fd.get('sync_car_size') || '').trim(),
+            resetTrackerIds: activeResetIds,
+          };
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent =
+            newlyCompressed.length > 0 ? '写真アップロード＆保存中...' : '保存中...';
+
+          try {
+            await onSave(
+              payload,
+              {
+                newCompressedPhotos: newlyCompressed,
+                keptPhotoPaths: existingPaths,
+                removedPhotoPaths: removedPaths,
+              },
+              trackerSync
+            );
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '記録を保存';
+          }
+        });
+
+        const delBtn = root.querySelector('#maint-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm('このメンテナンス記録と添付写真を削除しますか？')) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(log);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * タイヤ管理 クイック編集モーダル（バイク: 前後別 / 車: 4本共通＋補足メモ）
+   */
+  openTiresModal({ bike, latestOdometer = 0, onSave }) {
+    const isCar = bike?.vehicle_type === 'car';
+    const front = bike?.tires_info?.front || {};
+    const rear = bike?.tires_info?.rear || {};
+    const carAll =
+      bike?.tires_info?.all &&
+      (bike.tires_info.all.brand ||
+        bike.tires_info.all.size ||
+        bike.tires_info.all.installed_odo != null ||
+        bike.tires_info.all.interval_km != null)
+        ? bike.tires_info.all
+        : isCar
+          ? front
+          : {};
+    const note = bike?.tires_info?.note || '';
+
+    const fieldsHtml = isCar
+      ? `
+        <div class="form-section-box">
+          <div class="form-section-title">🛞 タイヤ（4本共通・1セット）</div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-c-brand">タイヤ銘柄</label>
+              <input id="tire-c-brand" name="car_brand" type="text" maxlength="50"
+                placeholder="例: Yokohama BluEarth-GT"
+                value="${escapeHtml(carAll.brand || '')}" />
+            </div>
+            <div class="field">
+              <label for="tire-c-size">タイヤサイズ</label>
+              <input id="tire-c-size" name="car_size" type="text" maxlength="30"
+                placeholder="例: 185/60R15"
+                value="${escapeHtml(carAll.size || '')}" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-c-odo">交換時の走行距離 (km)</label>
+              <input id="tire-c-odo" name="car_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                placeholder="例: ${Math.round(latestOdometer)}"
+                value="${carAll.installed_odo ?? ''}" />
+            </div>
+            <div class="field">
+              <label for="tire-c-int">交換目安 (km・任意)</label>
+              <input id="tire-c-int" name="car_int" type="number" inputmode="numeric" min="100" step="100"
+                placeholder="未入力なら銘柄のみ"
+                value="${carAll.interval_km ?? ''}" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="tire-c-note">補足メモ（前後異径サイズ等・任意）</label>
+            <input id="tire-c-note" name="car_note" type="text" maxlength="100"
+              placeholder="例: F 225/40R18 / R 255/35R18、スタッドレス併用など"
+              value="${escapeHtml(note)}" />
+          </div>
+        </div>
+      `
+      : `
+        <div class="form-section-box">
+          <div class="form-section-title">🛞 フロントタイヤ</div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-f-brand">タイヤ銘柄</label>
+              <input id="tire-f-brand" name="front_brand" type="text" maxlength="50"
+                placeholder="例: Michelin City Grip 2"
+                value="${escapeHtml(front.brand || '')}" />
+            </div>
+            <div class="field">
+              <label for="tire-f-size">タイヤサイズ</label>
+              <input id="tire-f-size" name="front_size" type="text" maxlength="30"
+                placeholder="例: 120/70-13"
+                value="${escapeHtml(front.size || '')}" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-f-odo">交換時の走行距離 (km)</label>
+              <input id="tire-f-odo" name="front_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                placeholder="例: ${Math.round(latestOdometer)}"
+                value="${front.installed_odo ?? ''}" />
+            </div>
+            <div class="field">
+              <label for="tire-f-int">交換目安 (km・任意)</label>
+              <input id="tire-f-int" name="front_int" type="number" inputmode="numeric" min="100" step="100"
+                placeholder="未入力なら銘柄のみ"
+                value="${front.interval_km ?? ''}" />
+            </div>
+          </div>
+        </div>
+
+        <div class="form-section-box">
+          <div class="form-section-title">🛞 リアタイヤ</div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-r-brand">タイヤ銘柄</label>
+              <input id="tire-r-brand" name="rear_brand" type="text" maxlength="50"
+                placeholder="例: Michelin City Grip 2"
+                value="${escapeHtml(rear.brand || '')}" />
+            </div>
+            <div class="field">
+              <label for="tire-r-size">タイヤサイズ</label>
+              <input id="tire-r-size" name="rear_size" type="text" maxlength="30"
+                placeholder="例: 130/70-13"
+                value="${escapeHtml(rear.size || '')}" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="tire-r-odo">交換時の走行距離 (km)</label>
+              <input id="tire-r-odo" name="rear_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                placeholder="例: ${Math.round(latestOdometer)}"
+                value="${rear.installed_odo ?? ''}" />
+            </div>
+            <div class="field">
+              <label for="tire-r-int">交換目安 (km・任意)</label>
+              <input id="tire-r-int" name="rear_int" type="number" inputmode="numeric" min="100" step="100"
+                placeholder="未入力なら銘柄のみ"
+                value="${rear.interval_km ?? ''}" />
+            </div>
+          </div>
+        </div>
+      `;
+
+    this._openShell({
+      title: isCar ? 'タイヤ管理を編集（4本共通）' : '前後タイヤ管理を編集',
+      subtitle: `${bike.name}（現在 ODO: ${formatNumber(latestOdometer, 1)} km）`,
+      bodyHtml: `
+        <form id="tires-form" class="form-stack">
+          ${fieldsHtml}
+          <div class="form-error" id="tires-form-error" hidden></div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="tires-submit-btn">タイヤ情報を保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#tires-form');
+        const errEl = root.querySelector('#tires-form-error');
+        const submitBtn = root.querySelector('#tires-submit-btn');
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const tires_info = isCar
+            ? {
+                front,
+                rear,
+                all: {
+                  brand: String(fd.get('car_brand') || '').trim(),
+                  size: String(fd.get('car_size') || '').trim(),
+                  installed_odo: fd.get('car_odo'),
+                  interval_km: fd.get('car_int'),
+                },
+                note: String(fd.get('car_note') || '').trim(),
+              }
+            : {
+                front: {
+                  brand: String(fd.get('front_brand') || '').trim(),
+                  size: String(fd.get('front_size') || '').trim(),
+                  installed_odo: fd.get('front_odo'),
+                  interval_km: fd.get('front_int'),
+                },
+                rear: {
+                  brand: String(fd.get('rear_brand') || '').trim(),
+                  size: String(fd.get('rear_size') || '').trim(),
+                  installed_odo: fd.get('rear_odo'),
+                  interval_km: fd.get('rear_int'),
+                },
+                all: bike?.tires_info?.all || {},
+                note,
+              };
+
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(tires_info);
+            this.close();
+          } catch (err) {
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'タイヤ情報を保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 自由追加消耗品トラッカー 追加・編集モーダル
+   */
+  openCustomTrackerModal({ bike, tracker = null, latestOdometer = 0, onSave, onDelete }) {
+    const isEdit = Boolean(tracker);
+    const intervalPresets = [500, 1000, 2000, 5000, 10000, 15000, 20000];
+
+    this._openShell({
+      title: isEdit ? '消耗品トラッカーを編集' : '消耗品トラッカーを追加',
+      subtitle: `${bike.name}（現在 ODO: ${formatNumber(latestOdometer, 1)} km）`,
+      bodyHtml: `
+        <form id="tracker-form" class="form-stack">
+          <div class="field">
+            <label for="trk-name">項目名 <span class="req">*</span></label>
+            <input id="trk-name" name="name" type="text" required maxlength="50"
+              placeholder="例: ギアオイル交換 / エアコンフィルター / チェーン清掃"
+              value="${escapeHtml(tracker?.name || '')}" />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="trk-last-odo">前回実施時 ODO (km) <span class="req">*</span></label>
+              <input id="trk-last-odo" name="last_odo" type="number" inputmode="decimal" required min="0" step="0.1"
+                value="${tracker ? tracker.last_odo : latestOdometer}" />
+            </div>
+            <div class="field">
+              <label for="trk-interval">交換・整備目安 (km) <span class="req">*</span></label>
+              <input id="trk-interval" name="interval_km" type="number" inputmode="numeric" required min="100" step="100"
+                placeholder="例: 5000"
+                value="${tracker?.interval_km ?? 5000}" />
+            </div>
+          </div>
+
+          <div class="quick-chip-row">
+            ${intervalPresets
+              .map(
+                (km) =>
+                  `<button type="button" class="quick-chip" data-trk-preset="${km}">${formatNumber(km)} km</button>`
+              )
+              .join('')}
+          </div>
+
+          <div class="form-error" id="trk-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="trk-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="trk-submit-btn">
+              ${isEdit ? '変更を保存' : 'トラッカーを追加'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#tracker-form');
+        const intervalInput = root.querySelector('#trk-interval');
+        const errEl = root.querySelector('#trk-form-error');
+        const submitBtn = root.querySelector('#trk-submit-btn');
+
+        const syncChips = () => {
+          root.querySelectorAll('[data-trk-preset]').forEach((btn) => {
+            btn.classList.toggle('is-active', Number(btn.getAttribute('data-trk-preset')) === Number(intervalInput.value));
+          });
+        };
+        root.querySelectorAll('[data-trk-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            intervalInput.value = btn.getAttribute('data-trk-preset');
+            syncChips();
+          });
+        });
+        intervalInput.addEventListener('input', syncChips);
+        syncChips();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const item = {
+            id: tracker?.id || '',
+            name: String(fd.get('name') || '').trim(),
+            last_odo: Number(fd.get('last_odo')),
+            interval_km: Math.round(Number(fd.get('interval_km'))),
+          };
+          if (!item.name || item.interval_km < 100) {
+            errEl.textContent = '項目名と有効な目安距離（100km以上）を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(item);
+            this.close();
+          } catch (err) {
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : 'トラッカーを追加';
+          }
+        });
+
+        const delBtn = root.querySelector('#trk-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`「${tracker.name}」トラッカーを削除しますか？`)) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(tracker);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * 保険・税金・点検 期限メモ 追加・編集モーダル（通貨別プリセット＆加入日・会社・メモ任意）
+   */
+  openDeadlineModal({ bike, deadline = null, onSave, onDelete }) {
+    const isEdit = Boolean(deadline);
+    const isCar = bike?.vehicle_type === 'car';
+    const defaultDue = deadline?.due_date || toDateInputValue(new Date());
+    const defaultStart = deadline?.start_date || '';
+    const curr = getCurrencyMeta(bike?.currency);
+    const isTaiwan = curr.code === 'NTD';
+    const isJapan = curr.code === 'JPY';
+    const presets = getDeadlinePresetsByCurrency(curr.code, bike?.vehicle_type || 'bike');
+    const regionLabel = isCar
+      ? isTaiwan
+        ? '車・台湾（NTD）向けプリセット'
+        : isJapan
+          ? '車・日本（JPY）向けプリセット'
+          : `車・${curr.label} 向けプリセット`
+      : isTaiwan
+        ? '台湾（NTD）向けプリセット'
+        : isJapan
+          ? '日本（JPY）向けプリセット'
+          : `${curr.label} 向けプリセット`;
+
+    this._openShell({
+      title: isEdit ? '期限メモを編集' : '保険・税金・点検の期限を追加',
+      subtitle: `${bike.name}（${regionLabel}）`,
+      bodyHtml: `
+        <form id="deadline-form" class="form-stack">
+          <div class="field">
+            <label for="dl-name">
+              項目名 <span class="req">*</span>
+              <span class="field-hint">${escapeHtml(curr.symbol)} 車両</span>
+            </label>
+            <input id="dl-name" name="name" type="text" required maxlength="60"
+              placeholder="${isTaiwan ? '例: 強制險 / 第三人責任險 / 排氣檢驗' : isJapan ? '例: 自賠責保険 / 任意保険 / 軽自動車税 / 車検' : '例: Insurance / Road Tax / Inspection'}"
+              value="${escapeHtml(deadline?.name || '')}" />
+            <div class="quick-chip-row">
+              ${presets
+                .map(
+                  (label) =>
+                    `<button type="button" class="quick-chip" data-dl-preset="${escapeHtml(label)}">${escapeHtml(label)}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="dl-start-date">加入日・開始日（任意）</label>
+              <input id="dl-start-date" name="start_date" type="date" value="${escapeHtml(defaultStart)}" />
+            </div>
+            <div class="field">
+              <label for="dl-date">期限日（満期日） <span class="req">*</span></label>
+              <input id="dl-date" name="due_date" type="date" required value="${escapeHtml(defaultDue)}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="dl-company">保険会社・取扱先（任意）</label>
+            <input id="dl-company" name="company" type="text" maxlength="60"
+              placeholder="${isTaiwan ? '例: 富邦產險 / 國泰產險 / 新光產險' : '例: 東京海上日動 / チューリッヒ / アクサ'}"
+              value="${escapeHtml(deadline?.company || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="dl-memo">メモ（任意）</label>
+            <textarea id="dl-memo" name="memo" rows="2" maxlength="200"
+              placeholder="証券番号・補償内容・ロードサービス連絡先など">${escapeHtml(deadline?.memo || '')}</textarea>
+          </div>
+
+          <div class="form-error" id="dl-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="dl-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="dl-submit-btn">
+              ${isEdit ? '変更を保存' : '期限を登録'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#deadline-form');
+        const nameInput = root.querySelector('#dl-name');
+        const errEl = root.querySelector('#dl-form-error');
+        const submitBtn = root.querySelector('#dl-submit-btn');
+
+        const syncChips = () => {
+          root.querySelectorAll('[data-dl-preset]').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.getAttribute('data-dl-preset') === nameInput.value.trim());
+          });
+        };
+        root.querySelectorAll('[data-dl-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            nameInput.value = btn.getAttribute('data-dl-preset');
+            syncChips();
+          });
+        });
+        nameInput.addEventListener('input', syncChips);
+        syncChips();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const item = {
+            id: deadline?.id || '',
+            name: String(fd.get('name') || '').trim(),
+            start_date: String(fd.get('start_date') || '').trim(),
+            due_date: String(fd.get('due_date') || '').trim(),
+            company: String(fd.get('company') || '').trim(),
+            memo: String(fd.get('memo') || '').trim(),
+          };
+          if (!item.name || !/^\d{4}-\d{2}-\d{2}$/.test(item.due_date)) {
+            errEl.textContent = '項目名と期限日を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(item);
+            this.close();
+          } catch (err) {
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '期限を登録';
+          }
+        });
+
+        const delBtn = root.querySelector('#dl-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`期限メモ「${deadline.name}」を削除しますか？`)) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(deadline);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * オイル仕様メモ（指定オイル粘度・エレメント/フィルター型番・規定量）任意登録モーダル
+   */
+  openOilSpecModal({ bike, onSave }) {
+    const isCar = bike?.vehicle_type === 'car';
+
+    this._openShell({
+      title: 'オイル仕様メモを登録・編集',
+      subtitle: `${bike.name}（記入した項目のみ表示されます）`,
+      bodyHtml: `
+        <form id="oil-spec-form" class="form-stack">
+          <div class="field">
+            <label for="spec-oil-viscosity">指定オイル粘度（任意）</label>
+            <input id="spec-oil-viscosity" name="oil_viscosity" type="text" maxlength="30"
+              placeholder="${isCar ? '例: 0W-20 / 5W-30' : '例: 10W-40 / 10W-30 (MA2)'}"
+              value="${escapeHtml(bike?.oil_viscosity || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="spec-oil-filter-code">${isCar ? 'エレメント型番（任意）' : 'オイルフィルター型番（任意）'}</label>
+            <input id="spec-oil-filter-code" name="oil_filter_code" type="text" maxlength="40"
+              placeholder="${isCar ? '例: PIAA Z8 / 15400-RTA-003' : '例: デイトナ 67923 / 純正品番'}"
+              value="${escapeHtml(bike?.oil_filter_code || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="spec-oil-capacity">オイル規定量（任意）</label>
+            <input id="spec-oil-capacity" name="oil_capacity" type="text" maxlength="40"
+              placeholder="${isCar ? '例: 3.4L（F時3.6L）' : '例: 0.8L / 2.9L（F時3.1L）'}"
+              value="${escapeHtml(bike?.oil_capacity || '')}" />
+          </div>
+
+          <p class="care-empty-desc">※ 空欄にして保存した項目はトラッカー上から非表示になります。</p>
+          <div class="form-error" id="oil-spec-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="oil-spec-submit-btn">オイル仕様を保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#oil-spec-form');
+        const errEl = root.querySelector('#oil-spec-error');
+        const submitBtn = root.querySelector('#oil-spec-submit-btn');
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const payload = {
+            oil_viscosity: String(fd.get('oil_viscosity') || '').trim(),
+            oil_filter_code: String(fd.get('oil_filter_code') || '').trim(),
+            oil_capacity: String(fd.get('oil_capacity') || '').trim(),
+          };
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(payload);
+            this.close();
+          } catch (err) {
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'オイル仕様を保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * ワイパーサイズ（消耗品メモ）任意登録モーダル
+   */
+  openWiperSpecModal({ bike, onSave }) {
+    this._openShell({
+      title: 'ワイパーサイズを登録・編集',
+      subtitle: `${bike.name}（未入力にすると非表示になります）`,
+      bodyHtml: `
+        <form id="wiper-spec-form" class="form-stack">
+          <div class="field">
+            <label for="spec-wiper-size">ワイパーサイズ（任意）</label>
+            <input id="spec-wiper-size" name="wiper_size" type="text" maxlength="50"
+              placeholder="例: 運650mm / 助380mm / リ300mm"
+              value="${escapeHtml(bike?.wiper_size || '')}" />
+          </div>
+
+          <p class="care-empty-desc">※ 記入がある場合のみ消耗品トラッカー欄にチップ表示されます。</p>
+          <div class="form-error" id="wiper-spec-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="wiper-spec-submit-btn">ワイパーサイズを保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#wiper-spec-form');
+        const errEl = root.querySelector('#wiper-spec-error');
+        const submitBtn = root.querySelector('#wiper-spec-submit-btn');
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const wiper_size = String(fd.get('wiper_size') || '').trim();
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(wiper_size);
+            this.close();
+          } catch (err) {
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'ワイパーサイズを保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 旅・ツーリングログ 作成・編集モーダル
+   * - 旅しながら入力にも対応（開始日・出発時ODOのみ必須、終了日・帰宅時ODOは任意）
+   * - 日付連動 ODO 自動プリセット＆ワンタップ候補チップ付き
+   * - 高速・駐車場代は詳細ページで逐一記録（ここでは既存コストを保持）
+   */
+  openTripModal({
+    bikes = [],
+    defaultBikeId = '',
+    trip = null,
+    getOdoCandidates = null,
+    onSave,
+    onDelete,
+  }) {
+    const isEdit = Boolean(trip);
+    const todayStr = toDateInputValue(new Date());
+    const initialBikeId =
+      trip?.bike_id ||
+      (bikes.some((b) => b.id === defaultBikeId) ? defaultBikeId : bikes[0]?.id || '');
+    const initialBike = bikes.find((b) => b.id === initialBikeId) || bikes[0] || null;
+    const initialRental =
+      !isEdit && initialBike?.ownership_type === 'rental' && initialBike.rental_info
+        ? initialBike.rental_info
+        : null;
+    const initialStartDate = trip?.start_date || initialRental?.start_date || todayStr;
+    const initialEndDate = isEdit
+      ? trip?.end_date || ''
+      : initialRental?.end_date || '';
+    let isSubmitting = false;
+
+    const vehicleOptionsHtml = bikes
+      .map((b) => {
+        const icon = b.ownership_type === 'rental' ? '🔑 ' : b.vehicle_type === 'car' ? '🚗 ' : '🏍️ ';
+        const makerPrefix =
+          b.manufacturer && !b.name.toLowerCase().startsWith(b.manufacturer.toLowerCase())
+            ? `${b.manufacturer} `
+            : '';
+        const currLabel = getCurrencyMeta(b.currency).symbol;
+        return `<option value="${escapeHtml(b.id)}" ${b.id === initialBikeId ? 'selected' : ''}>${icon}${escapeHtml(makerPrefix + b.name)}（${currLabel}）</option>`;
+      })
+      .join('');
+
+    this._openShell({
+      title: isEdit ? '旅・お出かけ記録を編集' : '新しい旅・お出かけを記録',
+      subtitle: 'タイトルと開始日だけで作成OK（ODOは空欄でも登録可）。高速・駐車代は詳細ページで記録できます',
+      bodyHtml: `
+        <form id="trip-form" class="form-stack">
+          <div class="field">
+            <label for="trip-title">タイトル <span class="req">*</span></label>
+            <input id="trip-title" name="title" type="text" required maxlength="80"
+              placeholder="例: 週末ロングツーリング / 伊豆1泊2日ドライブ"
+              value="${escapeHtml(trip?.title || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="trip-bike-id">使用車両 <span class="req">*</span></label>
+            <select id="trip-bike-id" name="bike_id" required>
+              ${vehicleOptionsHtml}
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="trip-start-date">開始日 <span class="req">*</span></label>
+              <input id="trip-start-date" name="start_date" type="date" required
+                value="${escapeHtml(initialStartDate)}" />
+            </div>
+            <div class="field">
+              <label for="trip-end-date">
+                終了日
+                <span class="field-hint">任意・未定可</span>
+              </label>
+              <input id="trip-end-date" name="end_date" type="date"
+                value="${escapeHtml(initialEndDate)}" />
+            </div>
+          </div>
+
+          <div class="form-section-box">
+            <div class="form-section-title">🛣️ 走行距離（任意・日付からODO自動プリセット＆ワンタップ選択）</div>
+
+            <div class="field">
+              <label for="trip-start-odo">
+                出発時 ODO (km)
+                <span class="field-hint" id="trip-start-odo-hint">任意・忘れた場合は空欄OK</span>
+              </label>
+              <input id="trip-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                placeholder="未入力でも保存できます"
+                value="${trip?.start_odo ?? ''}" />
+              <div class="quick-chip-row is-compact" id="trip-start-odo-chips"></div>
+            </div>
+
+            <div class="field">
+              <label for="trip-end-odo">
+                帰宅時 ODO (km)
+                <span class="field-hint" id="trip-end-odo-hint">任意・帰宅後に追記OK</span>
+              </label>
+              <input id="trip-end-odo" name="end_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                placeholder="帰宅後に追記できます"
+                value="${trip?.end_odo ?? ''}" />
+              <div class="quick-chip-row is-compact" id="trip-end-odo-chips"></div>
+            </div>
+
+            <div class="live-preview-box" id="trip-distance-preview" hidden></div>
+          </div>
+
+          <div class="field">
+            <label for="trip-route-url">Google マップ等のルート URL（任意）</label>
+            <input id="trip-route-url" name="route_url" type="url" maxlength="500"
+              placeholder="https://maps.app.goo.gl/..."
+              value="${escapeHtml(trip?.route_url || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="trip-memo">旅の総括メモ（任意）</label>
+            <textarea id="trip-memo" name="memo" rows="3" maxlength="500"
+              placeholder="走ったルート・天候・路面状況・おいしかったお店など">${escapeHtml(trip?.memo || '')}</textarea>
+          </div>
+
+          <div class="form-error" id="trip-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="trip-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="trip-submit-btn">
+              ${isEdit ? '変更を保存' : '旅を記録する'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#trip-form');
+        const bikeSelect = root.querySelector('#trip-bike-id');
+        const startDateEl = root.querySelector('#trip-start-date');
+        const endDateEl = root.querySelector('#trip-end-date');
+        const startOdoEl = root.querySelector('#trip-start-odo');
+        const endOdoEl = root.querySelector('#trip-end-odo');
+        const startHintEl = root.querySelector('#trip-start-odo-hint');
+        const endHintEl = root.querySelector('#trip-end-odo-hint');
+        const startChipsBox = root.querySelector('#trip-start-odo-chips');
+        const endChipsBox = root.querySelector('#trip-end-odo-chips');
+        const distPreviewEl = root.querySelector('#trip-distance-preview');
+        const errEl = root.querySelector('#trip-form-error');
+        const submitBtn = root.querySelector('#trip-submit-btn');
+
+        let userEditedStartOdo = isEdit && trip?.start_odo != null;
+        let userEditedEndOdo = isEdit && trip?.end_odo != null;
+        let userEditedDates = isEdit;
+
+        const updateDistancePreview = () => {
+          const s = startOdoEl.value !== '' ? Number(startOdoEl.value) : null;
+          const e = endOdoEl.value !== '' ? Number(endOdoEl.value) : null;
+          if (s != null && e != null && Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+            const dist = e - s;
+            distPreviewEl.innerHTML = `
+              <span class="live-preview-badge">自動計算</span>
+              <span>この旅の総走行距離: <strong>${formatNumber(dist, 1)} km</strong></span>
+            `;
+            distPreviewEl.hidden = false;
+          } else {
+            distPreviewEl.hidden = true;
+          }
+        };
+
+        const renderOdoChipRow = (box, chips, currentValStr, onPick) => {
+          if (!box) return;
+          const currentNum = currentValStr !== '' ? Number(currentValStr) : null;
+          box.innerHTML = (chips || [])
+            .map((c) => {
+              const active = currentNum != null && Math.abs(currentNum - c.odo) < 0.05;
+              return `<button type="button" class="quick-chip ${active ? 'is-active' : ''}" data-trip-odo-chip="${c.odo}">${escapeHtml(c.label)}: ${formatNumber(c.odo, 1)}km</button>`;
+            })
+            .join('');
+          box.querySelectorAll('[data-trip-odo-chip]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              onPick(btn.getAttribute('data-trip-odo-chip'));
+            });
+          });
+        };
+
+        const refreshTripOdoCandidates = ({ allowAutoStart = false, allowAutoEnd = false } = {}) => {
+          if (!getOdoCandidates) return;
+          const bikeId = bikeSelect.value;
+
+          const startRes = getOdoCandidates(bikeId, startDateEl.value, 'trip_start') || {
+            suggestedOdo: null,
+            suggestedReason: '',
+            chips: [],
+          };
+          if (allowAutoStart && !userEditedStartOdo && startRes.suggestedOdo != null) {
+            startOdoEl.value = String(startRes.suggestedOdo);
+            if (startHintEl && startRes.suggestedReason) {
+              startHintEl.textContent = `自動: ${startRes.suggestedReason}`;
+            }
+          } else if (startHintEl && !startOdoEl.value) {
+            startHintEl.textContent = '任意・忘れた場合は空欄OK';
+          }
+
+          const endQueryDate = endDateEl.value || startDateEl.value;
+          const endRes = getOdoCandidates(bikeId, endQueryDate, 'trip_end') || {
+            suggestedOdo: null,
+            suggestedReason: '',
+            chips: [],
+            hasExactDateMatch: false,
+          };
+
+          // 帰宅時ODOは「終了日が入力されている」かつ「同日一致（返却ODOや同日給油等）または出発ODOより大きい候補がある」ときだけ自動プリセット
+          // → 旅の出発時（終了日空欄）には無理に埋めず、後からまとめて入力時＆帰宅後に終了日を入れた時だけ自動セット！
+          const startNum = startOdoEl.value !== '' ? Number(startOdoEl.value) : null;
+          const canAutoFillEnd =
+            allowAutoEnd &&
+            !userEditedEndOdo &&
+            Boolean(endDateEl.value) &&
+            endRes.suggestedOdo != null &&
+            (endRes.hasExactDateMatch ||
+              (startNum != null && endRes.suggestedOdo > startNum));
+
+          if (canAutoFillEnd) {
+            endOdoEl.value = String(endRes.suggestedOdo);
+            if (endHintEl && endRes.suggestedReason) {
+              endHintEl.textContent = `自動: ${endRes.suggestedReason}`;
+            }
+          } else if (endHintEl && !endOdoEl.value) {
+            endHintEl.textContent = '任意・帰宅後に追記OK';
+          }
+
+          renderOdoChipRow(startChipsBox, startRes.chips, startOdoEl.value, (val) => {
+            startOdoEl.value = val;
+            userEditedStartOdo = true;
+            refreshTripOdoCandidates();
+            updateDistancePreview();
+          });
+          renderOdoChipRow(endChipsBox, endRes.chips, endOdoEl.value, (val) => {
+            endOdoEl.value = val;
+            userEditedEndOdo = true;
+            refreshTripOdoCandidates();
+            updateDistancePreview();
+          });
+          updateDistancePreview();
+        };
+
+        bikeSelect.addEventListener('change', () => {
+          const picked = bikes.find((b) => b.id === bikeSelect.value);
+          if (!isEdit && !userEditedDates && picked?.ownership_type === 'rental' && picked.rental_info) {
+            if (picked.rental_info.start_date) startDateEl.value = picked.rental_info.start_date;
+            endDateEl.value = picked.rental_info.end_date || '';
+          }
+          userEditedStartOdo = false;
+          userEditedEndOdo = false;
+          endOdoEl.value = '';
+          refreshTripOdoCandidates({ allowAutoStart: true, allowAutoEnd: true });
+        });
+
+        startDateEl.addEventListener('change', () => {
+          userEditedDates = true;
+          if (endDateEl.value && startDateEl.value && endDateEl.value < startDateEl.value) {
+            endDateEl.value = startDateEl.value;
+          }
+          refreshTripOdoCandidates({ allowAutoStart: true, allowAutoEnd: false });
+        });
+
+        endDateEl.addEventListener('change', () => {
+          userEditedDates = true;
+          refreshTripOdoCandidates({ allowAutoStart: false, allowAutoEnd: true });
+        });
+
+        startOdoEl.addEventListener('input', () => {
+          userEditedStartOdo = true;
+          refreshTripOdoCandidates();
+        });
+        endOdoEl.addEventListener('input', () => {
+          userEditedEndOdo = true;
+          refreshTripOdoCandidates();
+        });
+
+        refreshTripOdoCandidates({ allowAutoStart: !isEdit, allowAutoEnd: !isEdit });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const startDate = String(fd.get('start_date') || '').trim();
+          const endDate = String(fd.get('end_date') || '').trim();
+          const startOdoRaw = fd.get('start_odo');
+          const endOdoRaw = fd.get('end_odo');
+          const startOdo = startOdoRaw !== '' && startOdoRaw != null ? Number(startOdoRaw) : null;
+          const endOdo = endOdoRaw !== '' && endOdoRaw != null ? Number(endOdoRaw) : null;
+          const routeUrl = String(fd.get('route_url') || '').trim();
+
+          if (!String(fd.get('title') || '').trim()) {
+            errEl.textContent = 'タイトルを入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (!startDate) {
+            errEl.textContent = '開始日を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (startOdo != null && (!Number.isFinite(startOdo) || startOdo < 0)) {
+            errEl.textContent = '出発時 ODO は 0 以上の数値を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (startDate && endDate && endDate < startDate) {
+            errEl.textContent = '終了日は開始日以降の日付を指定してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (endOdo != null && (!Number.isFinite(endOdo) || endOdo < 0 || (startOdo != null && endOdo < startOdo))) {
+            errEl.textContent =
+              startOdo != null
+                ? '帰宅時 ODO は出発時 ODO 以上の値を入力してください。'
+                : '帰宅時 ODO は 0 以上の数値を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          if (routeUrl && !/^https?:\/\//i.test(routeUrl)) {
+            errEl.textContent = 'ルート URL は http:// または https:// で始まるURLを入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          const payload = {
+            bike_id: String(fd.get('bike_id') || ''),
+            title: String(fd.get('title') || '').trim(),
+            start_date: startDate,
+            end_date: endDate || startDate,
+            start_odo: startOdo,
+            end_odo: endOdo,
+            route_url: routeUrl,
+            // 高速・駐車場代は詳細ページで逐一記録するため既存値を保持
+            toll_cost: Number(trip?.toll_cost) || 0,
+            parking_cost: Number(trip?.parking_cost) || 0,
+            memo: String(fd.get('memo') || '').trim(),
+            spots: Array.isArray(trip?.spots) ? trip.spots : [],
+          };
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(payload);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '旅を記録する';
+          }
+        });
+
+        const delBtn = root.querySelector('#trip-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`旅の記録「${trip.title}」とスポット写真を削除しますか？`)) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(trip);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * 旅の「高速・有料」「駐車場代」合計金額を直接入力・編集するモーダル
+   */
+  openTripCostTotalModal({
+    trip,
+    bike,
+    expenseType = 'toll',
+    currentTotal = 0,
+    itemCount = 0,
+    onSave,
+  }) {
+    const isParking = expenseType === 'parking';
+    const curr = CURRENCIES[bike?.currency] || CURRENCIES.JPY;
+    const label = isParking ? '駐車場代' : '高速・有料道路';
+    let isSubmitting = false;
+
+    this._openShell({
+      title: `${isParking ? '🅿️' : '🛣️'} ${label}の合計金額を編集`,
+      subtitle: `${trip.title}（合計金額を直接設定します）`,
+      bodyHtml: `
+        <form id="trip-cost-total-form" class="form-stack">
+          ${
+            itemCount > 0
+              ? `
+            <div class="auth-hint-box" style="margin:0;">
+              現在 ${itemCount} 件の個別入力があります。ここで合計金額を保存すると、${escapeHtml(label)}の個別入力を置き換えてこの合計金額が適用されます（1件ずつ追加する場合は詳細画面の「高速・駐車場代の入力」をご利用ください）。
+            </div>
+          `
+              : ''
+          }
+          <div class="field">
+            <label for="trip-total-amount">${escapeHtml(label)} 合計金額 (${curr.symbol})</label>
+            <div class="input-prefix-wrap">
+              <span class="input-prefix">${curr.symbol}</span>
+              <input id="trip-total-amount" name="total_amount" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+                placeholder="例: ${isParking ? curr.sampleParking : curr.sampleToll}"
+                value="${currentTotal > 0 ? currentTotal : ''}" />
+            </div>
+            <span class="field-hint">0 または空欄で保存すると ${escapeHtml(label)} 合計を 0 にリセットします</span>
+          </div>
+
+          <div class="form-error" id="trip-cost-total-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="trip-cost-total-submit">合計金額を保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#trip-cost-total-form');
+        const amountInput = root.querySelector('#trip-total-amount');
+        const errEl = root.querySelector('#trip-cost-total-error');
+        const submitBtn = root.querySelector('#trip-cost-total-submit');
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          const raw = amountInput.value.trim();
+          const val = raw === '' ? 0 : Number(raw);
+          if (!Number.isFinite(val) || val < 0) {
+            errEl.textContent = '0 以上の金額を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(val);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = '合計金額を保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 旅の期間外の日付で記録された既存給油ログを旅へ連携するモーダル
+   */
+  openTripFuelLinkModal({
+    trip,
+    bike,
+    candidateFuelLogs = [],
+    autoMatchedFuelIds = [],
+    linkedFuelIds = [],
+    onSave,
+  }) {
+    const autoSet = new Set(autoMatchedFuelIds || []);
+    const selectedSet = new Set(linkedFuelIds || []);
+    const outOfRangeLogs = (candidateFuelLogs || []).filter((log) => !autoSet.has(log.id));
+    let filterDate = '';
+    let isSubmitting = false;
+
+    const parseDayUtc = (ymd) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || '').trim());
+      if (!m) return null;
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+
+    this._openShell({
+      title: '🔗 期間外の給油ログを連携',
+      subtitle: `${trip.title}（${(trip.start_date || '').replace(/-/g, '/')}〜${(trip.end_date || trip.start_date || '').replace(/-/g, '/')}）`,
+      bodyHtml: `
+        <form id="trip-fuel-link-form" class="form-stack">
+          <div class="field">
+            <label for="trip-link-fuel-date">
+              給油日で探す（期間外の日付もOK）
+              <span class="field-hint">日付を入力すると一致する給油ログを最上部に表示</span>
+            </label>
+            <div class="trip-link-date-row">
+              <input id="trip-link-fuel-date" type="date" value="" />
+              <button type="button" class="btn btn-secondary btn-sm" id="trip-link-date-clear">全期間表示</button>
+            </div>
+          </div>
+
+          <div id="trip-link-fuel-status" class="trip-link-fuel-status" hidden></div>
+
+          <div id="trip-link-fuel-list" class="trip-link-fuel-list"></div>
+
+          <div class="form-error" id="trip-link-fuel-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="trip-link-fuel-submit">連携を保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#trip-fuel-link-form');
+        const dateInput = root.querySelector('#trip-link-fuel-date');
+        const clearDateBtn = root.querySelector('#trip-link-date-clear');
+        const statusEl = root.querySelector('#trip-link-fuel-status');
+        const listEl = root.querySelector('#trip-link-fuel-list');
+        const errEl = root.querySelector('#trip-link-fuel-error');
+        const submitBtn = root.querySelector('#trip-link-fuel-submit');
+
+        const renderList = () => {
+          if (outOfRangeLogs.length === 0) {
+            statusEl.hidden = true;
+            listEl.innerHTML = `
+              <div class="fuel-month-empty-card">
+                この車両の期間外に記録済みの給油ログはまだありません。<br />
+                旅ページの「＋ 給油追加」から新しく記録することもできます。
+              </div>
+            `;
+            return;
+          }
+
+          const targetUtc = parseDayUtc(filterDate);
+          const tripEndUtc = parseDayUtc(trip.end_date || trip.start_date);
+          const sorted = [...outOfRangeLogs].sort((a, b) => {
+            const aDay = toDateInputValue(a.recorded_at);
+            const bDay = toDateInputValue(b.recorded_at);
+            if (targetUtc != null) {
+              const aExact = aDay === filterDate ? 0 : 1;
+              const bExact = bDay === filterDate ? 0 : 1;
+              if (aExact !== bExact) return aExact - bExact;
+              const aDiff = Math.abs((parseDayUtc(aDay) ?? 0) - targetUtc);
+              const bDiff = Math.abs((parseDayUtc(bDay) ?? 0) - targetUtc);
+              if (aDiff !== bDiff) return aDiff - bDiff;
+            } else {
+              const aSel = selectedSet.has(a.id) ? 0 : 1;
+              const bSel = selectedSet.has(b.id) ? 0 : 1;
+              if (aSel !== bSel) return aSel - bSel;
+              if (tripEndUtc != null) {
+                const aDiff = Math.abs((parseDayUtc(aDay) ?? 0) - tripEndUtc);
+                const bDiff = Math.abs((parseDayUtc(bDay) ?? 0) - tripEndUtc);
+                if (aDiff !== bDiff) return aDiff - bDiff;
+              }
+            }
+            return bDay.localeCompare(aDay);
+          });
+
+          if (filterDate) {
+            const matchCount = sorted.filter((l) => toDateInputValue(l.recorded_at) === filterDate).length;
+            statusEl.hidden = false;
+            statusEl.className = `trip-link-fuel-status ${matchCount > 0 ? 'is-found' : 'is-empty'}`;
+            statusEl.textContent =
+              matchCount > 0
+                ? `✓ ${filterDate.replace(/-/g, '/')} の給油ログが ${matchCount} 件見つかりました（チェックして連携）`
+                : `${filterDate.replace(/-/g, '/')} の既存給油ログはありません（近い日付の記録を下に表示しています）`;
+          } else {
+            statusEl.hidden = false;
+            statusEl.className = 'trip-link-fuel-status';
+            statusEl.textContent = `期間外の既存給油ログ（${sorted.length}件・旅に近い順）— チェックで連携（現在 ${selectedSet.size}件選択中）`;
+          }
+
+          listEl.innerHTML = sorted
+            .map((log) => {
+              const dayKey = toDateInputValue(log.recorded_at);
+              const isExact = Boolean(filterDate && dayKey === filterDate);
+              const checked = selectedSet.has(log.id);
+              return `
+                <label class="trip-link-fuel-item ${checked ? 'is-checked' : ''} ${isExact ? 'is-exact-match' : ''}">
+                  <input type="checkbox" data-link-fuel-cb="${escapeHtml(log.id)}" ${checked ? 'checked' : ''} />
+                  <div class="trip-link-fuel-body">
+                    <div class="trip-link-fuel-top">
+                      <span class="log-date">${escapeHtml(dayKey.replace(/-/g, '/'))}</span>
+                      ${isExact ? '<span class="log-tag is-full">日付一致</span>' : ''}
+                      ${log.calcStatus === 'calculated' ? `<span class="log-tag is-baseline">${formatNumber(log.kmPerLiter, 1)} km/L</span>` : ''}
+                      <strong class="trip-link-fuel-amount">${formatCurrency(log.amount, bike.currency)}</strong>
+                    </div>
+                    <div class="trip-link-fuel-sub">
+                      <span>ODO ${formatNumber(log.odometer, 1)} km</span>
+                      <span>${formatNumber(log.liters, 2)} L</span>
+                      ${log.memo ? `<span>・${escapeHtml(log.memo)}</span>` : ''}
+                    </div>
+                  </div>
+                </label>
+              `;
+            })
+            .join('');
+
+          listEl.querySelectorAll('[data-link-fuel-cb]').forEach((cb) => {
+            cb.addEventListener('change', () => {
+              const id = cb.getAttribute('data-link-fuel-cb');
+              if (cb.checked) selectedSet.add(id);
+              else selectedSet.delete(id);
+              renderList();
+            });
+          });
+        };
+
+        dateInput.addEventListener('change', () => {
+          filterDate = dateInput.value.trim();
+          renderList();
+        });
+        clearDateBtn.addEventListener('click', () => {
+          filterDate = '';
+          dateInput.value = '';
+          renderList();
+        });
+
+        renderList();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(Array.from(selectedSet));
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = '連携を保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 旅の逐一追加コスト（高速・有料道路 / 駐車場代）登録・編集モーダル
+   */
+  openTripExpenseModal({
+    trip,
+    bike,
+    expense = null,
+    defaultType = 'toll',
+    onSave,
+    onDelete,
+  }) {
+    const isEdit = Boolean(expense);
+    const curr = CURRENCIES[bike?.currency] || CURRENCIES.JPY;
+    let selectedType = expense?.expense_type === 'parking'
+      ? 'parking'
+      : expense?.expense_type === 'toll'
+        ? 'toll'
+        : defaultType === 'parking'
+          ? 'parking'
+          : 'toll';
+    const todayStr = toDateInputValue(new Date());
+    const defaultDate =
+      expense?.date ||
+      (todayStr >= (trip?.start_date || '') && todayStr <= (trip?.end_date || todayStr)
+        ? todayStr
+        : trip?.end_date || trip?.start_date || todayStr);
+    let isSubmitting = false;
+
+    const presetsByType = {
+      toll: ['高速道路（ETC）', '有料道路・スカイライン', 'フェリー・有料橋'],
+      parking: ['コインパーキング', '観光地・道の駅駐車場', 'ホテル・宿泊先駐車場'],
+    };
+
+    this._openShell({
+      title: isEdit ? '高速・駐車場代を編集' : '高速・駐車場代を記録',
+      subtitle: `${trip.title}（旅の走行コストに即時合算されます）`,
+      bodyHtml: `
+        <form id="trip-expense-form" class="form-stack">
+          <div class="field">
+            <label>費用の種別 <span class="req">*</span></label>
+            <div class="segment-group" role="radiogroup" aria-label="費用の種別">
+              <label class="segment-option">
+                <input type="radio" name="expense_type" value="toll" ${selectedType === 'toll' ? 'checked' : ''} />
+                <span>🛣️ 高速・有料道路</span>
+              </label>
+              <label class="segment-option">
+                <input type="radio" name="expense_type" value="parking" ${selectedType === 'parking' ? 'checked' : ''} />
+                <span>🅿️ 駐車場代</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="trip-exp-date">日付</label>
+              <input id="trip-exp-date" name="date" type="date" value="${escapeHtml(defaultDate)}" />
+            </div>
+            <div class="field">
+              <label for="trip-exp-amount">金額 (${curr.symbol}) <span class="req">*</span></label>
+              <div class="input-prefix-wrap">
+                <span class="input-prefix">${curr.symbol}</span>
+                <input id="trip-exp-amount" name="amount" type="number" inputmode="decimal" required min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+                  placeholder="例: ${selectedType === 'parking' ? curr.sampleParking : curr.sampleToll}"
+                  value="${expense?.amount ?? ''}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="trip-exp-label">区間・場所メモ（任意）</label>
+            <input id="trip-exp-label" name="label" type="text" maxlength="60"
+              placeholder="${selectedType === 'parking' ? '例: 大観山駐車場 / 駅近パーキング' : '例: 東名高速 海老名〜厚木 / ターンパイク'}"
+              value="${escapeHtml(expense?.label || '')}" />
+            <div class="quick-chip-row is-compact" id="trip-exp-presets"></div>
+          </div>
+
+          <div class="form-error" id="trip-exp-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="trip-exp-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="trip-exp-submit-btn">
+              ${isEdit ? '変更を保存' : '費用を記録する'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#trip-expense-form');
+        const labelInput = root.querySelector('#trip-exp-label');
+        const amountInput = root.querySelector('#trip-exp-amount');
+        const presetsBox = root.querySelector('#trip-exp-presets');
+        const errEl = root.querySelector('#trip-exp-error');
+        const submitBtn = root.querySelector('#trip-exp-submit-btn');
+
+        const renderPresets = () => {
+          labelInput.placeholder =
+            selectedType === 'parking'
+              ? '例: 大観山駐車場 / コインパーキング'
+              : '例: 東名高速 海老名〜厚木 / ターンパイク';
+          presetsBox.innerHTML = presetsByType[selectedType]
+            .map(
+              (txt) =>
+                `<button type="button" class="quick-chip ${labelInput.value.trim() === txt ? 'is-active' : ''}" data-exp-preset="${escapeHtml(txt)}">${escapeHtml(txt)}</button>`
+            )
+            .join('');
+          presetsBox.querySelectorAll('[data-exp-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              labelInput.value = btn.getAttribute('data-exp-preset');
+              renderPresets();
+            });
+          });
+        };
+
+        form.querySelectorAll('input[name="expense_type"]').forEach((r) => {
+          r.addEventListener('change', () => {
+            selectedType = r.value === 'parking' ? 'parking' : 'toll';
+            renderPresets();
+          });
+        });
+        labelInput.addEventListener('input', renderPresets);
+        renderPresets();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const amount = Number(amountInput.value);
+          if (!Number.isFinite(amount) || amount < 0) {
+            errEl.textContent = '0 以上の金額を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+          const item = {
+            id: expense?.id || '',
+            entry_type: 'expense',
+            expense_type: selectedType,
+            date: String(fd.get('date') || '').trim(),
+            label: String(fd.get('label') || '').trim() || (selectedType === 'parking' ? '駐車場代' : '高速・有料道路'),
+            amount,
+          };
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave(item);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? '変更を保存' : '費用を記録する';
+          }
+        });
+
+        const delBtn = root.querySelector('#trip-exp-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`「${expense.label || 'この費用'}」を削除しますか？`)) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(expense);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * 旅の立ち寄りスポット（場所名・メモ・写真1枚）追加・編集モーダル
+   */
+  openTripSpotModal({ trip, spot = null, existingPhotoUrl = '', onSave, onDelete }) {
+    const isEdit = Boolean(spot);
+    const initialPhotoPath = spot?.photo_path || '';
+    let hasExistingPhoto = Boolean(initialPhotoPath);
+    let removeExistingPhoto = false;
+    let newCompressedPhoto = null;
+    let isCompressing = false;
+    let isSubmitting = false;
+
+    this._openShell({
+      title: isEdit ? '立ち寄りスポットを編集' : '立ち寄りスポットを追加',
+      subtitle: `${trip.title}（写真は長辺${APP_CONFIG.IMAGE_MAX_DIMENSION}px以下に自動圧縮）`,
+      bodyHtml: `
+        <form id="trip-spot-form" class="form-stack">
+          <div class="field">
+            <label for="spot-place-name">場所名・スポット名 <span class="req">*</span></label>
+            <input id="spot-place-name" name="place_name" type="text" required maxlength="80"
+              placeholder="例: 大観山スカイラウンジ / 道の駅 伊東マリンタウン"
+              value="${escapeHtml(spot?.place_name || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="spot-memo">スポットメモ（任意）</label>
+            <textarea id="spot-memo" name="memo" rows="3" maxlength="300"
+              placeholder="景色・グルメ・駐車場の広さ・思い出など">${escapeHtml(spot?.memo || '')}</textarea>
+          </div>
+
+          <div class="field">
+            <label>写真（1枚・任意）</label>
+            <div id="spot-photo-preview"></div>
+            <div class="photo-picker-row">
+              <label class="photo-picker-btn" for="spot-photo-library">
+                <span>🖼️ 写真を選択</span>
+                <input id="spot-photo-library" type="file" accept="image/*" hidden />
+              </label>
+              <label class="photo-picker-btn" for="spot-photo-camera">
+                <span>📷 カメラで撮影</span>
+                <input id="spot-photo-camera" type="file" accept="image/*" capture="environment" hidden />
+              </label>
+            </div>
+            <div class="compression-status" id="spot-compress-status" hidden></div>
+          </div>
+
+          <div class="form-error" id="spot-form-error" hidden></div>
+
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="spot-delete-btn">削除</button>` : ''}
+            <button type="submit" class="btn btn-primary btn-grow" id="spot-submit-btn">
+              ${isEdit ? 'スポットを更新' : 'スポットを追加'}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#trip-spot-form');
+        const previewSlot = root.querySelector('#spot-photo-preview');
+        const libraryInput = root.querySelector('#spot-photo-library');
+        const cameraInput = root.querySelector('#spot-photo-camera');
+        const statusEl = root.querySelector('#spot-compress-status');
+        const errEl = root.querySelector('#spot-form-error');
+        const submitBtn = root.querySelector('#spot-submit-btn');
+
+        const renderPreview = () => {
+          const activeUrl = newCompressedPhoto
+            ? newCompressedPhoto.dataUrl
+            : hasExistingPhoto && !removeExistingPhoto
+              ? existingPhotoUrl || (initialPhotoPath.startsWith('data:') ? initialPhotoPath : '')
+              : '';
+
+          if (!activeUrl && !(hasExistingPhoto && !removeExistingPhoto)) {
+            previewSlot.innerHTML = '';
+            return;
+          }
+
+          previewSlot.innerHTML = `
+            <div class="spot-photo-preview-card">
+              ${activeUrl ? `<img src="${escapeHtml(activeUrl)}" alt="スポット写真プレビュー" />` : '<div class="cover-preview-empty">読み込み中...</div>'}
+              <div class="photo-preview-meta">
+                ${
+                  newCompressedPhoto
+                    ? `<span class="photo-badge is-compressed">${newCompressedPhoto.width}×${newCompressedPhoto.height}</span><span class="photo-size-info">${formatBytes(newCompressedPhoto.originalSize)} → <strong>${formatBytes(newCompressedPhoto.compressedSize)}</strong></span>`
+                    : `<span class="photo-badge">保存済み写真</span>`
+                }
+              </div>
+              <button type="button" class="photo-remove-btn" id="spot-remove-photo-btn" aria-label="写真を外す">✕</button>
+            </div>
+          `;
+
+          previewSlot.querySelector('#spot-remove-photo-btn')?.addEventListener('click', () => {
+            if (newCompressedPhoto) {
+              newCompressedPhoto = null;
+              statusEl.hidden = true;
+            } else if (hasExistingPhoto) {
+              removeExistingPhoto = true;
+              hasExistingPhoto = false;
+            }
+            renderPreview();
+          });
+        };
+
+        const handleSelect = async (fileList) => {
+          const file = fileList && fileList[0];
+          if (!file) return;
+          isCompressing = true;
+          submitBtn.disabled = true;
+          errEl.hidden = true;
+          statusEl.hidden = false;
+          statusEl.className = 'compression-status is-working';
+          statusEl.textContent = 'スポット写真を圧縮しています...';
+
+          try {
+            const compressed = await compressImageFile(file, {
+              maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+              quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+            });
+            newCompressedPhoto = compressed;
+            removeExistingPhoto = false;
+            statusEl.className = 'compression-status is-done';
+            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
+          } catch (err) {
+            statusEl.hidden = true;
+            errEl.textContent = err.message || '写真の圧縮に失敗しました。';
+            errEl.hidden = false;
+          } finally {
+            isCompressing = false;
+            submitBtn.disabled = false;
+            libraryInput.value = '';
+            cameraInput.value = '';
+            renderPreview();
+          }
+        };
+
+        libraryInput.addEventListener('change', (e) => handleSelect(e.target.files));
+        cameraInput.addEventListener('change', (e) => handleSelect(e.target.files));
+        renderPreview();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isCompressing || isSubmitting) return;
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const place_name = String(fd.get('place_name') || '').trim();
+          const memo = String(fd.get('memo') || '').trim();
+          if (!place_name) {
+            errEl.textContent = '場所名・スポット名を入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = newCompressedPhoto ? '写真アップロード＆保存中...' : '保存中...';
+          try {
+            await onSave(
+              { id: spot?.id || '', place_name, memo },
+              {
+                newCompressedPhoto,
+                removeExistingPhoto,
+                existingPhotoPath: initialPhotoPath,
+              }
+            );
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = isEdit ? 'スポットを更新' : 'スポットを追加';
+          }
+        });
+
+        const delBtn = root.querySelector('#spot-delete-btn');
+        if (delBtn && onDelete) {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`スポット「${spot.place_name}」を削除しますか？`)) return;
+            delBtn.disabled = true;
+            try {
+              await onDelete(spot);
+              this.close();
+            } catch (err) {
+              errEl.textContent = err.message || '削除に失敗しました。';
+              errEl.hidden = false;
+              delBtn.disabled = false;
+            }
+          });
+        }
+      },
+    });
+  }
+}

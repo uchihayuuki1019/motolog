@@ -1,0 +1,612 @@
+-- ============================================================================
+-- MotoLog: バイク燃費・写真付きメンテナンス管理 PWA
+-- Supabase PostgreSQL スキーマ / RLS / Storage / Realtime 設定 SQL
+-- ----------------------------------------------------------------------------
+-- 使い方:
+--   Supabase ダッシュボードの「SQL Editor」にこのファイル全体を貼り付けて
+--   「Run」を実行してください（再実行しても安全な冪等構成です）。
+-- ============================================================================
+
+-- UUID生成用拡張（通常はデフォルトで有効）
+create extension if not exists pgcrypto;
+
+-- ----------------------------------------------------------------------------
+-- 1. updated_at 自動更新トリガー関数
+-- ----------------------------------------------------------------------------
+create or replace function public.handle_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 2. テーブル定義
+-- ----------------------------------------------------------------------------
+
+-- 2-1. ユーザー設定テーブル（多通貨為替レート・生活拠点通貨・サマリー設定を端末間で同期）
+create table if not exists public.user_settings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  ntd_to_jpy_rate numeric(10, 4) not null default 4.7000
+    check (ntd_to_jpy_rate > 0),
+  exchange_rates jsonb not null default '{"NTD":4.7,"USD":152,"EUR":165,"KRW":0.11,"THB":4.5}'::jsonb
+    check (jsonb_typeof(exchange_rates) = 'object'),
+  home_currencies jsonb not null default '["JPY"]'::jsonb
+    check (jsonb_typeof(home_currencies) = 'array'),
+  rate_updated_at timestamptz,
+  rate_source text not null default 'manual'
+    check (rate_source in ('manual', 'api')),
+  summary_currency text not null default 'JPY'
+    check (summary_currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB')),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 既存の user_settings テーブルがある場合でも安全に多通貨対応カラム・制約を更新
+alter table public.user_settings
+  add column if not exists exchange_rates jsonb not null default '{"NTD":4.7,"USD":152,"EUR":165,"KRW":0.11,"THB":4.5}'::jsonb check (jsonb_typeof(exchange_rates) = 'object'),
+  add column if not exists home_currencies jsonb not null default '["JPY"]'::jsonb check (jsonb_typeof(home_currencies) = 'array');
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.user_settings'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%summary_currency%'
+  loop
+    execute format('alter table public.user_settings drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.user_settings
+  add constraint user_settings_summary_currency_check
+  check (summary_currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB'));
+
+-- 2-2. 車両テーブル
+create table if not exists public.bikes (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  name text not null check (char_length(trim(name)) > 0),
+  displacement_cc integer check (displacement_cc is null or displacement_cc >= 0),
+  initial_odometer numeric(10, 1) not null default 0 check (initial_odometer >= 0),
+  currency text not null default 'JPY' check (currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB')),
+  memo text not null default '',
+  photo_url text not null default '',
+  photo_pos_x integer not null default 50 check (photo_pos_x >= 0 and photo_pos_x <= 100),
+  photo_pos_y integer not null default 50 check (photo_pos_y >= 0 and photo_pos_y <= 100),
+  photo_scale numeric(4, 2) not null default 1.00 check (photo_scale >= 1.00 and photo_scale <= 2.50),
+  oil_change_interval_km integer not null default 3000 check (oil_change_interval_km > 0),
+  default_fuel_type text not null default '',
+  cooling_type text not null default '' check (cooling_type in ('', 'liquid', 'air')),
+  bike_category text not null default '',
+  front_tire_pressure text not null default '',
+  rear_tire_pressure text not null default '',
+  oil_capacity text not null default '',
+  oil_viscosity text not null default '',
+  oil_filter_code text not null default '',
+  wiper_size text not null default '',
+  tires_info jsonb not null default '{}'::jsonb check (jsonb_typeof(tires_info) = 'object'),
+  custom_trackers jsonb not null default '[]'::jsonb check (jsonb_typeof(custom_trackers) = 'array'),
+  deadlines jsonb not null default '[]'::jsonb check (jsonb_typeof(deadlines) = 'array'),
+  manufacturer text not null default '',
+  model_year_code text not null default '',
+  theme_color text not null default 'orange',
+  vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
+  ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
+  license_plate text not null default '',
+  show_license_plate boolean not null default true,
+  owned_start_date text not null default '',
+  owned_end_date text not null default '',
+  rental_info jsonb not null default '{}'::jsonb check (jsonb_typeof(rental_info) = 'object'),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 既存の bikes テーブルがある場合でも安全にカラム追加
+alter table public.bikes
+  add column if not exists photo_url text not null default '',
+  add column if not exists photo_pos_x integer not null default 50 check (photo_pos_x >= 0 and photo_pos_x <= 100),
+  add column if not exists photo_pos_y integer not null default 50 check (photo_pos_y >= 0 and photo_pos_y <= 100),
+  add column if not exists photo_scale numeric(4, 2) not null default 1.00 check (photo_scale >= 1.00 and photo_scale <= 2.50),
+  add column if not exists oil_change_interval_km integer not null default 3000 check (oil_change_interval_km > 0),
+  add column if not exists default_fuel_type text not null default '',
+  add column if not exists cooling_type text not null default '' check (cooling_type in ('', 'liquid', 'air')),
+  add column if not exists bike_category text not null default '',
+  add column if not exists front_tire_pressure text not null default '',
+  add column if not exists rear_tire_pressure text not null default '',
+  add column if not exists oil_capacity text not null default '',
+  add column if not exists oil_viscosity text not null default '',
+  add column if not exists oil_filter_code text not null default '',
+  add column if not exists wiper_size text not null default '',
+  add column if not exists tires_info jsonb not null default '{}'::jsonb check (jsonb_typeof(tires_info) = 'object'),
+  add column if not exists custom_trackers jsonb not null default '[]'::jsonb check (jsonb_typeof(custom_trackers) = 'array'),
+  add column if not exists deadlines jsonb not null default '[]'::jsonb check (jsonb_typeof(deadlines) = 'array'),
+  add column if not exists manufacturer text not null default '',
+  add column if not exists model_year_code text not null default '',
+  add column if not exists theme_color text not null default 'orange',
+  add column if not exists vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
+  add column if not exists ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
+  add column if not exists license_plate text not null default '',
+  add column if not exists show_license_plate boolean not null default true,
+  add column if not exists owned_start_date text not null default '',
+  add column if not exists owned_end_date text not null default '',
+  add column if not exists rental_info jsonb not null default '{}'::jsonb check (jsonb_typeof(rental_info) = 'object');
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.bikes'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%bike_category%'
+  loop
+    execute format('alter table public.bikes drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.bikes
+  add constraint bikes_bike_category_check
+  check (bike_category in (
+    '',
+    'scooter', 'sport_naked', 'tourer_adv', 'cruiser', 'offroad_motard', 'cub_business', 'mini_other',
+    'car_kei', 'car_sedan_hatch', 'car_suv', 'car_minivan', 'car_sport', 'car_hybrid_ev', 'car_commercial'
+  ));
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.bikes'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%currency%'
+  loop
+    execute format('alter table public.bikes drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.bikes
+  add constraint bikes_currency_check
+  check (currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB'));
+
+create index if not exists idx_bikes_user_created
+  on public.bikes (user_id, created_at asc);
+
+-- 2-3. 給油・燃費記録テーブル
+create table if not exists public.fuel_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  bike_id uuid not null references public.bikes(id) on delete cascade,
+  recorded_at timestamptz not null default timezone('utc', now()),
+  odometer numeric(10, 1) not null check (odometer >= 0),
+  liters numeric(8, 3) not null default 0 check (liters >= 0),
+  amount numeric(12, 2) not null default 0 check (amount >= 0),
+  is_full_tank boolean not null default true,
+  fuel_type text not null default '',
+  memo text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+alter table public.fuel_logs
+  add column if not exists fuel_type text not null default '';
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.fuel_logs'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%liters%'
+  loop
+    execute format('alter table public.fuel_logs drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.fuel_logs
+  add constraint fuel_logs_liters_check
+  check (liters >= 0);
+
+create index if not exists idx_fuel_logs_user_bike_odo
+  on public.fuel_logs (user_id, bike_id, odometer asc, recorded_at asc);
+
+-- 2-4. メンテナンス・修理記録テーブル
+create table if not exists public.maintenance_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  bike_id uuid not null references public.bikes(id) on delete cascade,
+  recorded_at timestamptz not null default timezone('utc', now()),
+  category text not null default 'other'
+    check (category in ('oil', 'tire', 'brake', 'chain_drive', 'repair', 'wash_condition', 'custom', 'other')),
+  odometer numeric(10, 1) not null check (odometer >= 0),
+  details text not null default '',
+  amount numeric(12, 2) not null default 0 check (amount >= 0),
+  oil_filter_changed boolean not null default false,
+  synced_trackers jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(synced_trackers) = 'object'),
+  photo_paths jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(photo_paths) = 'array'),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+alter table public.maintenance_logs
+  add column if not exists oil_filter_changed boolean not null default false,
+  add column if not exists synced_trackers jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(synced_trackers) = 'object');
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.maintenance_logs'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%category%'
+  loop
+    execute format('alter table public.maintenance_logs drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.maintenance_logs
+  add constraint maintenance_logs_category_check
+  check (category in ('oil', 'tire', 'brake', 'chain_drive', 'repair', 'wash_condition', 'custom', 'other'));
+
+create index if not exists idx_maintenance_logs_user_bike_date
+  on public.maintenance_logs (user_id, bike_id, recorded_at desc);
+
+-- 2-5. 旅・ツーリングログテーブル
+create table if not exists public.trip_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  bike_id uuid not null references public.bikes(id) on delete cascade,
+  title text not null check (char_length(trim(title)) > 0),
+  start_date date not null,
+  end_date date not null,
+  start_odo numeric(10, 1) check (start_odo is null or start_odo >= 0),
+  end_odo numeric(10, 1) check (end_odo is null or end_odo >= 0),
+  route_url text not null default '',
+  toll_cost numeric(12, 2) not null default 0 check (toll_cost >= 0),
+  parking_cost numeric(12, 2) not null default 0 check (parking_cost >= 0),
+  memo text not null default '',
+  spots jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(spots) = 'array'),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_trip_logs_user_date
+  on public.trip_logs (user_id, start_date desc, created_at desc);
+
+create index if not exists idx_trip_logs_user_bike
+  on public.trip_logs (user_id, bike_id, start_date desc);
+
+-- ----------------------------------------------------------------------------
+-- 3. updated_at トリガー登録
+-- ----------------------------------------------------------------------------
+drop trigger if exists trg_user_settings_updated_at on public.user_settings;
+create trigger trg_user_settings_updated_at
+  before update on public.user_settings
+  for each row execute function public.handle_updated_at();
+
+drop trigger if exists trg_bikes_updated_at on public.bikes;
+create trigger trg_bikes_updated_at
+  before update on public.bikes
+  for each row execute function public.handle_updated_at();
+
+drop trigger if exists trg_fuel_logs_updated_at on public.fuel_logs;
+create trigger trg_fuel_logs_updated_at
+  before update on public.fuel_logs
+  for each row execute function public.handle_updated_at();
+
+drop trigger if exists trg_maintenance_logs_updated_at on public.maintenance_logs;
+create trigger trg_maintenance_logs_updated_at
+  before update on public.maintenance_logs
+  for each row execute function public.handle_updated_at();
+
+drop trigger if exists trg_trip_logs_updated_at on public.trip_logs;
+create trigger trg_trip_logs_updated_at
+  before update on public.trip_logs
+  for each row execute function public.handle_updated_at();
+
+-- ----------------------------------------------------------------------------
+-- 4. テーブル権限（GRANT）と RLS (Row Level Security) 有効化 & ポリシー
+--    ログインしたユーザー本人のデータのみ読み書き可能
+-- ----------------------------------------------------------------------------
+grant usage on schema public to authenticated;
+
+revoke all on table
+  public.user_settings,
+  public.bikes,
+  public.fuel_logs,
+  public.maintenance_logs,
+  public.trip_logs
+from anon;
+
+grant select, insert, update, delete on table
+  public.user_settings,
+  public.bikes,
+  public.fuel_logs,
+  public.maintenance_logs,
+  public.trip_logs
+to authenticated;
+
+alter table public.user_settings enable row level security;
+alter table public.bikes enable row level security;
+alter table public.fuel_logs enable row level security;
+alter table public.maintenance_logs enable row level security;
+alter table public.trip_logs enable row level security;
+
+-- user_settings ポリシー
+drop policy if exists "user_settings_select_own" on public.user_settings;
+create policy "user_settings_select_own"
+  on public.user_settings for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "user_settings_insert_own" on public.user_settings;
+create policy "user_settings_insert_own"
+  on public.user_settings for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "user_settings_update_own" on public.user_settings;
+create policy "user_settings_update_own"
+  on public.user_settings for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "user_settings_delete_own" on public.user_settings;
+create policy "user_settings_delete_own"
+  on public.user_settings for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+-- bikes ポリシー
+drop policy if exists "bikes_select_own" on public.bikes;
+create policy "bikes_select_own"
+  on public.bikes for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "bikes_insert_own" on public.bikes;
+create policy "bikes_insert_own"
+  on public.bikes for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "bikes_update_own" on public.bikes;
+create policy "bikes_update_own"
+  on public.bikes for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "bikes_delete_own" on public.bikes;
+create policy "bikes_delete_own"
+  on public.bikes for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+-- fuel_logs ポリシー（自分の車両に紐づくデータのみ操作可能）
+drop policy if exists "fuel_logs_select_own" on public.fuel_logs;
+create policy "fuel_logs_select_own"
+  on public.fuel_logs for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "fuel_logs_insert_own" on public.fuel_logs;
+create policy "fuel_logs_insert_own"
+  on public.fuel_logs for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "fuel_logs_update_own" on public.fuel_logs;
+create policy "fuel_logs_update_own"
+  on public.fuel_logs for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "fuel_logs_delete_own" on public.fuel_logs;
+create policy "fuel_logs_delete_own"
+  on public.fuel_logs for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+-- maintenance_logs ポリシー（自分の車両に紐づくデータのみ操作可能）
+drop policy if exists "maintenance_logs_select_own" on public.maintenance_logs;
+create policy "maintenance_logs_select_own"
+  on public.maintenance_logs for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "maintenance_logs_insert_own" on public.maintenance_logs;
+create policy "maintenance_logs_insert_own"
+  on public.maintenance_logs for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "maintenance_logs_update_own" on public.maintenance_logs;
+create policy "maintenance_logs_update_own"
+  on public.maintenance_logs for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "maintenance_logs_delete_own" on public.maintenance_logs;
+create policy "maintenance_logs_delete_own"
+  on public.maintenance_logs for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+-- trip_logs ポリシー（自分の車両に紐づく旅ログのみ操作可能）
+drop policy if exists "trip_logs_select_own" on public.trip_logs;
+create policy "trip_logs_select_own"
+  on public.trip_logs for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "trip_logs_insert_own" on public.trip_logs;
+create policy "trip_logs_insert_own"
+  on public.trip_logs for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "trip_logs_update_own" on public.trip_logs;
+create policy "trip_logs_update_own"
+  on public.trip_logs for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.bikes b
+      where b.id = bike_id and b.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "trip_logs_delete_own" on public.trip_logs;
+create policy "trip_logs_delete_own"
+  on public.trip_logs for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+-- ----------------------------------------------------------------------------
+-- 5. Supabase Storage（プライベートバケット + ユーザー別 RLS）
+--    写真パス形式: {user_id}/{bike_id}/{log_id}/{filename}.jpg
+-- ----------------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'maintenance-photos',
+  'maintenance-photos',
+  false,
+  5242880, -- 最大 5MB（クライアント側で長辺1200px・JPEG 0.8に圧縮済み）
+  array['image/jpeg', 'image/webp', 'image/png']
+)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "maintenance_photos_select_own" on storage.objects;
+create policy "maintenance_photos_select_own"
+  on storage.objects for select
+  to authenticated
+  using (
+    bucket_id = 'maintenance-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "maintenance_photos_insert_own" on storage.objects;
+create policy "maintenance_photos_insert_own"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'maintenance-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "maintenance_photos_update_own" on storage.objects;
+create policy "maintenance_photos_update_own"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'maintenance-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'maintenance-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "maintenance_photos_delete_own" on storage.objects;
+create policy "maintenance_photos_delete_own"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'maintenance-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+-- ----------------------------------------------------------------------------
+-- 6. Supabase Realtime 設定
+--    DELETEイベントでも削除レコードの識別子が確実に届くよう REPLICA IDENTITY FULL を設定
+-- ----------------------------------------------------------------------------
+alter table public.user_settings replica identity full;
+alter table public.bikes replica identity full;
+alter table public.fuel_logs replica identity full;
+alter table public.maintenance_logs replica identity full;
+alter table public.trip_logs replica identity full;
+
+do $$
+declare
+  tbl text;
+  tables text[] := array['user_settings', 'bikes', 'fuel_logs', 'maintenance_logs', 'trip_logs'];
+begin
+  foreach tbl in array tables loop
+    if not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    end if;
+  end loop;
+end;
+$$;

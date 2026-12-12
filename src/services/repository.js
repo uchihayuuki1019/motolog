@@ -1,0 +1,2020 @@
+import { APP_CONFIG } from '../../config.js';
+import { getThemeColorMeta } from '../utils/bikeKnowledge.js';
+import {
+  dateInputToIso,
+  normalizeCurrencyCode,
+  normalizeExchangeRates,
+  normalizeHomeCurrencies,
+} from '../utils/currency.js';
+import { getSupabaseClient } from './supabaseClient.js';
+
+const DEMO_STORAGE_KEY = 'motolog_demo_db_v1';
+const SETTINGS_CACHE_KEY = 'motolog_settings_cache_v1';
+
+// Signed URL メモリキャッシュ（path -> { url, expiresAt }）
+const signedUrlCache = new Map();
+
+function generateId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function normalizeSettingsObject(raw = {}, fallback = null) {
+  const fbRates = fallback?.exchange_rates || APP_CONFIG.DEFAULT_EXCHANGE_RATES_TO_JPY;
+  const rawRates = raw?.exchange_rates
+    ? { ...fbRates, ...raw.exchange_rates }
+    : { ...fbRates };
+  const ntdCandidate =
+    raw?.exchange_rates?.NTD ??
+    raw?.ntd_to_jpy_rate ??
+    fallback?.exchange_rates?.NTD ??
+    fallback?.ntd_to_jpy_rate ??
+    APP_CONFIG.DEFAULT_NTD_TO_JPY_RATE;
+  const exchange_rates = normalizeExchangeRates(rawRates, ntdCandidate);
+  const home_currencies = normalizeHomeCurrencies(
+    raw?.home_currencies,
+    fallback?.home_currencies || APP_CONFIG.DEFAULT_HOME_CURRENCIES || ['JPY']
+  );
+  const summary_currency = normalizeCurrencyCode(
+    raw?.summary_currency ?? fallback?.summary_currency,
+    home_currencies[0] || 'JPY'
+  );
+  return {
+    ntd_to_jpy_rate: exchange_rates.NTD,
+    exchange_rates,
+    home_currencies,
+    rate_updated_at: raw?.rate_updated_at ?? fallback?.rate_updated_at ?? null,
+    rate_source: (raw?.rate_source || fallback?.rate_source) === 'api' ? 'api' : 'manual',
+    summary_currency,
+  };
+}
+
+/**
+ * オフラインフォールバック用に設定をローカルキャッシュへ保存・読込
+ */
+export function loadCachedSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_CACHE_KEY);
+    if (raw) {
+      return normalizeSettingsObject(JSON.parse(raw));
+    }
+  } catch {
+    // ignore
+  }
+  return normalizeSettingsObject({});
+}
+
+export function saveCachedSettings(settings) {
+  try {
+    const normalized = normalizeSettingsObject(settings);
+    localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * ローカルデモ用の初期サンプルデータ（台湾 NTD 車両 + 日本 JPY 車両）
+ */
+function createInitialDemoData() {
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const bikeTwId = 'demo-bike-sym-drgbt';
+  const bikeJpId = 'demo-bike-honda-cb400';
+  const carJpId = 'demo-car-honda-fit';
+  const rentalBikeId = 'demo-rental-mt07';
+
+  const toFutureDate = (offsetDays) => {
+    const d = new Date(now + offsetDays * day);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  return {
+    settings: {
+      user_id: 'demo-user',
+      ntd_to_jpy_rate: APP_CONFIG.DEFAULT_NTD_TO_JPY_RATE,
+      exchange_rates: { ...(APP_CONFIG.DEFAULT_EXCHANGE_RATES_TO_JPY || {}) },
+      home_currencies: ['JPY'],
+      rate_updated_at: new Date(now - 2 * day).toISOString(),
+      rate_source: 'manual',
+      summary_currency: 'JPY',
+    },
+    bikes: [
+      {
+        id: bikeTwId,
+        user_id: 'demo-user',
+        name: 'SYM DRGBT 158',
+        manufacturer: 'SYM',
+        model_year_code: '2023年式 / R-Edition',
+        theme_color: 'orange',
+        vehicle_type: 'bike',
+        ownership_type: 'owned',
+        license_plate: 'NMB-1580',
+        show_license_plate: true,
+        rental_info: {},
+        displacement_cc: 158,
+        initial_odometer: 10900,
+        currency: 'NTD',
+        memo: '台北通勤・ツーリング用',
+        photo_url: '',
+        photo_pos_x: 50,
+        photo_pos_y: 50,
+        photo_scale: 1,
+        oil_change_interval_km: 1000,
+        default_fuel_type: '95無鉛',
+        cooling_type: 'liquid',
+        bike_category: 'scooter',
+        front_tire_pressure: '29 psi',
+        rear_tire_pressure: '32 psi',
+        oil_capacity: '0.8L',
+        tires_info: {
+          front: { brand: 'Michelin City Grip 2', size: '120/70-13', installed_odo: 12000, interval_km: 10000 },
+          rear: { brand: 'Michelin City Grip 2', size: '130/70-13', installed_odo: 12000, interval_km: 8000 },
+        },
+        custom_trackers: [
+          { id: 'demo-trk-tw-1', name: 'ギアオイル交換', last_odo: 12250, interval_km: 2000 },
+          { id: 'demo-trk-tw-2', name: 'Vベルト・ウェイトローラー交換', last_odo: 12000, interval_km: 15000 },
+          { id: 'demo-trk-tw-3', name: 'ブレーキフルード交換', last_odo: 11500, interval_km: 15000 },
+          { id: 'demo-trk-tw-4', name: 'エアフィルター点検・交換', last_odo: 11500, interval_km: 5000 },
+        ],
+        deadlines: [
+          {
+            id: 'demo-dl-tw-1',
+            name: '強制險（強制汽車責任保險）',
+            start_date: toFutureDate(-347),
+            due_date: toFutureDate(18),
+            company: '富邦產險',
+            memo: 'オンライン更新で割引あり',
+          },
+          {
+            id: 'demo-dl-tw-2',
+            name: '排氣檢驗（排ガス点検）',
+            start_date: '',
+            due_date: toFutureDate(145),
+            company: '',
+            memo: '毎年誕生月前後1ヶ月以内',
+          },
+        ],
+        created_at: new Date(now - 60 * day).toISOString(),
+      },
+      {
+        id: bikeJpId,
+        user_id: 'demo-user',
+        name: 'Honda CB400SF',
+        manufacturer: 'Honda',
+        model_year_code: '2019年式 / 2BL-NC42',
+        theme_color: 'honda_red',
+        vehicle_type: 'bike',
+        ownership_type: 'owned',
+        license_plate: '品川 せ 40-00',
+        show_license_plate: true,
+        rental_info: {},
+        displacement_cc: 399,
+        initial_odometer: 24500,
+        currency: 'JPY',
+        memo: '帰国時ツーリング用',
+        photo_url: '',
+        photo_pos_x: 50,
+        photo_pos_y: 50,
+        photo_scale: 1,
+        oil_change_interval_km: 3000,
+        default_fuel_type: 'レギュラー',
+        cooling_type: 'liquid',
+        bike_category: 'sport_naked',
+        front_tire_pressure: '250 kPa',
+        rear_tire_pressure: '290 kPa',
+        oil_capacity: '2.9L（F時3.1L）',
+        tires_info: {
+          front: { brand: 'Bridgestone S22', size: '120/60ZR17', installed_odo: 24500, interval_km: 10000 },
+          rear: { brand: 'Bridgestone S22', size: '160/60ZR17', installed_odo: 24500, interval_km: null },
+        },
+        custom_trackers: [
+          { id: 'demo-trk-jp-1', name: 'チェーン清掃・注油・調整', last_odo: 24910, interval_km: 1000 },
+        ],
+        deadlines: [
+          {
+            id: 'demo-dl-jp-1',
+            name: '車検',
+            start_date: '',
+            due_date: toFutureDate(210),
+            company: 'Honda Dream',
+            memo: '次回24ヶ月点検と同時実施予定',
+          },
+          {
+            id: 'demo-dl-jp-2',
+            name: '任意保険',
+            start_date: toFutureDate(-275),
+            due_date: toFutureDate(90),
+            company: 'チューリッヒ',
+            memo: 'ロードサービス無料100km付帯',
+          },
+        ],
+        created_at: new Date(now - 55 * day).toISOString(),
+      },
+      {
+        id: carJpId,
+        user_id: 'demo-user',
+        name: 'Fit e:HEV',
+        manufacturer: 'Honda',
+        model_year_code: '2022年式 / 6AA-GR3',
+        theme_color: 'pearl_white',
+        vehicle_type: 'car',
+        ownership_type: 'owned',
+        license_plate: '横浜 530 あ 12-34',
+        show_license_plate: true,
+        rental_info: {},
+        displacement_cc: 1496,
+        initial_odometer: 18000,
+        currency: 'JPY',
+        memo: '普段使い・買い出し＆長距離ドライブ用',
+        photo_url: '',
+        photo_pos_x: 50,
+        photo_pos_y: 50,
+        photo_scale: 1,
+        oil_change_interval_km: 5000,
+        default_fuel_type: 'レギュラー',
+        cooling_type: '',
+        bike_category: 'car_hybrid_ev',
+        front_tire_pressure: '230 kPa',
+        rear_tire_pressure: '220 kPa',
+        oil_capacity: '3.4L',
+        oil_viscosity: '0W-20',
+        oil_filter_code: 'HONDA 15400-RTA-003',
+        wiper_size: '運650mm / 助380mm',
+        tires_info: {
+          all: { brand: 'Yokohama BluEarth-GT', size: '185/60R15', installed_odo: 18000, interval_km: 30000 },
+          note: '',
+        },
+        custom_trackers: [
+          { id: 'demo-trk-car-1', name: 'エアコンフィルター交換', last_odo: 18000, interval_km: 15000 },
+        ],
+        deadlines: [
+          {
+            id: 'demo-dl-car-1',
+            name: '車検',
+            start_date: '',
+            due_date: toFutureDate(300),
+            company: 'Honda Cars',
+            memo: '',
+          },
+        ],
+        created_at: new Date(now - 50 * day).toISOString(),
+      },
+      {
+        id: rentalBikeId,
+        user_id: 'demo-user',
+        name: 'MT-07（伊豆ツーリング）',
+        manufacturer: 'Yamaha',
+        model_year_code: '2024年式 / RM33J',
+        theme_color: 'yamaha_blue',
+        vehicle_type: 'bike',
+        ownership_type: 'rental',
+        license_plate: '伊豆 わ 77-07',
+        show_license_plate: true,
+        rental_info: {
+          start_date: toFutureDate(-14),
+          end_date: toFutureDate(-12),
+          shop_name: 'レンタル819 お台場店',
+          base_fee: 18500,
+          start_odo: 6200,
+          return_odo: 6635,
+          memo: '西伊豆スカイライン〜修善寺の2泊3日ツーリング！軽くてトルク最高',
+        },
+        displacement_cc: 688,
+        initial_odometer: 6200,
+        currency: 'JPY',
+        memo: '',
+        photo_url: '',
+        photo_pos_x: 50,
+        photo_pos_y: 50,
+        photo_scale: 1,
+        oil_change_interval_km: 3000,
+        default_fuel_type: 'レギュラー',
+        cooling_type: 'liquid',
+        bike_category: 'sport_naked',
+        front_tire_pressure: '',
+        rear_tire_pressure: '',
+        oil_capacity: '',
+        tires_info: { front: {}, rear: {} },
+        custom_trackers: [],
+        deadlines: [],
+        created_at: new Date(now - 14 * day).toISOString(),
+      },
+    ],
+    fuel_logs: [
+      // SYM DRGBT 158 (NTD) - 過去4ヶ月分（月別折りたたみ＆横スクロールグラフ検証用）
+      {
+        id: 'demo-fuel-tw-0a',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 95 * day).toISOString(),
+        odometer: 10900,
+        liters: 5.7,
+        amount: 175,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '初回満タン（基準点）',
+        created_at: new Date(now - 95 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-0b',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 82 * day).toISOString(),
+        odometer: 11112,
+        liters: 5.5,
+        amount: 170,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '淡水海沿いツーリング',
+        created_at: new Date(now - 82 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-0c',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 69 * day).toISOString(),
+        odometer: 11330,
+        liters: 5.4,
+        amount: 166,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '九份ドライブ',
+        created_at: new Date(now - 69 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-0d',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 56 * day).toISOString(),
+        odometer: 11548,
+        liters: 5.6,
+        amount: 173,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '市街地通勤メイン',
+        created_at: new Date(now - 56 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-0e',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 46 * day).toISOString(),
+        odometer: 11780,
+        liters: 5.55,
+        amount: 172,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '郊外巡航で燃費アップ',
+        created_at: new Date(now - 46 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-1',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 38 * day).toISOString(),
+        odometer: 12000,
+        liters: 5.8,
+        amount: 180,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '中油セルフ',
+        created_at: new Date(now - 38 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-2',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 29 * day).toISOString(),
+        odometer: 12218,
+        liters: 5.6,
+        amount: 174,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '中油セルフ',
+        created_at: new Date(now - 29 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-3',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 20 * day).toISOString(),
+        odometer: 12445,
+        liters: 5.4,
+        amount: 168,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '陽明山ツーリング後',
+        created_at: new Date(now - 20 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-4',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 11 * day).toISOString(),
+        odometer: 12650,
+        liters: 5.5,
+        amount: 171,
+        is_full_tank: true,
+        fuel_type: '95無鉛',
+        memo: '市街地メイン',
+        created_at: new Date(now - 11 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-tw-5',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 3 * day).toISOString(),
+        odometer: 12884,
+        liters: 5.65,
+        amount: 176,
+        is_full_tank: true,
+        fuel_type: '98無鉛',
+        memo: '北宜公路ツーリング 燃費良好',
+        created_at: new Date(now - 3 * day).toISOString(),
+      },
+      // Honda CB400SF (JPY)
+      {
+        id: 'demo-fuel-jp-1',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        recorded_at: new Date(now - 35 * day).toISOString(),
+        odometer: 24500,
+        liters: 12.0,
+        amount: 2100,
+        is_full_tank: true,
+        fuel_type: 'レギュラー',
+        memo: '初回満タン',
+        created_at: new Date(now - 35 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-jp-2',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        recorded_at: new Date(now - 22 * day).toISOString(),
+        odometer: 24785,
+        liters: 12.6,
+        amount: 2218,
+        is_full_tank: true,
+        fuel_type: 'レギュラー',
+        memo: '箱根ターンパイク',
+        created_at: new Date(now - 22 * day).toISOString(),
+      },
+      {
+        id: 'demo-fuel-jp-3',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        recorded_at: new Date(now - 9 * day).toISOString(),
+        odometer: 25102,
+        liters: 13.1,
+        amount: 2306,
+        is_full_tank: true,
+        fuel_type: 'レギュラー',
+        memo: '高速巡航メイン',
+        created_at: new Date(now - 9 * day).toISOString(),
+      },
+    ],
+    maintenance_logs: [
+      {
+        id: 'demo-maint-tw-0',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 68 * day).toISOString(),
+        category: 'tire',
+        odometer: 11330,
+        details: '前後タイヤを Michelin City Grip 2 に交換',
+        amount: 4200,
+        synced_trackers: { front_tire: true, rear_tire: true, car_tire: false, tracker_ids: [] },
+        photo_paths: [],
+        created_at: new Date(now - 68 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-tw-1',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 25 * day).toISOString(),
+        category: 'oil',
+        odometer: 12250,
+        details: 'エンジンオイル交換（10W-40 全合成油 0.8L）＋ギアオイル同時交換',
+        amount: 550,
+        synced_trackers: { front_tire: false, rear_tire: false, car_tire: false, tracker_ids: ['demo-trk-tw-1'] },
+        photo_paths: [],
+        created_at: new Date(now - 25 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-tw-2',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 8 * day).toISOString(),
+        category: 'brake',
+        odometer: 12700,
+        details: 'フロントブレーキパッド交換・キャリパー清掃',
+        amount: 1200,
+        synced_trackers: {},
+        photo_paths: [],
+        created_at: new Date(now - 8 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-tw-3',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 4 * day).toISOString(),
+        category: 'custom',
+        odometer: 12820,
+        details: 'スマホホルダー・マウント取付（振動吸収ダンパー付き・工賃込）',
+        amount: 1850,
+        synced_trackers: {},
+        photo_paths: [],
+        created_at: new Date(now - 4 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-tw-4',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        recorded_at: new Date(now - 2 * day).toISOString(),
+        category: 'wash_condition',
+        odometer: 12884,
+        details: '洗車・コーティング施工、カウル小傷チェック問題なし',
+        amount: 300,
+        synced_trackers: {},
+        photo_paths: [],
+        created_at: new Date(now - 2 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-jp-1',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        recorded_at: new Date(now - 30 * day).toISOString(),
+        category: 'oil',
+        odometer: 24520,
+        details: 'Honda G2 10W-40 オイル＆フィルター交換（3.0L）',
+        amount: 6800,
+        photo_paths: [],
+        created_at: new Date(now - 30 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-jp-2',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        recorded_at: new Date(now - 14 * day).toISOString(),
+        category: 'chain_drive',
+        odometer: 24910,
+        details: 'ドライブチェーン洗浄・注油・たるみ調整（30mm）',
+        amount: 1500,
+        oil_filter_changed: false,
+        photo_paths: [],
+        created_at: new Date(now - 14 * day).toISOString(),
+      },
+      {
+        id: 'demo-maint-car-1',
+        user_id: 'demo-user',
+        bike_id: carJpId,
+        recorded_at: new Date(now - 20 * day).toISOString(),
+        category: 'oil',
+        odometer: 18200,
+        details: '0W-20 エンジンオイルのみ交換',
+        amount: 4800,
+        oil_filter_changed: false,
+        photo_paths: [],
+        created_at: new Date(now - 20 * day).toISOString(),
+      },
+    ],
+    trip_logs: [
+      {
+        id: 'demo-trip-tw-1',
+        user_id: 'demo-user',
+        bike_id: bikeTwId,
+        title: '北宜公路〜宜蘭 週末ロングツーリング',
+        start_date: toFutureDate(-11),
+        end_date: toFutureDate(-3),
+        start_odo: 12620,
+        end_odo: 12910,
+        route_url: 'https://maps.google.com/?q=北宜公路+宜蘭',
+        toll_cost: 0,
+        parking_cost: 120,
+        memo: '坪林でお茶休憩してから宜蘭の海沿いを快走！98無鉛を入れたら吹け上がりも燃費も好調でした。',
+        spots: [
+          {
+            id: 'demo-spot-tw-1',
+            place_name: '坪林茶業博物館 休憩スポット',
+            memo: '朝霧が晴れてワインディング最高。冷たい包種茶で一息。',
+            photo_path: '',
+          },
+          {
+            id: 'demo-spot-tw-2',
+            place_name: '頭城 外澳ビーチ沿いカフェ',
+            memo: '亀山島を眺めながらランチ。バイク駐車スペースも広くて安心。',
+            photo_path: '',
+          },
+        ],
+        created_at: new Date(now - 3 * day).toISOString(),
+      },
+      {
+        id: 'demo-trip-jp-1',
+        user_id: 'demo-user',
+        bike_id: bikeJpId,
+        title: '箱根ターンパイク＆芦ノ湖 日帰りツーリング',
+        start_date: toFutureDate(-22),
+        end_date: toFutureDate(-22),
+        start_odo: 24520,
+        end_odo: 24795,
+        route_url: 'https://maps.google.com/?q=箱根ターンパイク+大観山',
+        toll_cost: 2450,
+        parking_cost: 500,
+        memo: '快晴で富士山がくっきり！西湘バイパス〜ターンパイクの定番ルート。',
+        spots: [
+          {
+            id: 'demo-spot-jp-1',
+            place_name: 'アネスト岩田 スカイラウンジ（大観山）',
+            memo: '朝のコーヒーと富士山ビューが最高。CB400SF の VTEC サウンドが響いた！',
+            photo_path: '',
+          },
+        ],
+        created_at: new Date(now - 22 * day).toISOString(),
+      },
+    ],
+  };
+}
+
+function readDemoDb() {
+  try {
+    const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+    if (raw) {
+      return JSON.parse(raw);
+    }
+  } catch {
+    // ignore
+  }
+  const seeded = createInitialDemoData();
+  writeDemoDb(seeded);
+  return seeded;
+}
+
+function writeDemoDb(db) {
+  try {
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(db));
+  } catch (err) {
+    console.warn('[MotoLog] localStorage quota exceeded in demo mode:', err);
+    throw new Error('ローカル保存容量の上限に達しました。古い写真付き記録を削除するか、Supabase モードをご利用ください。');
+  }
+}
+
+function normalizeTiresInfo(raw) {
+  const cleanSide = (side) => {
+    const brand = String(side?.brand || '').trim();
+    const size = String(side?.size || '').trim();
+    const installed_odo =
+      side?.installed_odo !== '' && side?.installed_odo != null && Number.isFinite(Number(side.installed_odo))
+        ? Number(side.installed_odo)
+        : null;
+    const interval_km =
+      side?.interval_km !== '' && side?.interval_km != null && Number(side.interval_km) > 0
+        ? Math.round(Number(side.interval_km))
+        : null;
+    return { brand, size, installed_odo, interval_km };
+  };
+  return {
+    front: cleanSide(raw?.front),
+    rear: cleanSide(raw?.rear),
+    all: cleanSide(raw?.all),
+    note: String(raw?.note || '').trim(),
+  };
+}
+
+function normalizeCustomTrackers(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => ({
+      id: String(item?.id || generateId()),
+      name: String(item?.name || '').trim(),
+      last_odo: Number.isFinite(Number(item?.last_odo)) ? Number(item.last_odo) : 0,
+      interval_km: Math.max(100, Math.round(Number(item?.interval_km) || 1000)),
+    }))
+    .filter((item) => item.name.length > 0);
+}
+
+function normalizeDeadlines(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => {
+      const startRaw = String(item?.start_date || '').trim();
+      return {
+        id: String(item?.id || generateId()),
+        name: String(item?.name || '').trim(),
+        due_date: String(item?.due_date || '').trim(),
+        start_date: /^\d{4}-\d{2}-\d{2}$/.test(startRaw) ? startRaw : '',
+        company: String(item?.company || '').trim(),
+        memo: String(item?.memo || '').trim(),
+      };
+    })
+    .filter((item) => item.name.length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(item.due_date));
+}
+
+function normalizeSyncedTrackers(raw) {
+  let src = raw;
+  if (typeof src === 'string') {
+    try {
+      src = JSON.parse(src);
+    } catch {
+      src = {};
+    }
+  }
+  if (!src || typeof src !== 'object' || Array.isArray(src)) src = {};
+  const ids = Array.isArray(src.tracker_ids)
+    ? [...new Set(src.tracker_ids.map((v) => String(v || '').trim()).filter(Boolean))]
+    : [];
+  return {
+    front_tire: Boolean(src.front_tire),
+    rear_tire: Boolean(src.rear_tire),
+    car_tire: Boolean(src.car_tire),
+    tracker_ids: ids,
+  };
+}
+
+function normalizeTripSpots(list) {
+  let src = list;
+  if (typeof src === 'string') {
+    try {
+      src = JSON.parse(src);
+    } catch {
+      src = [];
+    }
+  }
+  if (!Array.isArray(src)) return [];
+  const result = [];
+  const seenLinkedFuelIds = new Set();
+  for (const item of src) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.entry_type === 'expense') {
+      const amount = Math.max(0, Number(item.amount) || 0);
+      const expense_type = item.expense_type === 'parking' ? 'parking' : 'toll';
+      const dateRaw = String(item.date || '').trim();
+      result.push({
+        id: String(item.id || generateId()),
+        entry_type: 'expense',
+        expense_type,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '',
+        label: String(item.label || '').trim(),
+        amount,
+      });
+    } else if (item.entry_type === 'linked_fuel') {
+      const fid = String(item.fuel_log_id || '').trim();
+      if (fid && !seenLinkedFuelIds.has(fid)) {
+        seenLinkedFuelIds.add(fid);
+        result.push({
+          id: String(item.id || `link-fuel-${fid}`),
+          entry_type: 'linked_fuel',
+          fuel_log_id: fid,
+        });
+      }
+    } else if (item.entry_type === 'trip_fuel') {
+      const dateRaw = String(item.recorded_at || '').trim();
+      const odoRaw = item.odometer;
+      const odo =
+        odoRaw !== '' && odoRaw != null && Number.isFinite(Number(odoRaw))
+          ? Math.max(0, Number(odoRaw))
+          : null;
+      result.push({
+        id: String(item.id || generateId()),
+        entry_type: 'trip_fuel',
+        recorded_at: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : dateRaw.slice(0, 10),
+        odometer: odo,
+        liters: Math.max(0, Number(item.liters) || 0),
+        amount: Math.max(0, Number(item.amount) || 0),
+        is_full_tank: item.is_full_tank !== false,
+        fuel_type: String(item.fuel_type || '').trim(),
+        memo: String(item.memo || '').trim(),
+      });
+    } else {
+      const place_name = String(item.place_name || '').trim();
+      if (place_name.length > 0) {
+        result.push({
+          id: String(item.id || generateId()),
+          place_name,
+          memo: String(item.memo || '').trim(),
+          photo_path: String(item.photo_path || '').trim(),
+        });
+      }
+    }
+  }
+  return result;
+}
+
+function buildTripPayload(input) {
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const cleanNum = (v) =>
+    v !== '' && v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+  const startDate = cleanDate(input.start_date) || new Date().toISOString().slice(0, 10);
+  const rawEnd = cleanDate(input.end_date) || startDate;
+  const endDate = rawEnd < startDate ? startDate : rawEnd;
+
+  return {
+    bike_id: String(input.bike_id || ''),
+    title: String(input.title || '').trim(),
+    start_date: startDate,
+    end_date: endDate,
+    start_odo: cleanNum(input.start_odo),
+    end_odo: cleanNum(input.end_odo),
+    route_url: String(input.route_url || '').trim(),
+    toll_cost: Math.max(0, Number(input.toll_cost) || 0),
+    parking_cost: Math.max(0, Number(input.parking_cost) || 0),
+    memo: String(input.memo || '').trim(),
+    spots: normalizeTripSpots(input.spots),
+  };
+}
+
+function normalizeRentalInfo(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const cleanNum = (v) =>
+    v !== '' && v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+  const out = {
+    start_date: cleanDate(src.start_date),
+    end_date: cleanDate(src.end_date),
+    shop_name: String(src.shop_name || '').trim(),
+    base_fee: cleanNum(src.base_fee),
+    start_odo: cleanNum(src.start_odo),
+    return_odo: cleanNum(src.return_odo),
+    memo: String(src.memo || '').trim(),
+  };
+  // SQL未実行環境向けフォールバック値があれば保持
+  const fallbackOwnedStart = cleanDate(src.owned_start_date);
+  const fallbackOwnedEnd = cleanDate(src.owned_end_date);
+  if (fallbackOwnedStart) out.owned_start_date = fallbackOwnedStart;
+  if (fallbackOwnedEnd) out.owned_end_date = fallbackOwnedEnd;
+  return out;
+}
+
+function hydrateBikeOwnershipDates(bike) {
+  if (!bike || typeof bike !== 'object') return bike;
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const r = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+  return {
+    ...bike,
+    owned_start_date: cleanDate(bike.owned_start_date) || cleanDate(r.owned_start_date),
+    owned_end_date: cleanDate(bike.owned_end_date) || cleanDate(r.owned_end_date),
+  };
+}
+
+function isMissingOwnedDateColumnError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /owned_start_date|owned_end_date/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+const ALLOWED_VEHICLE_CATEGORIES = new Set([
+  'scooter',
+  'sport_naked',
+  'tourer_adv',
+  'cruiser',
+  'offroad_motard',
+  'cub_business',
+  'mini_other',
+  'car_kei',
+  'car_sedan_hatch',
+  'car_suv',
+  'car_minivan',
+  'car_sport',
+  'car_hybrid_ev',
+  'car_commercial',
+]);
+
+function buildBikePayload(input, extra = {}) {
+  const vehicleType = input.vehicle_type === 'car' ? 'car' : 'bike';
+  const ownershipType = input.ownership_type === 'rental' ? 'rental' : 'owned';
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const ownedStartDate = ownershipType === 'owned' ? cleanDate(input.owned_start_date) : '';
+  const ownedEndDate = ownershipType === 'owned' ? cleanDate(input.owned_end_date) : '';
+  const normalizedRental = normalizeRentalInfo(input.rental_info);
+  delete normalizedRental.owned_start_date;
+  delete normalizedRental.owned_end_date;
+
+  return {
+    name: input.name.trim(),
+    manufacturer: (input.manufacturer || '').trim(),
+    model_year_code: (input.model_year_code || '').trim(),
+    theme_color: getThemeColorMeta(input.theme_color).id,
+    vehicle_type: vehicleType,
+    ownership_type: ownershipType,
+    license_plate: (input.license_plate || '').trim(),
+    show_license_plate: input.show_license_plate !== false,
+    owned_start_date: ownedStartDate,
+    owned_end_date: ownedEndDate,
+    rental_info: normalizedRental,
+    displacement_cc:
+      input.displacement_cc !== '' && input.displacement_cc != null
+        ? Number(input.displacement_cc)
+        : null,
+    initial_odometer: Number(input.initial_odometer) || 0,
+    currency: normalizeCurrencyCode(input.currency, 'JPY'),
+    memo: (input.memo || '').trim(),
+    photo_pos_x: Math.max(0, Math.min(100, Math.round(Number(input.photo_pos_x ?? 50)))),
+    photo_pos_y: Math.max(0, Math.min(100, Math.round(Number(input.photo_pos_y ?? 50)))),
+    photo_scale: Math.max(1, Math.min(2.5, Number(input.photo_scale ?? 1) || 1)),
+    oil_change_interval_km: Math.max(
+      100,
+      Math.round(
+        Number(input.oil_change_interval_km) ||
+          (vehicleType === 'car' ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000)
+      )
+    ),
+    default_fuel_type: (input.default_fuel_type || '').trim(),
+    cooling_type:
+      vehicleType === 'bike' && ['liquid', 'air'].includes(input.cooling_type)
+        ? input.cooling_type
+        : '',
+    bike_category: ALLOWED_VEHICLE_CATEGORIES.has(input.bike_category)
+      ? input.bike_category
+      : '',
+    front_tire_pressure: (input.front_tire_pressure || '').trim(),
+    rear_tire_pressure: (input.rear_tire_pressure || '').trim(),
+    oil_capacity: (input.oil_capacity || '').trim(),
+    oil_viscosity: (input.oil_viscosity || '').trim(),
+    oil_filter_code: (input.oil_filter_code || '').trim(),
+    wiper_size: (input.wiper_size || '').trim(),
+    tires_info: normalizeTiresInfo(input.tires_info),
+    ...extra,
+  };
+}
+
+/**
+ * データリポジトリ（Supabase モード / ローカルデモモードを同一インターフェースで提供）
+ */
+export class MotoRepository {
+  constructor() {
+    this.mode = 'demo'; // 'supabase' | 'demo'
+    this.user = null;
+    this.realtimeChannel = null;
+    this.demoBroadcast = null;
+  }
+
+  configure({ mode, user }) {
+    this.mode = mode;
+    this.user = user || null;
+  }
+
+  isSupabase() {
+    return this.mode === 'supabase' && Boolean(this.user?.id);
+  }
+
+  async loadAllData() {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const normalizedSettings = normalizeSettingsObject(db.settings || loadCachedSettings());
+      return {
+        settings: normalizedSettings,
+        bikes: (db.bikes || []).map(hydrateBikeOwnershipDates),
+        fuelLogs: db.fuel_logs || [],
+        maintenanceLogs: db.maintenance_logs || [],
+        tripLogs: db.trip_logs || [],
+        tripTableMissing: false,
+      };
+    }
+
+    const client = await getSupabaseClient();
+    const userId = this.user.id;
+
+    const [settingsRes, bikesRes, fuelRes, maintRes, tripRes] = await Promise.all([
+      client.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
+      client.from('bikes').select('*').order('created_at', { ascending: true }),
+      client.from('fuel_logs').select('*').order('recorded_at', { ascending: false }),
+      client.from('maintenance_logs').select('*').order('recorded_at', { ascending: false }),
+      client.from('trip_logs').select('*').order('start_date', { ascending: false }),
+    ]);
+
+    if (bikesRes.error) throw bikesRes.error;
+    if (fuelRes.error) throw fuelRes.error;
+    if (maintRes.error) throw maintRes.error;
+    if (settingsRes.error) throw settingsRes.error;
+
+    // trip_logs テーブル作成 SQL 未実行時でも既存画面を止めない安全なフォールバック
+    let tripLogs = [];
+    let tripTableMissing = false;
+    if (tripRes.error) {
+      const msg = String(tripRes.error.message || '');
+      if (tripRes.error.code === '42P01' || /trip_logs|schema cache|does not exist/i.test(msg)) {
+        tripTableMissing = true;
+      } else {
+        throw tripRes.error;
+      }
+    } else {
+      tripLogs = tripRes.data || [];
+    }
+
+    const cached = loadCachedSettings();
+    const settings = settingsRes.data
+      ? {
+          ...settingsRes.data,
+          ...normalizeSettingsObject(settingsRes.data, cached),
+        }
+      : {
+          user_id: userId,
+          ...cached,
+        };
+    saveCachedSettings(settings);
+
+    return {
+      settings,
+      bikes: (bikesRes.data || []).map(hydrateBikeOwnershipDates),
+      fuelLogs: fuelRes.data || [],
+      maintenanceLogs: maintRes.data || [],
+      tripLogs,
+      tripTableMissing,
+    };
+  }
+
+  async saveSettings(partial) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const base = normalizeSettingsObject(db.settings || {});
+      const mergedRates = partial?.exchange_rates
+        ? { ...base.exchange_rates, ...partial.exchange_rates }
+        : partial?.ntd_to_jpy_rate != null
+          ? { ...base.exchange_rates, NTD: Number(partial.ntd_to_jpy_rate) }
+          : base.exchange_rates;
+      const merged = normalizeSettingsObject(
+        {
+          ...base,
+          ...partial,
+          exchange_rates: mergedRates,
+        },
+        base
+      );
+      db.settings = { ...(db.settings || {}), ...merged, user_id: 'demo-user' };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('settings');
+      return db.settings;
+    }
+
+    const cached = loadCachedSettings();
+    const mergedRates = partial?.exchange_rates
+      ? { ...cached.exchange_rates, ...partial.exchange_rates }
+      : partial?.ntd_to_jpy_rate != null
+        ? { ...cached.exchange_rates, NTD: Number(partial.ntd_to_jpy_rate) }
+        : cached.exchange_rates;
+
+    const merged = normalizeSettingsObject(
+      {
+        ...cached,
+        ...partial,
+        exchange_rates: mergedRates,
+      },
+      cached
+    );
+    saveCachedSettings(merged);
+
+    const client = await getSupabaseClient();
+    const payload = {
+      user_id: this.user.id,
+      ntd_to_jpy_rate: Number(merged.exchange_rates.NTD),
+      exchange_rates: merged.exchange_rates,
+      home_currencies: merged.home_currencies,
+      rate_updated_at: merged.rate_updated_at || new Date().toISOString(),
+      rate_source: merged.rate_source || 'manual',
+      summary_currency: merged.summary_currency,
+    };
+
+    let { data, error } = await client
+      .from('user_settings')
+      .upsert(payload, { onConflict: 'user_id' })
+      .select()
+      .single();
+
+    // 多通貨SQL未実行環境でもエラーで落とさない安全フォールバック
+    if (error) {
+      const msg = String(error?.message || error?.details || '');
+      const code = String(error?.code || '');
+      const isSchemaMismatch =
+        /exchange_rates|home_currencies|summary_currency/i.test(msg) ||
+        code === '42703' ||
+        code === 'PGRST204' ||
+        code === '23514';
+      if (isSchemaMismatch) {
+        const legacyPayload = {
+          user_id: this.user.id,
+          ntd_to_jpy_rate: Number(merged.exchange_rates.NTD),
+          rate_updated_at: merged.rate_updated_at || new Date().toISOString(),
+          rate_source: merged.rate_source || 'manual',
+          summary_currency: merged.summary_currency === 'NTD' ? 'NTD' : 'JPY',
+        };
+        const retry = await client
+          .from('user_settings')
+          .upsert(legacyPayload, { onConflict: 'user_id' })
+          .select()
+          .single();
+        if (retry.error) throw retry.error;
+        const combined = { ...retry.data, ...merged };
+        saveCachedSettings(combined);
+        return combined;
+      }
+      throw error;
+    }
+
+    const result = { ...data, ...normalizeSettingsObject(data, merged) };
+    saveCachedSettings(result);
+    return result;
+  }
+
+  // --- Bikes ---
+  async createBike(input, photoOptions = {}) {
+    const bikeId = generateId();
+    const uploadedPhotoUrl = photoOptions.newCompressedPhoto
+      ? await this._uploadBikeCoverPhoto(bikeId, photoOptions.newCompressedPhoto)
+      : '';
+
+    const payload = {
+      id: bikeId,
+      ...buildBikePayload(input, {
+        photo_url: uploadedPhotoUrl,
+        custom_trackers: normalizeCustomTrackers(input.custom_trackers || []),
+        deadlines: normalizeDeadlines(input.deadlines || []),
+      }),
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const record = {
+        user_id: 'demo-user',
+        ...payload,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.bikes.push(record);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bikes');
+      return record;
+    }
+
+    const client = await getSupabaseClient();
+    let { data, error } = await client
+      .from('bikes')
+      .insert({ ...payload, user_id: this.user.id })
+      .select()
+      .single();
+
+    if (error && isMissingOwnedDateColumnError(error)) {
+      const { owned_start_date, owned_end_date, ...rest } = payload;
+      const fallbackRental = { ...(rest.rental_info || {}) };
+      if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+      if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+      const retry = await client
+        .from('bikes')
+        .insert({ ...rest, rental_info: fallbackRental, user_id: this.user.id })
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]);
+      }
+      throw error;
+    }
+    return hydrateBikeOwnershipDates(data);
+  }
+
+  async updateBike(id, input, photoOptions = {}) {
+    const {
+      newCompressedPhoto = null,
+      removeExistingPhoto = false,
+      existingPhotoUrl = '',
+    } = photoOptions;
+
+    let nextPhotoUrl = existingPhotoUrl || '';
+    let uploadedPhotoUrl = '';
+    let shouldDeleteOldPhoto = false;
+
+    if (newCompressedPhoto) {
+      uploadedPhotoUrl = await this._uploadBikeCoverPhoto(id, newCompressedPhoto);
+      nextPhotoUrl = uploadedPhotoUrl;
+      if (existingPhotoUrl) shouldDeleteOldPhoto = true;
+    } else if (removeExistingPhoto) {
+      nextPhotoUrl = '';
+      if (existingPhotoUrl) shouldDeleteOldPhoto = true;
+    }
+
+    const payload = buildBikePayload(input, { photo_url: nextPhotoUrl });
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const idx = db.bikes.findIndex((b) => b.id === id);
+      if (idx === -1) throw new Error('車両が見つかりません');
+      db.bikes[idx] = { ...db.bikes[idx], ...payload, updated_at: new Date().toISOString() };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bikes');
+      return db.bikes[idx];
+    }
+
+    const client = await getSupabaseClient();
+    let { data, error } = await client
+      .from('bikes')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error && isMissingOwnedDateColumnError(error)) {
+      const { owned_start_date, owned_end_date, ...rest } = payload;
+      const fallbackRental = { ...(rest.rental_info || {}) };
+      if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+      if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+      const retry = await client
+        .from('bikes')
+        .update({ ...rest, rental_info: fallbackRental })
+        .eq('id', id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]);
+      }
+      throw error;
+    }
+
+    if (shouldDeleteOldPhoto && existingPhotoUrl && !existingPhotoUrl.startsWith('data:') && !existingPhotoUrl.startsWith('http')) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingPhotoUrl]);
+    }
+    return hydrateBikeOwnershipDates(data);
+  }
+
+  /**
+   * タイヤ・自由トラッカー・期限メモなどの車両ケア項目だけを安全に部分更新する
+   */
+  async patchBikeCare(id, partial) {
+    const patch = {};
+    if ('tires_info' in partial) patch.tires_info = normalizeTiresInfo(partial.tires_info);
+    if ('custom_trackers' in partial) patch.custom_trackers = normalizeCustomTrackers(partial.custom_trackers);
+    if ('deadlines' in partial) patch.deadlines = normalizeDeadlines(partial.deadlines);
+    if ('rental_info' in partial) patch.rental_info = normalizeRentalInfo(partial.rental_info);
+    if ('cooling_type' in partial) patch.cooling_type = partial.cooling_type || '';
+    if ('bike_category' in partial) patch.bike_category = partial.bike_category || '';
+    if ('oil_capacity' in partial) patch.oil_capacity = String(partial.oil_capacity || '').trim();
+    if ('oil_viscosity' in partial) patch.oil_viscosity = String(partial.oil_viscosity || '').trim();
+    if ('oil_filter_code' in partial) patch.oil_filter_code = String(partial.oil_filter_code || '').trim();
+    if ('wiper_size' in partial) patch.wiper_size = String(partial.wiper_size || '').trim();
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const idx = db.bikes.findIndex((b) => b.id === id);
+      if (idx === -1) throw new Error('車両が見つかりません');
+      db.bikes[idx] = { ...db.bikes[idx], ...patch, updated_at: new Date().toISOString() };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bikes');
+      return db.bikes[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('bikes')
+      .update(patch)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async deleteBike(id) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.bikes = db.bikes.filter((b) => b.id !== id);
+      db.fuel_logs = db.fuel_logs.filter((f) => f.bike_id !== id);
+      db.maintenance_logs = db.maintenance_logs.filter((m) => m.bike_id !== id);
+      db.trip_logs = (db.trip_logs || []).filter((t) => t.bike_id !== id);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bikes');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    // 車両カバー写真・メンテ写真・旅スポット写真をStorageから掃除
+    const [{ data: bikeRow }, { data: logs }, tripRes] = await Promise.all([
+      client.from('bikes').select('photo_url').eq('id', id).maybeSingle(),
+      client.from('maintenance_logs').select('photo_paths').eq('bike_id', id),
+      client.from('trip_logs').select('spots').eq('bike_id', id),
+    ]);
+
+    const pathsToDelete = (logs || []).flatMap((l) =>
+      Array.isArray(l.photo_paths) ? l.photo_paths : []
+    );
+    if (!tripRes.error && Array.isArray(tripRes.data)) {
+      for (const t of tripRes.data) {
+        for (const s of normalizeTripSpots(t.spots)) {
+          if (s.photo_path && !s.photo_path.startsWith('data:') && !s.photo_path.startsWith('http')) {
+            pathsToDelete.push(s.photo_path);
+          }
+        }
+      }
+    }
+    if (bikeRow?.photo_url && !bikeRow.photo_url.startsWith('data:') && !bikeRow.photo_url.startsWith('http')) {
+      pathsToDelete.push(bikeRow.photo_url);
+    }
+    if (pathsToDelete.length > 0) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(pathsToDelete);
+    }
+
+    const { error } = await client.from('bikes').delete().eq('id', id);
+    if (error) throw error;
+  }
+
+  async _uploadBikeCoverPhoto(bikeId, compressedPhoto) {
+    if (!compressedPhoto) return '';
+    if (!this.isSupabase()) {
+      return compressedPhoto.dataUrl;
+    }
+    const client = await getSupabaseClient();
+    const path = `${this.user.id}/${bikeId}/cover/${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}.jpg`;
+
+    const { error } = await client.storage
+      .from(APP_CONFIG.STORAGE_BUCKET)
+      .upload(path, compressedPhoto.blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (error) {
+      throw new Error(`愛車写真のアップロードに失敗しました: ${error.message}`);
+    }
+    return path;
+  }
+
+  // --- Fuel Logs ---
+  async createFuelLog(input) {
+    const payload = {
+      bike_id: input.bike_id,
+      recorded_at: dateInputToIso(input.recorded_at),
+      odometer: Number(input.odometer),
+      liters: Number(input.liters),
+      amount: Number(input.amount) || 0,
+      is_full_tank: Boolean(input.is_full_tank),
+      fuel_type: (input.fuel_type || '').trim(),
+      memo: (input.memo || '').trim(),
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const record = {
+        id: generateId(),
+        user_id: 'demo-user',
+        ...payload,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.fuel_logs.push(record);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('fuel_logs');
+      return record;
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('fuel_logs')
+      .insert({ ...payload, user_id: this.user.id })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async updateFuelLog(id, input) {
+    const payload = {
+      bike_id: input.bike_id,
+      recorded_at: dateInputToIso(input.recorded_at),
+      odometer: Number(input.odometer),
+      liters: Number(input.liters),
+      amount: Number(input.amount) || 0,
+      is_full_tank: Boolean(input.is_full_tank),
+      fuel_type: (input.fuel_type || '').trim(),
+      memo: (input.memo || '').trim(),
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const idx = db.fuel_logs.findIndex((l) => l.id === id);
+      if (idx === -1) throw new Error('給油記録が見つかりません');
+      db.fuel_logs[idx] = { ...db.fuel_logs[idx], ...payload, updated_at: new Date().toISOString() };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('fuel_logs');
+      return db.fuel_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('fuel_logs')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async deleteFuelLog(id) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.fuel_logs = db.fuel_logs.filter((l) => l.id !== id);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('fuel_logs');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const { error } = await client.from('fuel_logs').delete().eq('id', id);
+    if (error) throw error;
+  }
+
+  // --- Maintenance Logs & Photos ---
+  /**
+   * @param {object} input
+   * @param {Array<{blob: Blob, dataUrl: string}>} newCompressedPhotos
+   * @param {string[]} keptPhotoPaths
+   * @param {string[]} removedPhotoPaths
+   */
+  async createMaintenanceLog(input, newCompressedPhotos = []) {
+    const logId = generateId();
+    const uploadedPaths = await this._uploadPhotos(input.bike_id, logId, newCompressedPhotos);
+
+    const payload = {
+      id: logId,
+      bike_id: input.bike_id,
+      recorded_at: dateInputToIso(input.recorded_at),
+      category: input.category || 'other',
+      odometer: Number(input.odometer),
+      details: (input.details || '').trim(),
+      amount: Number(input.amount) || 0,
+      oil_filter_changed: Boolean(input.oil_filter_changed),
+      synced_trackers: normalizeSyncedTrackers(input.synced_trackers),
+      photo_paths: uploadedPaths,
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const record = {
+        user_id: 'demo-user',
+        ...payload,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.maintenance_logs.push(record);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('maintenance_logs');
+      return record;
+    }
+
+    const client = await getSupabaseClient();
+    let { data, error } = await client
+      .from('maintenance_logs')
+      .insert({ ...payload, user_id: this.user.id })
+      .select()
+      .single();
+
+    // synced_trackers カラム追加SQL未実行時でも既存機能を止めない安全なフォールバック
+    if (error && /synced_trackers/i.test(String(error.message || ''))) {
+      const { synced_trackers: _ignored, ...fallbackPayload } = payload;
+      const retry = await client
+        .from('maintenance_logs')
+        .insert({ ...fallbackPayload, user_id: this.user.id })
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (uploadedPaths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  async updateMaintenanceLog(id, input, newCompressedPhotos = [], keptPhotoPaths = [], removedPhotoPaths = []) {
+    const uploadedPaths = await this._uploadPhotos(input.bike_id, id, newCompressedPhotos);
+    const nextPhotoPaths = [...keptPhotoPaths, ...uploadedPaths];
+
+    const payload = {
+      bike_id: input.bike_id,
+      recorded_at: dateInputToIso(input.recorded_at),
+      category: input.category || 'other',
+      odometer: Number(input.odometer),
+      details: (input.details || '').trim(),
+      amount: Number(input.amount) || 0,
+      oil_filter_changed: Boolean(input.oil_filter_changed),
+      synced_trackers: normalizeSyncedTrackers(input.synced_trackers),
+      photo_paths: nextPhotoPaths,
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const idx = db.maintenance_logs.findIndex((l) => l.id === id);
+      if (idx === -1) throw new Error('メンテナンス記録が見つかりません');
+      db.maintenance_logs[idx] = {
+        ...db.maintenance_logs[idx],
+        ...payload,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('maintenance_logs');
+      return db.maintenance_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    let { data, error } = await client
+      .from('maintenance_logs')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error && /synced_trackers/i.test(String(error.message || ''))) {
+      const { synced_trackers: _ignored, ...fallbackPayload } = payload;
+      const retry = await client
+        .from('maintenance_logs')
+        .update(fallbackPayload)
+        .eq('id', id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (uploadedPaths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+      }
+      throw error;
+    }
+
+    if (removedPhotoPaths.length > 0) {
+      const storagePaths = removedPhotoPaths.filter((p) => !p.startsWith('data:'));
+      if (storagePaths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths);
+      }
+    }
+    return data;
+  }
+
+  async deleteMaintenanceLog(log) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.maintenance_logs = db.maintenance_logs.filter((l) => l.id !== log.id);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('maintenance_logs');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const paths = Array.isArray(log.photo_paths)
+      ? log.photo_paths.filter((p) => typeof p === 'string' && !p.startsWith('data:'))
+      : [];
+
+    const { error } = await client.from('maintenance_logs').delete().eq('id', log.id);
+    if (error) throw error;
+
+    if (paths.length > 0) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths);
+    }
+  }
+
+  // --- Trip Logs（旅・ツーリングログ） ---
+  async createTripLog(input) {
+    const tripId = generateId();
+    const payload = {
+      id: tripId,
+      ...buildTripPayload(input),
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const record = {
+        user_id: 'demo-user',
+        ...payload,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.trip_logs.push(record);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return record;
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('trip_logs')
+      .insert({ ...payload, user_id: this.user.id })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async updateTripLog(id, input) {
+    const payload = buildTripPayload(input);
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const idx = db.trip_logs.findIndex((t) => t.id === id);
+      if (idx === -1) throw new Error('旅の記録が見つかりません');
+      db.trip_logs[idx] = {
+        ...db.trip_logs[idx],
+        ...payload,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return db.trip_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('trip_logs')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async uploadTripSpotPhoto(bikeId, tripId, compressedPhoto) {
+    if (!compressedPhoto) return '';
+    if (!this.isSupabase()) {
+      return compressedPhoto.dataUrl;
+    }
+    const client = await getSupabaseClient();
+    const path = `${this.user.id}/${bikeId}/trips/${tripId}/${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}.jpg`;
+
+    const { error } = await client.storage
+      .from(APP_CONFIG.STORAGE_BUCKET)
+      .upload(path, compressedPhoto.blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (error) {
+      throw new Error(`スポット写真のアップロードに失敗しました: ${error.message}`);
+    }
+    return path;
+  }
+
+  async updateTripSpots(tripId, spots, removedPhotoPaths = []) {
+    const normalized = normalizeTripSpots(spots);
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const idx = db.trip_logs.findIndex((t) => t.id === tripId);
+      if (idx === -1) throw new Error('旅の記録が見つかりません');
+      db.trip_logs[idx] = {
+        ...db.trip_logs[idx],
+        spots: normalized,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return db.trip_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('trip_logs')
+      .update({ spots: normalized })
+      .eq('id', tripId)
+      .select()
+      .single();
+    if (error) throw error;
+
+    const storagePaths = (removedPhotoPaths || []).filter(
+      (p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')
+    );
+    if (storagePaths.length > 0) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths);
+    }
+    return data;
+  }
+
+  /**
+   * 旅の逐一追加コスト（高速・有料／駐車場代）明細または合計金額を一括安全更新する
+   * - 種別ごとに独立して更新し、片方を合計直接入力・もう片方を明細入力しても消えない
+   */
+  async updateTripExpenses(tripId, combinedSpotsAndMeta, costOverrides = {}) {
+    const normalized = normalizeTripSpots(combinedSpotsAndMeta);
+    const tollItems = normalized.filter(
+      (item) => item.entry_type === 'expense' && item.expense_type === 'toll'
+    );
+    const parkingItems = normalized.filter(
+      (item) => item.entry_type === 'expense' && item.expense_type === 'parking'
+    );
+
+    const patch = { spots: normalized };
+    if ('toll_cost' in costOverrides && costOverrides.toll_cost != null) {
+      patch.toll_cost = Math.max(0, Number(costOverrides.toll_cost) || 0);
+    } else if (tollItems.length > 0) {
+      patch.toll_cost = tollItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    }
+
+    if ('parking_cost' in costOverrides && costOverrides.parking_cost != null) {
+      patch.parking_cost = Math.max(0, Number(costOverrides.parking_cost) || 0);
+    } else if (parkingItems.length > 0) {
+      patch.parking_cost = parkingItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    }
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const idx = db.trip_logs.findIndex((t) => t.id === tripId);
+      if (idx === -1) throw new Error('旅の記録が見つかりません');
+      db.trip_logs[idx] = {
+        ...db.trip_logs[idx],
+        ...patch,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return db.trip_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('trip_logs')
+      .update(patch)
+      .eq('id', tripId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  /**
+   * レンタル情報や給油記録と旅ログの ODO・日程を部分同期する
+   */
+  async patchTripSync(tripId, partial) {
+    const patch = {};
+    if ('start_date' in partial && /^\d{4}-\d{2}-\d{2}$/.test(String(partial.start_date || ''))) {
+      patch.start_date = partial.start_date;
+    }
+    if ('end_date' in partial && /^\d{4}-\d{2}-\d{2}$/.test(String(partial.end_date || ''))) {
+      patch.end_date = partial.end_date;
+    }
+    if ('start_odo' in partial) {
+      patch.start_odo =
+        partial.start_odo !== '' && partial.start_odo != null && Number.isFinite(Number(partial.start_odo))
+          ? Number(partial.start_odo)
+          : null;
+    }
+    if ('end_odo' in partial) {
+      patch.end_odo =
+        partial.end_odo !== '' && partial.end_odo != null && Number.isFinite(Number(partial.end_odo))
+          ? Number(partial.end_odo)
+          : null;
+    }
+    if (Object.keys(patch).length === 0) return null;
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const idx = db.trip_logs.findIndex((t) => t.id === tripId);
+      if (idx === -1) return null;
+      db.trip_logs[idx] = {
+        ...db.trip_logs[idx],
+        ...patch,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return db.trip_logs[idx];
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client
+      .from('trip_logs')
+      .update(patch)
+      .eq('id', tripId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async deleteTripLog(trip) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.trip_logs = (db.trip_logs || []).filter((t) => t.id !== trip.id);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const paths = normalizeTripSpots(trip.spots)
+      .map((s) => s.photo_path)
+      .filter((p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http'));
+
+    const { error } = await client.from('trip_logs').delete().eq('id', trip.id);
+    if (error) throw error;
+
+    if (paths.length > 0) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths);
+    }
+  }
+
+  async _uploadPhotos(bikeId, logId, compressedPhotos) {
+    if (!compressedPhotos || compressedPhotos.length === 0) return [];
+
+    // デモモード時は圧縮済みの JPEG DataURL をそのまま保存
+    if (!this.isSupabase()) {
+      return compressedPhotos.map((p) => p.dataUrl);
+    }
+
+    const client = await getSupabaseClient();
+    const uploadedPaths = [];
+    const ts = Date.now();
+
+    for (let i = 0; i < compressedPhotos.length; i++) {
+      const item = compressedPhotos[i];
+      const path = `${this.user.id}/${bikeId}/${logId}/${ts}_${i}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}.jpg`;
+
+      const { error } = await client.storage
+        .from(APP_CONFIG.STORAGE_BUCKET)
+        .upload(path, item.blob, {
+          contentType: 'image/jpeg',
+          cacheControl: '3600',
+          upsert: false,
+        });
+
+      if (error) {
+        if (uploadedPaths.length > 0) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+        }
+        throw new Error(`写真のアップロードに失敗しました: ${error.message}`);
+      }
+      uploadedPaths.push(path);
+    }
+
+    return uploadedPaths;
+  }
+
+  /**
+   * Storageパス配列またはDataURL配列を表示用URLマップに変換
+   */
+  async resolvePhotoUrls(paths = []) {
+    const result = new Map();
+    const missingStoragePaths = [];
+    const now = Date.now();
+
+    for (const p of paths) {
+      if (!p) continue;
+      if (p.startsWith('data:') || p.startsWith('http://') || p.startsWith('https://')) {
+        result.set(p, p);
+        continue;
+      }
+      const cached = signedUrlCache.get(p);
+      if (cached && cached.expiresAt > now) {
+        result.set(p, cached.url);
+      } else {
+        missingStoragePaths.push(p);
+      }
+    }
+
+    if (missingStoragePaths.length > 0 && this.isSupabase()) {
+      const client = await getSupabaseClient();
+      const { data, error } = await client.storage
+        .from(APP_CONFIG.STORAGE_BUCKET)
+        .createSignedUrls(missingStoragePaths, 3600);
+
+      if (!error && Array.isArray(data)) {
+        const expiresAt = now + 45 * 60 * 1000; // 45分キャッシュ
+        for (const item of data) {
+          if (item.path && item.signedUrl) {
+            signedUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
+            result.set(item.path, item.signedUrl);
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * リアルタイム購読（Supabase Realtime または デモ用 BroadcastChannel）
+   */
+  async subscribeRealtime({ onChange, onStatus }) {
+    await this.unsubscribeRealtime();
+
+    if (!this.isSupabase()) {
+      onStatus?.('demo');
+      if (typeof BroadcastChannel !== 'undefined') {
+        this.demoBroadcast = new BroadcastChannel('motolog-demo-sync');
+        this.demoBroadcast.onmessage = () => {
+          onChange?.({ table: '*', eventType: 'DEMO_SYNC' });
+        };
+      }
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const userId = this.user.id;
+    onStatus?.('connecting');
+
+    const channel = client.channel(`motolog-sync-${userId}`);
+    const tables = ['bikes', 'fuel_logs', 'maintenance_logs', 'trip_logs', 'user_settings'];
+
+    for (const table of tables) {
+      channel.on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table,
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          onChange?.({
+            table,
+            eventType: payload.eventType, // INSERT | UPDATE | DELETE
+            newRecord: payload.new,
+            oldRecord: payload.old,
+          });
+        }
+      );
+    }
+
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        onStatus?.('synced');
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        onStatus?.('error');
+      } else if (status === 'CLOSED') {
+        onStatus?.('offline');
+      }
+    });
+
+    this.realtimeChannel = channel;
+  }
+
+  async unsubscribeRealtime() {
+    if (this.realtimeChannel) {
+      const client = await getSupabaseClient();
+      if (client) {
+        await client.removeChannel(this.realtimeChannel);
+      }
+      this.realtimeChannel = null;
+    }
+    if (this.demoBroadcast) {
+      this.demoBroadcast.close();
+      this.demoBroadcast = null;
+    }
+  }
+
+  _notifyDemoBroadcast(table) {
+    if (this.demoBroadcast) {
+      this.demoBroadcast.postMessage({ table, ts: Date.now() });
+    }
+  }
+
+  resetDemoData() {
+    const fresh = createInitialDemoData();
+    writeDemoDb(fresh);
+    this._notifyDemoBroadcast('*');
+    return fresh;
+  }
+}

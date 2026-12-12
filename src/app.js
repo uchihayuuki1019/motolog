@@ -1,0 +1,5412 @@
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=29';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=29';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=29';
+import {
+  getCurrentSession,
+  getSupabaseClient,
+  getSupabaseLoadError,
+  signInWithEmail,
+  signOutUser,
+  signUpWithEmail,
+} from './services/supabaseClient.js';
+import { renderFuelChart } from './ui/chart.js';
+import { PhotoLightbox } from './ui/lightbox.js';
+import { ModalManager } from './ui/modals.js?v=29';
+import {
+  getBikeCareRecommendations,
+  getBikeCategoryMeta,
+  getCoolingMeta,
+  getThemeColorMeta,
+} from './utils/bikeKnowledge.js?v=29';
+import {
+  CURRENCIES,
+  CURRENCY_ORDER,
+  FOREIGN_CURRENCIES,
+  MAINTENANCE_CATEGORIES,
+  convertCurrency,
+  escapeHtml,
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  formatNumber,
+  formatRateToJpy,
+  getCategoryMeta,
+  getCoverImageStyle,
+  getCurrencyMeta,
+  normalizeCurrencyCode,
+  normalizeExchangeRates,
+  normalizeHomeCurrencies,
+} from './utils/currency.js?v=29';
+import {
+  buildOdoCandidatesForBike,
+  calculateBikeStats,
+  calculateOverallSummary,
+  calculateTripStats,
+  splitTripSpotsAndExpenses,
+} from './utils/fuelCalculator.js?v=29';
+
+const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
+const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
+
+const repo = new MotoRepository();
+const modals = new ModalManager();
+const lightbox = new PhotoLightbox();
+
+const state = {
+  screen: 'boot', // 'boot' | 'auth' | 'app'
+  authTab: 'signin', // 'signin' | 'signup'
+  mode: 'demo', // 'supabase' | 'demo'
+  user: null,
+  realtimeStatus: 'demo', // 'synced' | 'connecting' | 'error' | 'offline' | 'demo'
+
+  settings: loadCachedSettings(),
+  bikes: [],
+  fuelLogs: [],
+  maintenanceLogs: [],
+  tripLogs: [],
+  tripTableMissing: false,
+  photoUrlMap: new Map(),
+
+  activeNav: 'garage', // 'garage' | 'summary' | 'trips' | 'bikes' | 'settings'
+  activeBikeId: localStorage.getItem(SELECTED_BIKE_KEY) || null,
+  activeBikeTab: 'fuel', // 'fuel' | 'maintenance' | 'rental'
+  garageOwnershipTab: 'owned', // 'owned' | 'rental'
+  tripFilterBikeId: 'all', // 'all' | bike.id
+  activeTripId: null,
+  bikesManageTab: 'owned', // 'owned' | 'rental'
+  summaryOwnershipTab: 'owned', // 'owned' | 'rental'
+  summarySelectedSlot: null, // null -> 1番目の生活拠点通貨 | 通貨コード | 'other'
+  summaryOtherSourceCurrency: 'ALL', // 'ALL' | 他通貨コード
+  summaryOtherConvertTo: null, // null -> 1番目の生活拠点通貨 | 生活拠点通貨コード
+  rateEditFromCurrency: null, // 設定画面で編集中の変換元通貨（null時は自動選択）
+  rateEditToCurrency: null, // 設定画面で編集中の換算先通貨（null時は第1生活拠点通貨）
+  settingsHomeCurrencyOpen: false,
+  settingsRateOpen: false,
+  openDetailsBikeId: null,
+  customTrackersOpen: false,
+  careTipsOpen: false,
+  fuelHistoryShowAll: false,
+  maintHistoryShowAll: false,
+  maintHistoryCategory: 'all',
+
+  rateFetchFeedback: null, // { type: 'success' | 'fallback', message: string }
+  isFetchingRate: false,
+  loadError: null,
+  authUrlError: null,
+};
+
+const appRoot = document.getElementById('app');
+const toastRoot = document.getElementById('toast-root');
+
+function dedupeById(list = []) {
+  const map = new Map();
+  for (const item of list) {
+    if (item && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function upsertById(list, record) {
+  if (!record || !record.id) return list;
+  const idx = list.findIndex((item) => item.id === record.id);
+  if (idx === -1) {
+    list.push(record);
+  } else {
+    list[idx] = record;
+  }
+  return list;
+}
+
+/**
+ * 車両ごとのテーマカラーをルートCSS変数とPWAステータスバーへ適用
+ */
+function applyThemeColor(colorId) {
+  const theme = getThemeColorMeta(colorId);
+  const rootEl = document.documentElement;
+  const root = rootEl.style;
+  root.setProperty('--accent', theme.accent);
+  root.setProperty('--accent-dark', theme.accentDark);
+  root.setProperty('--accent-soft', theme.accentSoft);
+  root.setProperty('--accent-border', theme.accentBorder);
+  root.setProperty('--bg-hero-start', theme.heroStart);
+  root.setProperty('--bg-hero-end', theme.heroEnd);
+  root.setProperty('--bg-hero-mid', theme.heroMid);
+  root.setProperty('--shadow-fab', `0 8px 24px ${theme.fabShadow}`);
+  root.setProperty('--focus-ring', theme.focusRing);
+  rootEl.classList.toggle('is-light-hero', Boolean(theme.isLightHero));
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', theme.heroStart);
+  }
+}
+
+function syncActiveBikeTheme() {
+  if (state.screen !== 'app' || state.bikes.length === 0) {
+    applyThemeColor('orange');
+    return;
+  }
+  let themeBike = null;
+  if (state.activeNav === 'trips') {
+    if (state.activeTripId) {
+      const activeTrip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (activeTrip) {
+        themeBike = state.bikes.find((b) => b.id === activeTrip.bike_id) || null;
+      }
+    } else if (state.tripFilterBikeId && state.tripFilterBikeId !== 'all') {
+      themeBike = state.bikes.find((b) => b.id === state.tripFilterBikeId) || null;
+    }
+  }
+  const activeBike = themeBike || state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+  applyThemeColor(activeBike?.theme_color || 'orange');
+}
+
+function getVehiclesByOwnership(ownershipTab) {
+  const isRental = ownershipTab === 'rental';
+  const filtered = state.bikes.filter((b) =>
+    isRental ? b.ownership_type === 'rental' : b.ownership_type !== 'rental'
+  );
+  const motos = filtered.filter((b) => b.vehicle_type !== 'car');
+  const cars = filtered.filter((b) => b.vehicle_type === 'car');
+  return [...motos, ...cars];
+}
+
+function showToast(message, type = 'info') {
+  if (!toastRoot) return;
+  const el = document.createElement('div');
+  el.className = `toast is-${type}`;
+  el.textContent = message;
+  toastRoot.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.25s ease';
+    setTimeout(() => el.remove(), 260);
+  }, 3400);
+}
+
+/**
+ * すべての車両カバー写真・メンテナンス記録・旅スポットの写真URLを解決してキャッシュに格納
+ */
+async function hydratePhotoUrls() {
+  const bikePhotoPaths = state.bikes
+    .map((b) => b.photo_url)
+    .filter((p) => typeof p === 'string' && p.length > 0);
+  const maintPhotoPaths = state.maintenanceLogs.flatMap((l) =>
+    Array.isArray(l.photo_paths) ? l.photo_paths : []
+  );
+  const tripSpotPhotoPaths = state.tripLogs.flatMap((t) => {
+    const spots = Array.isArray(t.spots) ? t.spots : [];
+    return spots
+      .map((s) => s?.photo_path)
+      .filter((p) => typeof p === 'string' && p.length > 0);
+  });
+  const allPaths = [...new Set([...bikePhotoPaths, ...maintPhotoPaths, ...tripSpotPhotoPaths])];
+  if (allPaths.length === 0) return;
+  const resolved = await repo.resolvePhotoUrls(allPaths);
+  for (const [k, v] of resolved.entries()) {
+    state.photoUrlMap.set(k, v);
+  }
+}
+
+function getResolvedPhotoUrl(path) {
+  const raw = String(path || '');
+  if (!raw) return '';
+  return (
+    state.photoUrlMap.get(raw) ||
+    (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://') ? raw : '')
+  );
+}
+
+function getBikeCoverUrl(bike) {
+  const raw = bike?.photo_url || '';
+  if (!raw) return '';
+  return (
+    state.photoUrlMap.get(raw) ||
+    (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://') ? raw : '')
+  );
+}
+
+function ensureActiveBikeSelected() {
+  if (state.bikes.length === 0) {
+    state.activeBikeId = null;
+    return;
+  }
+  let active = state.bikes.find((b) => b.id === state.activeBikeId);
+  if (!active) {
+    active = state.bikes[0];
+    state.activeBikeId = active.id;
+    localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
+  }
+  state.garageOwnershipTab = active.ownership_type === 'rental' ? 'rental' : 'owned';
+}
+
+async function refreshAllData({ silent = false } = {}) {
+  try {
+    const data = await repo.loadAllData();
+    state.settings = data.settings;
+    state.bikes = dedupeById(data.bikes);
+    state.fuelLogs = dedupeById(data.fuelLogs);
+    state.maintenanceLogs = dedupeById(data.maintenanceLogs);
+    state.tripLogs = dedupeById(data.tripLogs || []);
+    state.tripTableMissing = Boolean(data.tripTableMissing);
+    state.loadError = null;
+    ensureActiveBikeSelected();
+    if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
+      state.activeTripId = null;
+    }
+    await hydratePhotoUrls();
+    render();
+  } catch (err) {
+    const msg = err?.message || err?.error_description || JSON.stringify(err) || '不明なエラー';
+    console.error('[MotoLog] loadAllData failed:', msg, err);
+    state.loadError = msg;
+    render();
+    if (!silent) {
+      showToast(`データ読み込みエラー: ${msg}`, 'error');
+    }
+  }
+}
+
+/**
+ * Supabase Realtime の差分イベントをステートに即反映（リロード不要）
+ */
+async function handleRealtimeEvent(evt) {
+  if (evt.eventType === 'DEMO_SYNC') {
+    await refreshAllData({ silent: true });
+    return;
+  }
+
+  const { table, eventType, newRecord, oldRecord } = evt;
+
+  if (table === 'user_settings' && newRecord) {
+    const mergedRates = normalizeExchangeRates(
+      newRecord.exchange_rates || state.settings.exchange_rates,
+      newRecord.ntd_to_jpy_rate ?? state.settings.ntd_to_jpy_rate
+    );
+    const mergedHomes = normalizeHomeCurrencies(
+      newRecord.home_currencies,
+      state.settings.home_currencies
+    );
+    state.settings = {
+      ...state.settings,
+      ...newRecord,
+      exchange_rates: mergedRates,
+      ntd_to_jpy_rate: mergedRates.NTD,
+      home_currencies: mergedHomes,
+    };
+    render();
+    return;
+  }
+
+  const listKey =
+    table === 'bikes'
+      ? 'bikes'
+      : table === 'fuel_logs'
+        ? 'fuelLogs'
+        : table === 'maintenance_logs'
+          ? 'maintenanceLogs'
+          : table === 'trip_logs'
+            ? 'tripLogs'
+            : null;
+
+  if (!listKey) return;
+
+  const list = state[listKey];
+
+  if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
+    upsertById(list, newRecord);
+  } else if (eventType === 'DELETE' && oldRecord) {
+    state[listKey] = list.filter((item) => item.id !== oldRecord.id);
+    if (table === 'trip_logs' && state.activeTripId === oldRecord.id) {
+      state.activeTripId = null;
+    }
+  }
+
+  if (table === 'bikes') {
+    ensureActiveBikeSelected();
+    await hydratePhotoUrls();
+  }
+  if (table === 'maintenance_logs' || table === 'trip_logs') {
+    await hydratePhotoUrls();
+  }
+
+  render();
+}
+
+async function enterApp({ mode, user }) {
+  state.mode = mode;
+  state.user = user || null;
+  state.screen = 'app';
+  repo.configure({ mode, user });
+
+  await refreshAllData();
+
+  await repo.subscribeRealtime({
+    onChange: (evt) => handleRealtimeEvent(evt),
+    onStatus: (status) => {
+      state.realtimeStatus = status;
+      updateSyncPillDom();
+    },
+  });
+}
+
+function updateSyncPillDom() {
+  const pill = document.querySelector('.sync-pill');
+  if (!pill) return;
+  const meta = getSyncPillMeta();
+  pill.className = `sync-pill is-${meta.cls}`;
+  pill.innerHTML = `<span class="sync-dot"></span><span>${escapeHtml(meta.label)}</span>`;
+}
+
+function getSyncPillMeta() {
+  if (state.mode === 'demo') {
+    return { cls: 'demo', label: 'ローカルデモ' };
+  }
+  switch (state.realtimeStatus) {
+    case 'synced':
+      return { cls: 'synced', label: 'リアルタイム同期中' };
+    case 'connecting':
+      return { cls: 'connecting', label: '同期接続中...' };
+    case 'offline':
+      return { cls: 'offline', label: 'オフライン' };
+    case 'error':
+      return { cls: 'error', label: '再接続待機' };
+    default:
+      return { cls: 'connecting', label: '同期準備中' };
+  }
+}
+
+// ============================================================================
+// レンダリング
+// ============================================================================
+function render() {
+  syncActiveBikeTheme();
+  if (state.screen === 'auth') {
+    renderAuthScreen();
+    return;
+  }
+  if (state.screen === 'app') {
+    renderMainApp();
+  }
+}
+
+function renderAuthScreen() {
+  const configured = isSupabaseConfigured();
+  const loadErr = getSupabaseLoadError();
+
+  appRoot.innerHTML = `
+    <div class="auth-screen">
+      <div class="auth-hero">
+        <img src="./icons/icon-192.png" alt="MotoLog" />
+        <div>
+          <h1>MotoLog</h1>
+          <p>バイク・車の燃費計算＆写真付き整備記録</p>
+        </div>
+      </div>
+
+      <div class="auth-card">
+        ${
+          !configured
+            ? `
+          <div class="auth-notice">
+            <strong>Supabase 接続情報が未設定です</strong>
+            <span>iPhone・Android 間でリアルタイム同期するには、<code>SETUP.md</code> を参照して <code>config.js</code> に Supabase URL と Anon Key を設定してください。下のボタンから今すぐローカルデモで全機能をお試しいただけます。</span>
+          </div>
+        `
+            : loadErr
+              ? `
+          <div class="auth-notice">
+            <strong>Supabase SDK に接続できません</strong>
+            <span>オフラインまたはネットワーク制限中の可能性があります。デモモードで動作確認するか、通信環境を確認してください。</span>
+          </div>
+        `
+              : ''
+        }
+
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab ${state.authTab === 'signin' ? 'is-active' : ''}" data-auth-tab="signin">ログイン</button>
+          <button type="button" class="auth-tab ${state.authTab === 'signup' ? 'is-active' : ''}" data-auth-tab="signup">新規登録</button>
+        </div>
+
+        ${
+          state.authUrlError
+            ? `<div class="form-error" style="margin-bottom:12px;">メール認証リンクエラー: ${escapeHtml(state.authUrlError)}</div>`
+            : ''
+        }
+
+        ${
+          configured && state.authTab === 'signup'
+            ? `<div class="auth-hint-box">確認メールのリンクがエラーになる場合は、Supabase ダッシュボードの <strong>Authentication → URL Configuration</strong> に現在のURLを追加するか、<strong>Users</strong> 画面からユーザーを直接作成（Auto Confirm）してください。</div>`
+            : ''
+        }
+
+        <form id="auth-form" class="form-stack">
+          <div class="field">
+            <label for="auth-email">メールアドレス</label>
+            <input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="rider@example.com" ${!configured ? 'disabled' : ''} />
+          </div>
+          <div class="field">
+            <label for="auth-password">パスワード</label>
+            <input id="auth-password" name="password" type="password" autocomplete="${state.authTab === 'signin' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="6文字以上" ${!configured ? 'disabled' : ''} />
+          </div>
+          <div class="form-error" id="auth-error" hidden></div>
+          <button type="submit" class="btn btn-primary btn-block" id="auth-submit" ${!configured ? 'disabled' : ''}>
+            ${state.authTab === 'signin' ? 'Supabase にログイン' : 'アカウントを作成'}
+          </button>
+        </form>
+
+        <div class="auth-divider">または</div>
+
+        <button type="button" class="btn btn-dark btn-block" id="start-demo-btn">
+          デモモードで試す（バイク・車・レンタルサンプル付き）
+        </button>
+      </div>
+    </div>
+  `;
+
+  appRoot.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.authTab = btn.getAttribute('data-auth-tab');
+      renderAuthScreen();
+    });
+  });
+
+  const authForm = appRoot.querySelector('#auth-form');
+  const errEl = appRoot.querySelector('#auth-error');
+  const submitBtn = appRoot.querySelector('#auth-submit');
+
+  authForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.hidden = true;
+    const email = authForm.email.value;
+    const password = authForm.password.value;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '処理中...';
+
+    try {
+      if (state.authTab === 'signin') {
+        const { user } = await signInWithEmail(email, password);
+        sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+        showToast('ログインしました', 'success');
+        await enterApp({ mode: 'supabase', user });
+      } else {
+        const { user, session } = await signUpWithEmail(email, password);
+        if (session && user) {
+          sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+          showToast('アカウントを作成しログインしました', 'success');
+          await enterApp({ mode: 'supabase', user });
+        } else {
+          showToast('確認メールを送信しました。認証後にログインしてください。', 'success');
+          state.authTab = 'signin';
+          renderAuthScreen();
+        }
+      }
+    } catch (err) {
+      errEl.textContent = err.message || '認証に失敗しました。';
+      errEl.hidden = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = state.authTab === 'signin' ? 'Supabase にログイン' : 'アカウントを作成';
+    }
+  });
+
+  appRoot.querySelector('#start-demo-btn')?.addEventListener('click', async () => {
+    sessionStorage.setItem(DEMO_MODE_SESSION_KEY, '1');
+    await enterApp({ mode: 'demo', user: { id: 'demo-user', email: 'demo@local' } });
+    showToast('デモモードで起動しました（多通貨・バイク・車サンプル付き）', 'success');
+  });
+}
+
+function renderMainApp() {
+  const syncMeta = getSyncPillMeta();
+
+  let mainContentHtml = '';
+  if (state.activeNav === 'garage') {
+    mainContentHtml = buildGarageViewHtml();
+  } else if (state.activeNav === 'summary') {
+    mainContentHtml = buildSummaryViewHtml();
+  } else if (state.activeNav === 'trips') {
+    mainContentHtml = buildTripsViewHtml();
+  } else if (state.activeNav === 'bikes') {
+    mainContentHtml = buildBikesManageViewHtml();
+  } else if (state.activeNav === 'settings') {
+    mainContentHtml = buildSettingsViewHtml();
+  }
+
+  const garageTabVehicles = getVehiclesByOwnership(state.garageOwnershipTab);
+  const activeBikeForFab =
+    garageTabVehicles.find((b) => b.id === state.activeBikeId) || garageTabVehicles[0] || null;
+  const isRentalActive = activeBikeForFab?.ownership_type === 'rental';
+  const effectiveBikeTab =
+    isRentalActive && state.activeBikeTab !== 'fuel'
+      ? 'rental'
+      : !isRentalActive && state.activeBikeTab === 'rental'
+        ? 'maintenance'
+        : state.activeBikeTab;
+
+  let showFab = false;
+  let fabLabel = '';
+  if (state.activeNav === 'garage' && Boolean(activeBikeForFab) && effectiveBikeTab !== 'rental') {
+    showFab = true;
+    fabLabel = effectiveBikeTab === 'fuel' ? '＋ 給油を記録' : '＋ 整備を記録';
+  } else if (state.activeNav === 'trips' && state.bikes.length > 0 && !state.tripTableMissing) {
+    const viewingTrip = state.activeTripId
+      ? state.tripLogs.find((t) => t.id === state.activeTripId)
+      : null;
+    showFab = true;
+    fabLabel = viewingTrip ? '＋ スポット追加' : '＋ 旅を記録';
+  }
+
+  const loadErrorHtml = state.loadError
+    ? `
+      <div class="load-error-banner" role="alert">
+        <strong>データ読み込みエラー</strong>
+        <p class="load-error-msg">${escapeHtml(state.loadError)}</p>
+        ${
+          /permission denied/i.test(state.loadError)
+            ? `<p class="load-error-hint">Supabase の SQL Editor で最新の <code>supabase/schema.sql</code>（<code>GRANT</code> 権限付与を含む）を実行してから「再試行」を押してください。</p>`
+            : /schema cache|does not exist/i.test(state.loadError)
+              ? `<p class="load-error-hint">テーブルが未作成の可能性があります。Supabase の SQL Editor で <code>supabase/schema.sql</code> を実行してください。</p>`
+              : ''
+        }
+        <div class="load-error-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="banner-retry-btn">🔄 再試行</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="banner-logout-btn">ログアウト</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  appRoot.innerHTML = `
+    <header class="app-header">
+      <div class="brand-wrap">
+        <img class="brand-icon" src="./icons/icon-192.png" alt="MotoLog" />
+        <div>
+          <h1 class="brand-title">MotoLog</h1>
+          <span class="brand-sub">${getNavTitle(state.activeNav)}</span>
+        </div>
+      </div>
+      <div class="sync-pill is-${syncMeta.cls}">
+        <span class="sync-dot"></span>
+        <span>${escapeHtml(syncMeta.label)}</span>
+      </div>
+    </header>
+
+    <main class="app-main" id="main-content">
+      ${loadErrorHtml}
+      ${mainContentHtml}
+    </main>
+
+    ${
+      showFab
+        ? `<button type="button" class="fab-btn" id="main-fab-btn">${fabLabel}</button>`
+        : ''
+    }
+
+    <nav class="bottom-nav" aria-label="メインナビゲーション">
+      <button type="button" class="nav-item ${state.activeNav === 'garage' ? 'is-active' : ''}" data-nav="garage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M13 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M8 17h5l3-7h-6l-2 4"/><path d="M14 7h4l2 3"/></svg>
+        <span>記録</span>
+      </button>
+      <button type="button" class="nav-item ${state.activeNav === 'summary' ? 'is-active' : ''}" data-nav="summary">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></svg>
+        <span>サマリー</span>
+      </button>
+      <button type="button" class="nav-item is-center-tab ${state.activeNav === 'trips' ? 'is-active' : ''}" data-nav="trips">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg>
+        <span>旅・お出かけ</span>
+      </button>
+      <button type="button" class="nav-item ${state.activeNav === 'bikes' ? 'is-active' : ''}" data-nav="bikes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10M7 13h6"/></svg>
+        <span>車両管理</span>
+      </button>
+      <button type="button" class="nav-item ${state.activeNav === 'settings' ? 'is-active' : ''}" data-nav="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        <span>設定</span>
+      </button>
+    </nav>
+  `;
+
+  bindMainEvents();
+}
+
+function getNavTitle(nav) {
+  switch (nav) {
+    case 'garage':
+      return 'バイク・車の燃費・整備・レンタル記録';
+    case 'summary':
+      return '愛車・レンタルの累計コスト・通貨換算';
+    case 'trips':
+      return '旅・ツーリングの思い出・燃費・コスト記録';
+    case 'bikes':
+      return '登録車両の管理（所有 / レンタル）';
+    case 'settings':
+      return '為替レート・同期・アカウント';
+    default:
+      return '';
+  }
+}
+
+// ============================================================================
+// 1. 記録（ガレージ）画面
+// ============================================================================
+function buildBikeTypeBadgesHtml(bike) {
+  const badges = [];
+  if (bike.vehicle_type === 'car') {
+    badges.push('<span class="hero-badge">🚗 車</span>');
+  }
+  if (bike.cooling_type && bike.vehicle_type !== 'car') {
+    const c = getCoolingMeta(bike.cooling_type);
+    badges.push(`<span class="hero-badge">${c.icon || ''} ${escapeHtml(c.label)}</span>`);
+  }
+  if (bike.bike_category) {
+    const cat = getBikeCategoryMeta(bike.bike_category);
+    badges.push(`<span class="hero-badge">${cat.icon || ''} ${escapeHtml(cat.label)}</span>`);
+  }
+  return badges.join('');
+}
+
+function formatOwnershipPeriodDisplay(bike) {
+  if (!bike || bike.ownership_type === 'rental') return '';
+  const r = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+  const startRaw = String(bike.owned_start_date || r.owned_start_date || '').trim();
+  const endRaw = String(bike.owned_end_date || r.owned_end_date || '').trim();
+  const fmt = (ymd) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+    return m ? `${m[1]}/${Number(m[2])}/${Number(m[3])}` : '';
+  };
+  const s = fmt(startRaw);
+  const e = fmt(endRaw);
+  if (!s && !e) return '';
+  if (s && e) return `${s}~${e}`;
+  if (s) return `${s}~`;
+  return `~${e}`;
+}
+
+function buildHeroPlateHtml(bike) {
+  const plate = (bike?.license_plate || '').trim();
+  if (!plate || bike.show_license_plate === false) return '';
+  return `
+    <div class="hero-plate-row">
+      <span class="hero-plate-badge" aria-label="ナンバー">
+        <span class="hero-plate-bolt"></span>
+        <span>${escapeHtml(plate)}</span>
+        <span class="hero-plate-bolt"></span>
+      </span>
+    </div>
+  `;
+}
+
+function buildRentalMemoryHeroHtml(stats) {
+  const r = stats.rentalSummary;
+  const periodStr =
+    r.start_date && r.end_date
+      ? `${r.start_date.replace(/-/g, '/')} 〜 ${r.end_date.replace(/-/g, '/')}`
+      : r.start_date
+        ? `${r.start_date.replace(/-/g, '/')} 〜`
+        : r.end_date
+          ? `〜 ${r.end_date.replace(/-/g, '/')}`
+          : '利用日未設定';
+  const daysStr = r.days != null ? `（${r.days}日間）` : '';
+
+  return `
+    <div class="rental-memory-strip">
+      <span class="rental-memory-tag">🔑 RENTAL / 代車メモリ</span>
+      <div class="rental-memory-grid">
+        <span>📅 ${escapeHtml(periodStr)}${escapeHtml(daysStr)}</span>
+        <span>🛣️ 走行 ${formatNumber(r.distance, 1)} km</span>
+      </div>
+      ${r.shop_name ? `<div class="rental-memory-shop">📍 ${escapeHtml(r.shop_name)}</div>` : ''}
+    </div>
+  `;
+}
+
+function getThemeDotBackground(theme) {
+  if (theme.swatch && theme.swatchEnd) {
+    return `linear-gradient(135deg, ${theme.swatch} 0%, ${theme.swatchEnd} 100%)`;
+  }
+  return theme.swatch || theme.accent;
+}
+
+function getOrderedVehiclesForPills(bikes = []) {
+  const ownedBikes = bikes.filter((b) => b.ownership_type !== 'rental' && b.vehicle_type !== 'car');
+  const ownedCars = bikes.filter((b) => b.ownership_type !== 'rental' && b.vehicle_type === 'car');
+  const rentals = bikes.filter((b) => b.ownership_type === 'rental');
+  return [...ownedBikes, ...ownedCars, ...rentals];
+}
+
+function buildGarageViewHtml() {
+  const ownedVehicles = getVehiclesByOwnership('owned');
+  const rentalVehicles = getVehiclesByOwnership('rental');
+  const isRentalTab = state.garageOwnershipTab === 'rental';
+  const tabVehicles = isRentalTab ? rentalVehicles : ownedVehicles;
+
+  const ownershipTabsHtml = `
+    <div class="summary-ownership-tabs" role="tablist" aria-label="所有車両とレンタル・代車の切り替え">
+      <button type="button" class="summary-ownership-btn ${!isRentalTab ? 'is-active' : ''}" data-garage-ownership="owned" role="tab" aria-selected="${!isRentalTab}">
+        🏠 所有車両 (${ownedVehicles.length})
+      </button>
+      <button type="button" class="summary-ownership-btn ${isRentalTab ? 'is-active' : ''}" data-garage-ownership="rental" role="tab" aria-selected="${isRentalTab}">
+        🔑 レンタル / 代車 (${rentalVehicles.length})
+      </button>
+    </div>
+  `;
+
+  if (state.bikes.length === 0) {
+    return `
+      ${ownershipTabsHtml}
+      <div class="empty-state">
+        <div class="empty-state-icon">🏍️</div>
+        <h3>まずは車両を登録しましょう</h3>
+        <p>バイク・車ごとに基準通貨（JPY / NTD / USD など6通貨）やカバー画像、レンタル記録を管理できます。</p>
+        <button type="button" class="btn btn-primary" data-action="add-bike">＋ 最初の車両を登録</button>
+      </div>
+    `;
+  }
+
+  if (tabVehicles.length === 0) {
+    return `
+      ${ownershipTabsHtml}
+      <div class="empty-state">
+        <div class="empty-state-icon">${isRentalTab ? '🔑' : '🏍️'}</div>
+        <h3>${isRentalTab ? 'レンタル / 代車がまだありません' : '所有車両がまだありません'}</h3>
+        <p>${isRentalTab ? '旅行先で借りたバイクや代車を登録すると、燃費や利用日・走行距離を思い出カードとして残せます。' : '愛車（バイク・車）を登録すると、燃費計算や整備・消耗品トラッカーを利用できます。'}</p>
+        <button type="button" class="btn btn-primary" data-action="add-bike">＋ ${isRentalTab ? 'レンタル / 代車を登録' : '所有車両を登録'}</button>
+      </div>
+    `;
+  }
+
+  const activeBike = tabVehicles.find((b) => b.id === state.activeBikeId) || tabVehicles[0];
+  const stats = calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+  const isRental = stats.isRental;
+  const coverUrl = getBikeCoverUrl(activeBike);
+  const typeBadgesHtml = buildBikeTypeBadgesHtml(activeBike);
+  const plateHtml = buildHeroPlateHtml(activeBike);
+  const rentalMemoryHtml = isRental ? buildRentalMemoryHeroHtml(stats) : '';
+
+  const effectiveTab =
+    isRental && state.activeBikeTab !== 'fuel'
+      ? 'rental'
+      : !isRental && state.activeBikeTab === 'rental'
+        ? 'maintenance'
+        : state.activeBikeTab;
+
+  const pillsHtml = tabVehicles
+    .map((b) => {
+      const bTheme = getThemeColorMeta(b.theme_color);
+      const dotBg = getThemeDotBackground(bTheme);
+      const prefix = b.vehicle_type === 'car' ? '🚗 ' : '';
+      return `
+      <button type="button" class="bike-pill ${b.id === activeBike.id ? 'is-active' : ''}" data-select-bike="${escapeHtml(b.id)}">
+        <span class="bike-pill-dot" style="background:${dotBg}"></span>
+        <span>${prefix}${escapeHtml(b.name)}</span>
+      </button>
+    `;
+    })
+    .join('');
+
+  const makerLineText = [activeBike.manufacturer, activeBike.model_year_code]
+    .filter((s) => Boolean((s || '').trim()))
+    .join(' • ');
+
+  const tabBodyHtml =
+    effectiveTab === 'fuel'
+      ? buildFuelTabHtml(activeBike, stats)
+      : effectiveTab === 'rental'
+        ? buildRentalTabHtml(activeBike, stats)
+        : buildMaintenanceTabHtml(activeBike, stats);
+
+  const urgentDeadlineHtml =
+    !isRental && stats.urgentDeadlines.length > 0
+      ? `
+      <button type="button" class="urgent-deadline-strip ${stats.urgentDeadlines.some((d) => d.countdown.status === 'expired') ? 'is-expired' : ''}" data-jump-deadlines>
+        <span class="urgent-deadline-text">
+          ⚠️ ${escapeHtml(stats.urgentDeadlines[0].name)}：<strong>${escapeHtml(stats.urgentDeadlines[0].countdown.label)}</strong>
+          ${stats.urgentDeadlines.length > 1 ? `（他${stats.urgentDeadlines.length - 1}件）` : ''}
+        </span>
+        <span class="urgent-deadline-cta">確認 ›</span>
+      </button>
+    `
+      : '';
+
+  const heroOdoLabel = isRental ? '走行距離' : 'ODO';
+  const heroOdoValue = isRental ? stats.rentalSummary.distance : stats.latestOdometer;
+  const ownedPeriodText = formatOwnershipPeriodDisplay(activeBike);
+
+  const heroSectionHtml = coverUrl
+    ? `
+      <section class="bike-hero-banner" aria-label="選択中の車両カバー">
+        <img class="bike-hero-banner-img" src="${escapeHtml(coverUrl)}" alt="${escapeHtml(activeBike.name)}" style="${getCoverImageStyle(activeBike)}" />
+        <div class="bike-hero-banner-scrim"></div>
+        <div class="bike-hero-banner-actions">
+          <button type="button" class="hero-action-chip" data-zoom-bike-cover="${escapeHtml(activeBike.id)}" aria-label="カバー画像を拡大">🔍 拡大</button>
+          <button type="button" class="hero-action-chip" data-edit-bike="${escapeHtml(activeBike.id)}" aria-label="車両とカバー画像を編集">📷 写真調整・編集</button>
+        </div>
+        <div class="bike-hero-banner-content">
+          <div class="bike-hero-top">
+            <div>
+              ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
+              <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
+              <div class="bike-hero-badges">
+                ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
+                ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
+                ${typeBadgesHtml}
+              </div>
+            </div>
+            <div class="bike-hero-odo">
+              <span class="bike-hero-odo-label">${heroOdoLabel}</span>
+              <div class="bike-hero-odo-val">${formatNumber(heroOdoValue, 1)} <small>km</small></div>
+              ${ownedPeriodText ? `<div class="bike-hero-period">${escapeHtml(ownedPeriodText)}</div>` : ''}
+            </div>
+          </div>
+          ${rentalMemoryHtml}
+          ${plateHtml}
+          ${activeBike.memo ? `<p class="bike-hero-memo">${escapeHtml(activeBike.memo)}</p>` : ''}
+        </div>
+      </section>
+    `
+    : `
+      <section class="bike-hero-card">
+        <div class="bike-hero-top">
+          <div>
+            ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
+            <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
+            <div class="bike-hero-badges">
+              ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
+              ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
+              ${typeBadgesHtml}
+            </div>
+          </div>
+          <div class="bike-hero-odo">
+            <span class="bike-hero-odo-label">${heroOdoLabel}</span>
+            <div class="bike-hero-odo-val">${formatNumber(heroOdoValue, 1)} <small>km</small></div>
+            ${ownedPeriodText ? `<div class="bike-hero-period">${escapeHtml(ownedPeriodText)}</div>` : ''}
+          </div>
+        </div>
+        ${rentalMemoryHtml}
+        ${plateHtml}
+        ${activeBike.memo ? `<p class="bike-hero-memo">${escapeHtml(activeBike.memo)}</p>` : ''}
+        <div class="bike-hero-footer">
+          <button type="button" class="hero-add-photo-btn" data-edit-bike="${escapeHtml(activeBike.id)}">📷 カバー画像を設定</button>
+        </div>
+      </section>
+    `;
+
+  const secondTabHtml = isRental
+    ? `
+      <button type="button" class="sub-tab-btn ${effectiveTab === 'rental' ? 'is-active' : ''}" data-bike-tab="rental" role="tab" aria-selected="${effectiveTab === 'rental'}">
+        <span>🔑 レンタル情報</span>
+      </button>
+    `
+    : `
+      <button type="button" class="sub-tab-btn ${effectiveTab === 'maintenance' ? 'is-active' : ''}" data-bike-tab="maintenance" role="tab" aria-selected="${effectiveTab === 'maintenance'}">
+        <span>🔧 メンテナンス</span>
+        <span class="tab-count">${stats.maintLogsDesc.length}</span>
+      </button>
+    `;
+
+  return `
+    ${ownershipTabsHtml}
+    <div class="bike-switcher-wrap" aria-label="車両切り替え">
+      ${pillsHtml}
+      <button type="button" class="bike-pill bike-pill-add" data-action="add-bike">＋ 追加</button>
+    </div>
+
+    ${heroSectionHtml}
+    ${urgentDeadlineHtml}
+
+    <div class="sub-tabs" role="tablist" aria-label="記録種別タブ">
+      <button type="button" class="sub-tab-btn ${effectiveTab === 'fuel' ? 'is-active' : ''}" data-bike-tab="fuel" role="tab" aria-selected="${effectiveTab === 'fuel'}">
+        <span>⛽ 燃費記録</span>
+        <span class="tab-count">${stats.fuelLogsDesc.length}</span>
+      </button>
+      ${secondTabHtml}
+    </div>
+
+    ${tabBodyHtml}
+  `;
+}
+
+/**
+ * レンタル車両の利用期間に一致・重複する旅ログを検索する
+ */
+function findMatchingTripForRental(bike, rentalInfo = null) {
+  if (!bike) return null;
+  const r = rentalInfo && typeof rentalInfo === 'object' ? rentalInfo : bike.rental_info || {};
+  const rStart = String(r.start_date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rStart)) return null;
+  const rEndRaw = String(r.end_date || '').trim();
+  const rEnd = /^\d{4}-\d{2}-\d{2}$/.test(rEndRaw) && rEndRaw >= rStart ? rEndRaw : rStart;
+
+  const bikeTrips = state.tripLogs
+    .filter((t) => t.bike_id === bike.id)
+    .sort(
+      (a, b) =>
+        new Date(b.updated_at || b.created_at || 0).getTime() -
+        new Date(a.updated_at || a.created_at || 0).getTime()
+    );
+
+  // 開始日が完全一致するものを最優先
+  const exact = bikeTrips.find((t) => String(t.start_date || '') === rStart);
+  if (exact) return exact;
+
+  // 次に期間が重複する旅ログを探索
+  return (
+    bikeTrips.find((t) => {
+      const tStart = String(t.start_date || '');
+      const tEnd = String(t.end_date || tStart);
+      if (!tStart) return false;
+      return tStart <= rEnd && tEnd >= rStart;
+    }) || null
+  );
+}
+
+/**
+ * レンタル返却ODO・給油ODO・旅ログ帰宅ODOの双方向自動同期
+ * - 現在の車両ODOより大きい数値であれば車両側（レンタル返却ODO／連携旅ログ帰宅ODO）へ自動同期
+ */
+async function syncLatestOdometerAcrossRecords({
+  bikeId,
+  newOdo,
+  recordedDate = '',
+  source = 'fuel', // 'fuel' | 'trip' | 'rental'
+}) {
+  const syncedParts = [];
+  const odoVal = Number(newOdo);
+  const bike = state.bikes.find((b) => b.id === bikeId);
+  if (!bike || !Number.isFinite(odoVal) || odoVal <= 0) {
+    return { syncedParts };
+  }
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(recordedDate || '').trim())
+    ? String(recordedDate).trim()
+    : '';
+
+  // 1. レンタル車両の返却ODO・返却日へ自動同期（給油・旅ログ保存時）
+  if (source !== 'rental' && bike.ownership_type === 'rental') {
+    const cur = bike.rental_info && typeof bike.rental_info === 'object' ? { ...bike.rental_info } : {};
+    const curStart =
+      cur.start_odo !== '' && cur.start_odo != null && Number.isFinite(Number(cur.start_odo))
+        ? Number(cur.start_odo)
+        : null;
+    const curReturn =
+      cur.return_odo !== '' && cur.return_odo != null && Number.isFinite(Number(cur.return_odo))
+        ? Number(cur.return_odo)
+        : null;
+    const currentMax = Math.max(curStart ?? -1, curReturn ?? -1);
+
+    if (odoVal > currentMax) {
+      cur.return_odo = odoVal;
+      if (cleanDate && (!cur.start_date || cleanDate >= cur.start_date) && (!cur.end_date || cleanDate > cur.end_date)) {
+        cur.end_date = cleanDate;
+      }
+      try {
+        await applyBikeCarePatch(bike.id, { rental_info: cur });
+        syncedParts.push('レンタル返却ODO');
+      } catch (err) {
+        console.warn('[MotoLog] sync rental return_odo failed:', err);
+      }
+    }
+  }
+
+  // 2. 給油記録保存時：同期間または進行中の旅ログの帰宅ODOを自動更新
+  if (source === 'fuel' && !state.tripTableMissing) {
+    const bikeTrips = state.tripLogs
+      .filter((t) => t.bike_id === bike.id)
+      .sort((a, b) => String(b.start_date || '').localeCompare(String(a.start_date || '')));
+
+    const targetTrip = bikeTrips.find((t) => {
+      const tStart = String(t.start_date || '');
+      const tEnd = String(t.end_date || tStart);
+      if (!tStart) return false;
+      if (cleanDate && cleanDate >= tStart && cleanDate <= tEnd) return true;
+      // 旅しながらの入力中（帰宅ODO未設定かつ開始日以降）
+      if (t.end_odo == null && cleanDate && cleanDate >= tStart) return true;
+      return false;
+    });
+
+    if (targetTrip) {
+      const tStartOdo = targetTrip.start_odo != null ? Number(targetTrip.start_odo) : null;
+      const tEndOdo = targetTrip.end_odo != null ? Number(targetTrip.end_odo) : null;
+      const canUpdateEnd =
+        (tStartOdo == null || odoVal >= tStartOdo) && (tEndOdo == null || odoVal > tEndOdo);
+      if (canUpdateEnd) {
+        const patch = { end_odo: odoVal };
+        if (cleanDate && (!targetTrip.end_date || cleanDate > targetTrip.end_date)) {
+          patch.end_date = cleanDate;
+        }
+        try {
+          const updatedTrip = await repo.patchTripSync(targetTrip.id, patch);
+          if (updatedTrip) {
+            upsertById(state.tripLogs, updatedTrip);
+            syncedParts.push('旅ログ帰宅ODO');
+          }
+        } catch (err) {
+          console.warn('[MotoLog] sync trip end_odo failed:', err);
+        }
+      }
+    }
+  }
+
+  return { syncedParts };
+}
+
+function buildRentalTabHtml(bike, stats) {
+  const r = stats.rentalSummary;
+  const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+  const totalTripCost = r.base_fee + stats.totalFuelCost;
+  const matchedTrip = findMatchingTripForRental(bike, r);
+  const canCreateTrip = Boolean(r.start_date && r.start_odo != null && !state.tripTableMissing);
+
+  let tripLinkCardHtml = '';
+  if (!state.tripTableMissing) {
+    if (matchedTrip) {
+      const mPeriod = formatTripPeriod(matchedTrip.start_date, matchedTrip.end_date, null);
+      const mOdoText =
+        matchedTrip.start_odo != null || matchedTrip.end_odo != null
+          ? `ODO ${matchedTrip.start_odo != null ? formatNumber(matchedTrip.start_odo, 1) : '?'} → ${matchedTrip.end_odo != null ? formatNumber(matchedTrip.end_odo, 1) : '未定'} km`
+          : '';
+      tripLinkCardHtml = `
+        <section class="card rental-trip-link-card is-linked">
+          <div class="rental-trip-link-head">
+            <div>
+              <span class="rental-trip-badge is-linked">✓ 旅・お出かけログと自動連携中</span>
+              <h4 class="rental-trip-link-title">${escapeHtml(matchedTrip.title)}</h4>
+              <p class="rental-trip-link-sub">${escapeHtml(mPeriod)}${mOdoText ? ` ・ ${escapeHtml(mOdoText)}` : ''}</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-open-trip-from-rental="${escapeHtml(matchedTrip.id)}">旅ログを開く →</button>
+          </div>
+          <p class="rental-trip-link-note">下の開始・返却ODOを保存すると、この旅ログのODO・日程も自動で同期されます。</p>
+        </section>
+      `;
+    } else if (canCreateTrip) {
+      const previewPeriod = r.end_date
+        ? `${r.start_date.replace(/-/g, '/')} 〜 ${r.end_date.replace(/-/g, '/')}`
+        : `${r.start_date.replace(/-/g, '/')} 〜（旅しながら追記OK）`;
+      const previewOdo =
+        r.return_odo != null
+          ? `ODO ${formatNumber(r.start_odo, 1)} → ${formatNumber(r.return_odo, 1)} km`
+          : `出発 ODO ${formatNumber(r.start_odo, 1)} km`;
+      tripLinkCardHtml = `
+        <section class="card rental-trip-link-card is-ready">
+          <div class="rental-trip-link-top">
+            <span class="rental-trip-badge">🗺️ 旅・お出かけログ自動連携</span>
+            <p class="rental-trip-link-sub">${escapeHtml(previewPeriod)} ・ ${escapeHtml(previewOdo)}</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-block btn-sm" data-action="create-trip-from-rental">
+            ＋ このレンタルから旅ログをワンタップ作成
+          </button>
+        </section>
+      `;
+    } else {
+      tripLinkCardHtml = `
+        <section class="card rental-trip-link-card is-hint">
+          <span class="rental-trip-badge is-muted">🗺️ 旅・お出かけログ連携</span>
+          <p class="rental-trip-link-note">下の「利用開始日」と「レンタル ODO」を保存すると、車両・日程・ODOがセットされた旅ログをワンタップで自動作成できます。</p>
+        </section>
+      `;
+    }
+  }
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card is-highlight">
+        <div class="kpi-label">レンタル走行距離</div>
+        <div class="kpi-value">${formatNumber(r.distance, 1)} <small>km</small></div>
+        <div class="kpi-sub">
+          ${
+            r.start_odo != null && r.return_odo != null
+              ? `${formatNumber(r.start_odo, 0)} → ${formatNumber(r.return_odo, 0)} km`
+              : r.start_odo != null
+                ? `出発 ${formatNumber(r.start_odo, 0)} km（返却ODO追記で確定）`
+                : '貸出・返却ODOから自動計算'
+          }
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">レンタル総費用</div>
+        <div class="kpi-value">${formatCurrency(totalTripCost, bike.currency)}</div>
+        <div class="kpi-sub">基本 ${formatCurrency(r.base_fee, bike.currency)} ＋ 燃料 ${formatCurrency(stats.totalFuelCost, bike.currency)}</div>
+      </div>
+    </div>
+
+    ${tripLinkCardHtml}
+
+    <section class="card">
+      <div class="care-card-header" style="margin-bottom:10px;">
+        <div>
+          <h3 class="care-card-title">🔑 レンタル・代車情報の記録</h3>
+          <p class="settings-desc" style="margin-top:2px;">出発時は「利用開始日」と「レンタル ODO」だけで保存OK。返却日・返却ODOは帰宅後に追記できます。</p>
+        </div>
+      </div>
+
+      <form id="rental-info-form" class="form-stack">
+        <div class="field-row">
+          <div class="field">
+            <label for="rtab-start-date">利用開始日 <span class="req">*</span></label>
+            <input id="rtab-start-date" name="start_date" type="date" required value="${escapeHtml(r.start_date)}" />
+          </div>
+          <div class="field">
+            <label for="rtab-end-date">
+              返却日
+              <span class="field-hint">任意</span>
+            </label>
+            <input id="rtab-end-date" name="end_date" type="date" value="${escapeHtml(r.end_date)}" />
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="rtab-start-odo">レンタル ODO (km) <span class="req">*</span></label>
+            <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" required min="0" step="0.1"
+              placeholder="例: 6200"
+              value="${r.start_odo ?? ''}" />
+          </div>
+          <div class="field">
+            <label for="rtab-return-odo">
+              返却 ODO (km)
+              <span class="field-hint">任意・返却後OK</span>
+            </label>
+            <input id="rtab-return-odo" name="return_odo" type="number" inputmode="decimal" min="0" step="0.1"
+              placeholder="返却後に追記OK"
+              value="${r.return_odo ?? ''}" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="rtab-shop">レンタル会社・店舗名（任意）</label>
+          <input id="rtab-shop" name="shop_name" type="text" maxlength="60"
+            placeholder="例: レンタル819 お台場店 / トヨタレンタカー"
+            value="${escapeHtml(r.shop_name)}" />
+        </div>
+
+        <div class="field">
+          <label for="rtab-base-fee">レンタル基本料金 (${curr.symbol}・任意)</label>
+          <div class="input-prefix-wrap">
+            <span class="input-prefix">${curr.symbol}</span>
+            <input id="rtab-base-fee" name="base_fee" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+              placeholder="例: ${curr.sampleRental}"
+              value="${r.base_fee > 0 ? r.base_fee : ''}" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="rtab-memo">思い出・乗り味メモ（任意）</label>
+          <textarea id="rtab-memo" name="memo" rows="3" maxlength="300"
+            placeholder="走ったルート、乗りやすさ、次回借りたい装備など">${escapeHtml(r.memo)}</textarea>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="rental-info-save-btn">レンタル情報を保存</button>
+      </form>
+    </section>
+  `;
+}
+
+function getYearMonthKey(isoOrDate) {
+  const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function formatYearMonthLabel(ymKey) {
+  if (!ymKey || ymKey === 'unknown') return '日付不明';
+  const [y, m] = ymKey.split('-');
+  return `${Number(y)}年${Number(m)}月`;
+}
+
+function groupFuelLogsByMonth(logsDesc = []) {
+  const map = new Map();
+  for (const log of logsDesc) {
+    const key = getYearMonthKey(log.recorded_at);
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        label: formatYearMonthLabel(key),
+        logs: [],
+        totalAmount: 0,
+        totalLiters: 0,
+        calcDistance: 0,
+        calcLiters: 0,
+      };
+      map.set(key, group);
+    }
+    group.logs.push(log);
+    group.totalAmount += Number(log.amount) || 0;
+    group.totalLiters += Number(log.liters) || 0;
+    if (log.calcStatus === 'calculated' && log.distance > 0 && log.effectiveLiters > 0) {
+      group.calcDistance += log.distance;
+      group.calcLiters += log.effectiveLiters;
+    }
+  }
+  return Array.from(map.values()).map((g) => ({
+    ...g,
+    avgKmPerLiter: g.calcLiters > 0 ? g.calcDistance / g.calcLiters : null,
+  }));
+}
+
+function buildFuelLogCardHtml(bike, log) {
+  let statusTag = '';
+  let mainMetricHtml = '';
+  let subCostHtml = '';
+
+  if (log.calcStatus === 'calculated') {
+    statusTag = `<span class="log-tag is-full">満タン${log.includesPartialCount > 0 ? ` (+途中${log.includesPartialCount}回合算)` : ''}</span>`;
+    mainMetricHtml = `<div class="fuel-metric-main">${formatNumber(log.kmPerLiter, 1)} <small>km/L</small></div>`;
+    subCostHtml = `<span>${formatCurrency(log.costPerKm, bike.currency, 2)} / km</span>`;
+  } else if (log.calcStatus === 'baseline') {
+    const isZero = Number(log.liters) === 0;
+    statusTag = `<span class="log-tag is-baseline">${isZero ? '満タン基準点（0L）' : '初回満タン（基準点）'}</span>`;
+    mainMetricHtml = `<div class="fuel-metric-main" style="color:#1d4ed8;font-size:15px;">${isZero ? '満タン出発・基準点' : '基準オド設定'}</div>`;
+    subCostHtml = `<span>次回満タンから算出</span>`;
+  } else if (log.calcStatus === 'partial') {
+    statusTag = `<span class="log-tag is-partial">途中給油</span>`;
+    mainMetricHtml = `<div class="fuel-metric-main" style="color:#b45309;font-size:15px;">次回満タン合算</div>`;
+    subCostHtml = `<span>部分給油</span>`;
+  } else {
+    statusTag = `<span class="log-tag">計算対象外</span>`;
+    mainMetricHtml = `<div class="fuel-metric-main" style="color:#64748b;font-size:15px;">- km/L</div>`;
+    subCostHtml = `<span>オド値を確認</span>`;
+  }
+
+  return `
+    <article class="log-card">
+      <div class="log-card-head">
+        <div class="log-date-row">
+          <span class="log-date">${escapeHtml(formatDate(log.recorded_at))}</span>
+          ${statusTag}
+          ${log.fuel_type ? `<span class="log-tag is-fuel-type">油種: ${escapeHtml(log.fuel_type)}</span>` : ''}
+        </div>
+        <button type="button" class="log-edit-btn" data-edit-fuel="${escapeHtml(log.id)}">編集</button>
+      </div>
+
+      <div class="fuel-metrics-row">
+        <div>
+          ${mainMetricHtml}
+          <div style="font-size:11.5px;color:#64748b;">
+            ${log.distance != null ? `走行 +${formatNumber(log.distance, 1)} km` : `ODO ${formatNumber(log.odometer, 1)} km`}
+          </div>
+        </div>
+        <div class="fuel-metric-cost">
+          <strong>${formatCurrency(log.amount, bike.currency)}</strong>
+          ${subCostHtml}
+        </div>
+      </div>
+
+      <div class="log-meta-strip">
+        <span>ODO: <strong>${formatNumber(log.odometer, 1)} km</strong></span>
+        <span>給油: <strong>${formatNumber(log.liters, 2)} L</strong></span>
+        ${log.unitPricePerLiter != null ? `<span>単価: ${formatCurrency(log.unitPricePerLiter, bike.currency, 1)}/L</span>` : ''}
+      </div>
+
+      ${log.memo ? `<p class="log-memo">${escapeHtml(log.memo)}</p>` : ''}
+    </article>
+  `;
+}
+
+function buildFuelTabHtml(bike, stats) {
+  const currentMonthKey = getYearMonthKey(new Date());
+  const currentMonthLabel = formatYearMonthLabel(currentMonthKey);
+  const monthGroups = groupFuelLogsByMonth(stats.fuelLogsDesc);
+  const currentMonthLogs = stats.fuelLogsDesc.filter(
+    (log) => getYearMonthKey(log.recorded_at) === currentMonthKey
+  );
+  const otherMonthCount = stats.fuelLogsDesc.length - currentMonthLogs.length;
+
+  // 「全て見る →」展開時：月ごとに区切った全履歴ビュー
+  if (state.fuelHistoryShowAll && stats.fuelLogsDesc.length > 0) {
+    const groupsHtml = monthGroups
+      .map((group, idx) => {
+        const isCurrentMonth = group.key === currentMonthKey;
+        const defaultOpen = idx < 2;
+        return `
+          <details class="month-group-card" ${defaultOpen ? 'open' : ''}>
+            <summary class="month-group-summary">
+              <div class="month-group-left">
+                <span class="month-group-chevron">▸</span>
+                <span class="month-group-label">${escapeHtml(group.label)}</span>
+                ${isCurrentMonth ? '<span class="month-group-now-badge">今月</span>' : ''}
+                <span class="month-group-count">${group.logs.length}件</span>
+              </div>
+              <div class="month-group-stats">
+                <strong>${formatCurrency(group.totalAmount, bike.currency)}</strong>
+                <span>${formatNumber(group.totalLiters, 1)} L${group.avgKmPerLiter != null ? ` ・ 平均 ${formatNumber(group.avgKmPerLiter, 1)} km/L` : ''}</span>
+              </div>
+            </summary>
+            <div class="month-group-body">
+              ${group.logs.map((log) => buildFuelLogCardHtml(bike, log)).join('')}
+            </div>
+          </details>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="fuel-all-header">
+        <div class="fuel-all-header-left">
+          <button type="button" class="fuel-back-btn" data-action="close-all-fuel-logs">← 戻る</button>
+          <div class="fuel-all-title-wrap">
+            <h3 class="fuel-all-title">全ての給油履歴（月別）</h3>
+            <div class="fuel-all-sub">全 ${stats.fuelLogsDesc.length} 件・${monthGroups.length} ヶ月分</div>
+          </div>
+        </div>
+        <button type="button" class="section-action" data-action="add-fuel">＋ 追加</button>
+      </div>
+
+      <div class="month-group-list">${groupsHtml}</div>
+    `;
+  }
+
+  let logsSectionHtml = '';
+  if (stats.fuelLogsDesc.length === 0) {
+    logsSectionHtml = `
+      <div class="empty-state">
+        <div class="empty-state-icon">⛽</div>
+        <h3>給油記録がまだありません</h3>
+        <p>満タン給油を2回以上記録すると、燃費（km/L）と1kmあたり燃料代・推移グラフが自動計算されます。</p>
+        <button type="button" class="btn btn-primary" data-action="add-fuel">＋ 最初の給油を記録</button>
+      </div>
+    `;
+  } else {
+    const currentLogsHtml =
+      currentMonthLogs.length > 0
+        ? currentMonthLogs.map((log) => buildFuelLogCardHtml(bike, log)).join('')
+        : `<div class="fuel-month-empty-card">${escapeHtml(currentMonthLabel)}の給油記録はまだありません</div>`;
+
+    const seeAllMeta =
+      otherMonthCount > 0
+        ? `（他 ${otherMonthCount}件・全${monthGroups.length}ヶ月）`
+        : `（月別一覧・全${stats.fuelLogsDesc.length}件）`;
+
+    logsSectionHtml = `
+      ${currentLogsHtml}
+      <button type="button" class="fuel-see-all-btn" data-action="open-all-fuel-logs">
+        <span>全て見る<span class="fuel-see-all-meta">${escapeHtml(seeAllMeta)}</span></span>
+        <span class="fuel-see-all-arrow">→</span>
+      </button>
+    `;
+  }
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card is-highlight">
+        <div class="kpi-label">平均燃費</div>
+        <div class="kpi-value">${stats.avgKmPerLiter != null ? `${formatNumber(stats.avgKmPerLiter, 1)} <small>km/L</small>` : '-'}</div>
+        <div class="kpi-sub">${stats.latestKmPerLiter != null ? `直近 ${formatNumber(stats.latestKmPerLiter, 1)} km/L` : '満タン2回以上で算出'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">平均燃料コスト</div>
+        <div class="kpi-value">${stats.avgCostPerKm != null ? `${formatCurrency(stats.avgCostPerKm, bike.currency, 2)}<small>/km</small>` : '-'}</div>
+        <div class="kpi-sub">1kmあたりの燃料代</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">総走行距離</div>
+        <div class="kpi-value">${formatNumber(stats.totalDistance, 1)} <small>km</small></div>
+        <div class="kpi-sub">初期 ${formatNumber(bike.initial_odometer, 0)} km から</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">累計燃料代</div>
+        <div class="kpi-value">${formatCurrency(stats.totalFuelCost, bike.currency)}</div>
+        <div class="kpi-sub">計 ${formatNumber(stats.totalFuelLiters, 1)} L 給油</div>
+      </div>
+    </div>
+
+    <section class="card chart-card" id="fuel-chart-container"></section>
+
+    <div class="section-header">
+      <h3 class="section-title">${stats.fuelLogsDesc.length > 0 ? `給油履歴（${escapeHtml(currentMonthLabel)}）` : '給油履歴'}</h3>
+      <button type="button" class="section-action" data-action="add-fuel">＋ 給油追加</button>
+    </div>
+
+    <div class="log-list">${logsSectionHtml}</div>
+  `;
+}
+
+function buildTireRowHtml(sideLabel, tire) {
+  if (!tire.hasAny) {
+    return `
+      <div class="care-item-row is-muted">
+        <div class="care-item-head">
+          <span class="tire-side-pill">${escapeHtml(sideLabel)}</span>
+          <span class="care-empty-inline">未登録</span>
+        </div>
+      </div>
+    `;
+  }
+
+  const trk = tire.tracker;
+  let badgeHtml = '';
+  let barHtml = '';
+  let subMeta = '';
+
+  if (trk.hasLastOdo && trk.hasInterval) {
+    const cls = trk.status === 'due' ? 'is-due' : trk.status === 'warn' ? 'is-warn' : '';
+    const badgeText =
+      trk.remaining <= 0
+        ? `目安を ${formatNumber(Math.abs(trk.remaining), 0)} km 超過`
+        : `残り ${formatNumber(trk.remaining, 0)} km`;
+    badgeHtml = `<span class="oil-status-badge ${cls}">${badgeText}</span>`;
+    barHtml = `
+      <div class="progress-track">
+        <div class="progress-fill ${cls}" style="width:${trk.progressPct}%"></div>
+      </div>
+    `;
+    subMeta = `装着時 ${formatNumber(tire.installed_odo, 0)} km ・ 走行 ${formatNumber(trk.traveled, 0)} / ${formatNumber(tire.interval_km, 0)} km`;
+  } else if (trk.hasLastOdo) {
+    subMeta = `装着時 ODO: ${formatNumber(tire.installed_odo, 0)} km（装着後 ${formatNumber(trk.traveled, 0)} km 走行）`;
+  } else if (tire.interval_km) {
+    subMeta = `交換目安: ${formatNumber(tire.interval_km, 0)} km（装着距離未設定）`;
+  }
+
+  return `
+    <div class="care-item-row">
+      <div class="care-item-head">
+        <div class="care-item-title-wrap">
+          <span class="tire-side-pill">${escapeHtml(sideLabel)}</span>
+          <strong class="care-item-name">${escapeHtml(tire.brand || '銘柄未設定')}</strong>
+          ${tire.size ? `<span class="tire-size-pill">${escapeHtml(tire.size)}</span>` : ''}
+        </div>
+        ${badgeHtml}
+      </div>
+      ${subMeta ? `<div class="care-item-sub">${escapeHtml(subMeta)}</div>` : ''}
+      ${barHtml}
+    </div>
+  `;
+}
+
+function groupMaintLogsByMonth(logsDesc = []) {
+  const map = new Map();
+  for (const log of logsDesc) {
+    const key = getYearMonthKey(log.recorded_at);
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        label: formatYearMonthLabel(key),
+        logs: [],
+        totalAmount: 0,
+      };
+      map.set(key, group);
+    }
+    group.logs.push(log);
+    group.totalAmount += Number(log.amount) || 0;
+  }
+  return Array.from(map.values());
+}
+
+function getSyncedTrackerLabelsForLog(bike, log) {
+  let raw = log?.synced_trackers;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw || typeof raw !== 'object') return [];
+  const labels = [];
+  if (raw.car_tire) {
+    labels.push('タイヤ4本');
+  } else {
+    if (raw.front_tire && raw.rear_tire) {
+      labels.push('前後タイヤ');
+    } else if (raw.front_tire) {
+      labels.push('Fタイヤ');
+    } else if (raw.rear_tire) {
+      labels.push('Rタイヤ');
+    }
+  }
+  const ids = Array.isArray(raw.tracker_ids) ? raw.tracker_ids.map(String) : [];
+  if (ids.length > 0) {
+    const trackers = Array.isArray(bike?.custom_trackers) ? bike.custom_trackers : [];
+    const nameById = new Map(trackers.map((t) => [String(t.id), String(t.name || '').trim()]));
+    for (const id of ids) {
+      labels.push(nameById.get(id) || '消耗品トラッカー');
+    }
+  }
+  return labels;
+}
+
+function buildMaintenanceLogCardHtml(bike, log) {
+  const cat = getCategoryMeta(log.category);
+  const photoPaths = Array.isArray(log.photo_paths) ? log.photo_paths : [];
+  const syncedLabels = getSyncedTrackerLabelsForLog(bike, log);
+  const syncedTagHtml =
+    syncedLabels.length > 0
+      ? `<span class="log-tag is-synced-tag" title="トラッカー自動連動済み">🔗 ${escapeHtml(syncedLabels.join('・'))}</span>`
+      : '';
+  const thumbsHtml =
+    photoPaths.length > 0
+      ? `
+      <div class="photo-thumb-grid">
+        ${photoPaths
+          .map((p, idx) => {
+            const url = state.photoUrlMap.get(p) || (p.startsWith('data:') ? p : '');
+            return `
+              <button type="button" class="photo-thumb-btn"
+                data-open-lightbox="${escapeHtml(log.id)}" data-photo-index="${idx}"
+                aria-label="写真${idx + 1}をフル画面で拡大表示">
+                ${url ? `<img src="${escapeHtml(url)}" alt="整備写真 ${idx + 1}" loading="lazy" />` : ''}
+                <span class="photo-thumb-zoom-hint">拡大</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+      : '';
+
+  return `
+    <article class="log-card">
+      <div class="log-card-head">
+        <div class="log-date-row">
+          <span class="category-badge" style="color:${cat.color};background:${cat.bg};">${escapeHtml(cat.label)}</span>
+          ${log.oil_filter_changed ? '<span class="log-tag is-full">エレメント同時交換</span>' : ''}
+          ${syncedTagHtml}
+          <span class="log-date">${escapeHtml(formatDate(log.recorded_at))}</span>
+        </div>
+        <div class="maint-head-right">
+          <span class="maint-amount">${formatCurrency(log.amount, bike.currency)}</span>
+          <button type="button" class="log-edit-btn" data-edit-maint="${escapeHtml(log.id)}">編集</button>
+        </div>
+      </div>
+
+      <div class="log-meta-strip">
+        <span>施工時 ODO: <strong>${formatNumber(log.odometer, 1)} km</strong></span>
+        ${photoPaths.length > 0 ? `<span>📷 写真 ${photoPaths.length}枚</span>` : ''}
+      </div>
+
+      ${log.details ? `<p class="log-memo">${escapeHtml(log.details)}</p>` : ''}
+      ${thumbsHtml}
+    </article>
+  `;
+}
+
+function buildMaintenanceTabHtml(bike, stats) {
+  const isCar = bike.vehicle_type === 'car';
+  const currentMonthKey = getYearMonthKey(new Date());
+  const currentMonthLabel = formatYearMonthLabel(currentMonthKey);
+
+  // 「全て見る →」展開時：上部カテゴリ別タブ＋月別アコーディオンの全履歴ビュー
+  if (state.maintHistoryShowAll && stats.maintLogsDesc.length > 0) {
+    const activeCat = state.maintHistoryCategory || 'all';
+    const catCountMap = new Map();
+    for (const log of stats.maintLogsDesc) {
+      const cid = log.category || 'other';
+      catCountMap.set(cid, (catCountMap.get(cid) || 0) + 1);
+    }
+
+    const catTabsHtml = [
+      { id: 'all', label: 'すべて', count: stats.maintLogsDesc.length },
+      ...MAINTENANCE_CATEGORIES.map((c) => ({
+        id: c.id,
+        label: c.label,
+        count: catCountMap.get(c.id) || 0,
+      })),
+    ]
+      .map(
+        (tab) => `
+        <button type="button" class="maint-cat-tab ${activeCat === tab.id ? 'is-active' : ''}" data-maint-cat-tab="${escapeHtml(tab.id)}" role="tab" aria-selected="${activeCat === tab.id}">
+          <span>${escapeHtml(tab.label)}</span>
+          <span class="maint-cat-tab-count">${tab.count}</span>
+        </button>
+      `
+      )
+      .join('');
+
+    const filteredLogs =
+      activeCat === 'all'
+        ? stats.maintLogsDesc
+        : stats.maintLogsDesc.filter((l) => (l.category || 'other') === activeCat);
+    const filteredGroups = groupMaintLogsByMonth(filteredLogs);
+    const activeCatMeta = activeCat === 'all' ? null : getCategoryMeta(activeCat);
+
+    const groupsBodyHtml =
+      filteredGroups.length === 0
+        ? `
+        <div class="fuel-month-empty-card">
+          「${escapeHtml(activeCatMeta?.label || '')}」のメンテナンス・修理記録はまだありません
+        </div>
+      `
+        : `
+        <div class="month-group-list">
+          ${filteredGroups
+            .map((group, idx) => {
+              const isCurrentMonth = group.key === currentMonthKey;
+              const defaultOpen = idx < 2;
+              return `
+                <details class="month-group-card" ${defaultOpen ? 'open' : ''}>
+                  <summary class="month-group-summary">
+                    <div class="month-group-left">
+                      <span class="month-group-chevron">▸</span>
+                      <span class="month-group-label">${escapeHtml(group.label)}</span>
+                      ${isCurrentMonth ? '<span class="month-group-now-badge">今月</span>' : ''}
+                      <span class="month-group-count">${group.logs.length}件</span>
+                    </div>
+                    <div class="month-group-stats">
+                      <strong>${formatCurrency(group.totalAmount, bike.currency)}</strong>
+                      <span>月間整備費</span>
+                    </div>
+                  </summary>
+                  <div class="month-group-body">
+                    ${group.logs.map((log) => buildMaintenanceLogCardHtml(bike, log)).join('')}
+                  </div>
+                </details>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+    return `
+      <div class="fuel-all-header">
+        <div class="fuel-all-header-left">
+          <button type="button" class="fuel-back-btn" data-action="close-all-maint-logs">← 戻る</button>
+          <div class="fuel-all-title-wrap">
+            <h3 class="fuel-all-title">全てのメンテナンス履歴</h3>
+            <div class="fuel-all-sub">全 ${stats.maintLogsDesc.length} 件${activeCat !== 'all' ? `・${escapeHtml(activeCatMeta?.label || '')} ${filteredLogs.length}件` : ''}</div>
+          </div>
+        </div>
+        <button type="button" class="section-action" data-action="add-maint">＋ 追加</button>
+      </div>
+
+      <div class="maint-cat-tabs" role="tablist" aria-label="カテゴリ別絞り込み">
+        ${catTabsHtml}
+      </div>
+
+      ${groupsBodyHtml}
+    `;
+  }
+  const interval =
+    Number(bike.oil_change_interval_km) ||
+    (isCar ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000);
+  let oilBadgeCls = '';
+  let oilBadgeText = '未記録';
+  let oilProgressPct = 0;
+
+  if (stats.distanceSinceLastOil != null) {
+    oilProgressPct = Math.min(100, Math.round((stats.distanceSinceLastOil / interval) * 100));
+    if (stats.distanceSinceLastOil >= interval) {
+      oilBadgeCls = 'is-due';
+      oilBadgeText = '交換時期目安を超過';
+    } else if (stats.distanceSinceLastOil >= interval * 0.8) {
+      oilBadgeCls = 'is-warn';
+      oilBadgeText = 'そろそろ交換目安';
+    } else {
+      oilBadgeCls = '';
+      oilBadgeText = `目安まで残り ${formatNumber(Math.max(0, interval - stats.distanceSinceLastOil), 0)} km`;
+    }
+  }
+
+  // タイヤ管理カード（バイク: 前後別 / 車: 4本共通 + 異径補足メモ + 指定空気圧）
+  const hasAnyTire = isCar
+    ? stats.tires.all.hasAny || Boolean(stats.tires.note)
+    : stats.tires.front.hasAny || stats.tires.rear.hasAny;
+  const fPsi = (bike.front_tire_pressure || '').trim();
+  const rPsi = (bike.rear_tire_pressure || '').trim();
+  const tirePressureStripHtml =
+    fPsi || rPsi
+      ? `
+      <div class="spec-inline-strip">
+        ${fPsi ? `<span class="spec-inline-chip">💨 F指定空気圧: ${escapeHtml(fPsi)}</span>` : ''}
+        ${rPsi ? `<span class="spec-inline-chip">💨 R指定空気圧: ${escapeHtml(rPsi)}</span>` : ''}
+      </div>
+    `
+      : '';
+
+  const tiresBodyHtml = isCar
+    ? hasAnyTire
+      ? `
+          <div class="care-item-list">
+            ${buildTireRowHtml('4本共通', stats.tires.all)}
+            ${stats.tires.note ? `<div class="tire-note-box">📝 ${escapeHtml(stats.tires.note)}</div>` : ''}
+          </div>
+        `
+      : `<p class="care-empty-desc">4本共通のタイヤ銘柄・サイズ・装着距離・交換目安（および異径車向け補足メモ）を登録できます。</p>`
+    : hasAnyTire
+      ? `
+          <div class="care-item-list">
+            ${buildTireRowHtml('フロント', stats.tires.front)}
+            ${buildTireRowHtml('リア', stats.tires.rear)}
+          </div>
+        `
+      : `<p class="care-empty-desc">フロント・リア別のタイヤ銘柄やサイズ・装着距離・交換目安を登録すると、残り距離ゲージで管理できます。</p>`;
+
+  const tiresCardHtml = `
+    <section class="card care-card">
+      <div class="care-card-header">
+        <h3 class="care-card-title">${isCar ? '🛞 タイヤ管理（4本共通）' : '🛞 前後タイヤ管理'}</h3>
+        <button type="button" class="care-mini-btn" data-action="edit-tires">${hasAnyTire ? '編集' : '＋ 登録'}</button>
+      </div>
+      ${tirePressureStripHtml}
+      ${tiresBodyHtml}
+    </section>
+  `;
+
+  // 自由追加消耗品トラッカーカード
+  const customTrackersHtml =
+    stats.customTrackers.length === 0
+      ? `<p class="care-empty-desc">Vベルト・チェーン清掃・冷却水・プラグなど、車種に合わせて好きな消耗品トラッカーを追加できます。</p>`
+      : `
+      <div class="care-item-list">
+        ${stats.customTrackers
+          .map((item) => {
+            const trk = item.tracker;
+            const cls = trk.status === 'due' ? 'is-due' : trk.status === 'warn' ? 'is-warn' : '';
+            const badgeText =
+              trk.remaining <= 0
+                ? `${formatNumber(Math.abs(trk.remaining), 0)} km 超過`
+                : `残り ${formatNumber(trk.remaining, 0)} km`;
+            return `
+              <div class="care-item-row">
+                <div class="care-item-head">
+                  <strong class="care-item-name">${escapeHtml(item.name)}</strong>
+                  <div class="care-item-right">
+                    <span class="oil-status-badge ${cls}">${badgeText}</span>
+                    <button type="button" class="care-inline-edit" data-edit-tracker="${escapeHtml(item.id)}">編集</button>
+                  </div>
+                </div>
+                <div class="care-item-sub">
+                  前回 ${formatNumber(item.last_odo, 0)} km ・ 走行 ${formatNumber(trk.traveled, 0)} / ${formatNumber(item.interval_km, 0)} km
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill ${cls}" style="width:${trk.progressPct}%"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+  const customTrackersWarnCount = stats.customTrackers.filter(
+    (t) => t.tracker.status === 'due' || t.tracker.status === 'warn'
+  ).length;
+  const isSameDetailsBike = state.openDetailsBikeId === bike.id;
+  const isCustomTrackersOpen = isSameDetailsBike && state.customTrackersOpen;
+  const isCareTipsOpen = isSameDetailsBike && state.careTipsOpen;
+  const wiperSize = isCar ? (bike.wiper_size || '').trim() : '';
+  const wiperStripHtml = wiperSize
+    ? `
+      <div class="spec-inline-strip">
+        <span class="spec-inline-chip">🧹 ワイパーサイズ: ${escapeHtml(wiperSize)}</span>
+      </div>
+    `
+    : '';
+
+  const customTrackersCardHtml = `
+    <details class="card care-details-card" id="custom-trackers-details" ${isCustomTrackersOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">📋 消耗品トラッカー (${stats.customTrackers.length})</h3>
+        </div>
+        ${
+          customTrackersWarnCount > 0
+            ? `<span class="oil-status-badge is-warn">要確認 ${customTrackersWarnCount}件</span>`
+            : `<span class="field-hint">タップで開く</span>`
+        }
+      </summary>
+      <div class="care-details-content">
+        <div class="care-card-header is-wrap">
+          <span class="field-hint">${isCar ? '消耗品・ワイパーを任意登録' : '車種に合わせて自由に項目を追加'}</span>
+          <div class="care-header-actions">
+            ${
+              isCar
+                ? `<button type="button" class="care-mini-btn" data-action="edit-wiper-spec">${wiperSize ? 'ワイパー編集' : '＋ ワイパー登録'}</button>`
+                : ''
+            }
+            <button type="button" class="care-mini-btn" data-action="add-tracker">＋ 項目追加</button>
+          </div>
+        </div>
+        ${wiperStripHtml}
+        ${customTrackersHtml}
+      </div>
+    </details>
+  `;
+
+  // 車両タイプ別「整備Tips・おすすめトラッカー」カード（デフォルト折りたたみ）
+  const careRec = getBikeCareRecommendations(bike);
+  const existingTrackerNames = new Set(stats.customTrackers.map((t) => t.name));
+  const missingRecsUnique = [];
+  const seenRecNames = new Set();
+  for (const r of careRec.recommendedTrackers) {
+    if (!existingTrackerNames.has(r.name) && !seenRecNames.has(r.name)) {
+      seenRecNames.add(r.name);
+      missingRecsUnique.push(r);
+    }
+  }
+
+  const tipsCardHtml = careRec.hasSelection
+    ? `
+      <details class="card tips-card care-details-card" id="care-tips-details" ${isCareTipsOpen ? 'open' : ''}>
+        <summary class="care-details-summary">
+          <div class="care-details-summary-left">
+            <span class="care-details-chevron">▸</span>
+            <h3 class="care-card-title">💡 ${careRec.isCar ? '車向け' : '車種別'} 整備Tips・おすすめ消耗品</h3>
+          </div>
+          <span class="field-hint">${careRec.tips.length}件</span>
+        </summary>
+        <div class="care-details-content">
+          <div class="care-card-header">
+            <div class="tips-type-tags" style="margin-top:0;">
+              ${careRec.isCar ? '<span class="log-tag is-baseline">🚗 車（自動車）</span>' : ''}
+              ${!careRec.isCar && bike.cooling_type ? `<span class="log-tag is-baseline">${careRec.coolingMeta.icon || ''} ${escapeHtml(careRec.coolingMeta.label)}</span>` : ''}
+              ${bike.bike_category ? `<span class="log-tag is-fuel-type">${careRec.categoryMeta.icon || ''} ${escapeHtml(careRec.categoryMeta.label)}</span>` : ''}
+              ${bike.displacement_cc ? `<span class="log-tag">${formatNumber(bike.displacement_cc)} cc</span>` : ''}
+            </div>
+            <button type="button" class="care-mini-btn" data-edit-bike="${escapeHtml(bike.id)}">タイプ変更</button>
+          </div>
+
+          ${
+            careRec.recommendedTrackers.length > 0
+              ? `
+            <div class="rec-trackers-box">
+              <div class="rec-trackers-head">
+                <span>おすすめ消耗品セット</span>
+                ${
+                  missingRecsUnique.length > 0
+                    ? `<button type="button" class="rec-bulk-btn" data-action="add-all-rec-trackers">＋ 未登録(${missingRecsUnique.length}件)を一括追加</button>`
+                    : `<span class="rec-all-done">✓ すべて登録済み</span>`
+                }
+              </div>
+              <div class="rec-chip-list">
+                ${careRec.recommendedTrackers
+                  .map((rec) => {
+                    const exists = existingTrackerNames.has(rec.name);
+                    const chipText = rec.label || `${rec.name} (${formatNumber(rec.interval_km)}km)`;
+                    return exists
+                      ? `<span class="rec-chip is-added">✓ ${escapeHtml(chipText)}</span>`
+                      : `<button type="button" class="rec-chip" data-add-rec-name="${escapeHtml(rec.name)}" data-add-rec-km="${rec.interval_km}">＋ ${escapeHtml(chipText)}</button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <ul class="tips-list" style="margin-top:0;">
+            ${careRec.tips
+              .map(
+                (tip) => `
+              <li>
+                <strong>${escapeHtml(tip.title)}</strong>
+                <p>${escapeHtml(tip.detail)}</p>
+              </li>
+            `
+              )
+              .join('')}
+          </ul>
+        </div>
+      </details>
+    `
+    : `
+      <details class="card tips-card is-unconfigured care-details-card" id="care-tips-details" ${isCareTipsOpen ? 'open' : ''}>
+        <summary class="care-details-summary">
+          <div class="care-details-summary-left">
+            <span class="care-details-chevron">▸</span>
+            <h3 class="care-card-title">💡 車種別 整備Tips・おすすめ消耗品</h3>
+          </div>
+          <span class="field-hint">未設定</span>
+        </summary>
+        <div class="care-details-content">
+          <p class="care-empty-desc">車両編集で「水冷 / 空冷」や車種タイプを設定すると、車種に合った整備Tipsとおすすめ消耗品セットが自動表示されます。</p>
+          <div>
+            <button type="button" class="care-mini-btn" data-edit-bike="${escapeHtml(bike.id)}">タイプを設定する</button>
+          </div>
+        </div>
+      </details>
+    `;
+
+  // 保険・税金・点検の期限メモカード
+  const deadlinesListHtml =
+    stats.deadlines.length === 0
+      ? `<p class="care-empty-desc">自賠責保険・任意保険・税金・車検・排ガス点検などの期限を登録すると「あと◯日」でカウントダウン表示されます。</p>`
+      : `
+      <div class="deadline-list">
+        ${stats.deadlines
+          .map((dl) => {
+            const cd = dl.countdown;
+            const badgeCls =
+              cd.status === 'expired' ? 'is-due' : cd.status === 'soon' ? 'is-warn' : '';
+            const periodText = dl.start_date
+              ? `加入: ${dl.start_date.replace(/-/g, '/')} → 期限: ${dl.due_date.replace(/-/g, '/')}`
+              : `期限: ${dl.due_date.replace(/-/g, '/')}`;
+            return `
+              <div class="deadline-row ${badgeCls}">
+                <div class="deadline-top">
+                  <div class="deadline-info">
+                    <strong class="deadline-name">${escapeHtml(dl.name)}</strong>
+                    <div class="deadline-meta-row">
+                      <span class="deadline-date">${escapeHtml(periodText)}</span>
+                      ${dl.company ? `<span class="deadline-company-tag">🏢 ${escapeHtml(dl.company)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="care-item-right">
+                    <span class="oil-status-badge ${badgeCls}">${escapeHtml(cd.label)}</span>
+                    <button type="button" class="care-inline-edit" data-edit-deadline="${escapeHtml(dl.id)}">編集</button>
+                  </div>
+                </div>
+                ${dl.memo ? `<p class="deadline-memo">${escapeHtml(dl.memo)}</p>` : ''}
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+  const deadlinesCardHtml = `
+    <section class="card care-card" id="deadlines-section">
+      <div class="care-card-header">
+        <h3 class="care-card-title">📅 保険・税金・点検の期限メモ (${stats.deadlines.length})</h3>
+        <button type="button" class="care-mini-btn" data-action="add-deadline">＋ 期限追加</button>
+      </div>
+      ${deadlinesListHtml}
+    </section>
+  `;
+
+  const currentMonthMaintLogs = stats.maintLogsDesc.filter(
+    (log) => getYearMonthKey(log.recorded_at) === currentMonthKey
+  );
+  const otherMonthMaintCount = stats.maintLogsDesc.length - currentMonthMaintLogs.length;
+
+  let logsSectionHtml = '';
+  if (stats.maintLogsDesc.length === 0) {
+    logsSectionHtml = `
+      <div class="empty-state">
+        <div class="empty-state-icon">🔧</div>
+        <h3>メンテナンス記録がまだありません</h3>
+        <p>オイル交換・タイヤ・修理などを写真付きで残しておけます。</p>
+        <button type="button" class="btn btn-primary" data-action="add-maint">＋ 最初の記録を追加</button>
+      </div>
+    `;
+  } else {
+    const currentLogsHtml =
+      currentMonthMaintLogs.length > 0
+        ? currentMonthMaintLogs.map((log) => buildMaintenanceLogCardHtml(bike, log)).join('')
+        : `<div class="fuel-month-empty-card">${escapeHtml(currentMonthLabel)}のメンテナンス・修理記録はまだありません</div>`;
+
+    const seeAllMeta =
+      otherMonthMaintCount > 0
+        ? `（他 ${otherMonthMaintCount}件・カテゴリ別）`
+        : `（カテゴリ別・全${stats.maintLogsDesc.length}件）`;
+
+    logsSectionHtml = `
+      ${currentLogsHtml}
+      <button type="button" class="fuel-see-all-btn" data-action="open-all-maint-logs">
+        <span>全て見る<span class="fuel-see-all-meta">${escapeHtml(seeAllMeta)}</span></span>
+        <span class="fuel-see-all-arrow">→</span>
+      </button>
+    `;
+  }
+
+  const oilCapacity = (bike.oil_capacity || '').trim();
+  const oilViscosity = (bike.oil_viscosity || '').trim();
+  const oilFilterCode = (bike.oil_filter_code || '').trim();
+  const hasOilSpec = Boolean(oilCapacity || oilViscosity || oilFilterCode);
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card is-highlight">
+        <div class="kpi-label">累計メンテナンス・カスタム費</div>
+        <div class="kpi-value">${formatCurrency(stats.totalMaintenanceCost, bike.currency)}</div>
+        <div class="kpi-sub">
+          ${
+            stats.totalCustomCost > 0
+              ? `整備 ${formatCurrency(stats.totalPureMaintenanceCost, bike.currency)} / カスタム ${formatCurrency(stats.totalCustomCost, bike.currency)}`
+              : `全 ${stats.maintLogsDesc.length} 件の整備・修理`
+          }
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">前回オイル交換から</div>
+        <div class="kpi-value">${stats.distanceSinceLastOil != null ? `${formatNumber(stats.distanceSinceLastOil, 1)} <small>km</small>` : '未記録'}</div>
+        <div class="kpi-sub">${stats.lastOilLog ? `前回 ${formatNumber(stats.lastOilLog.odometer, 0)} km時` : 'オイル交換を記録すると算出'}</div>
+      </div>
+    </div>
+
+    <section class="card oil-tracker-card">
+      <div class="oil-tracker-top">
+        <div class="oil-tracker-title-col">
+          <div class="kpi-label" style="margin-bottom:2px;">オイル交換トラッカー（目安 ${formatNumber(interval)} km）</div>
+          <div style="font-size:12.5px;color:#475569;">
+            ${
+              stats.lastOilLog
+                ? `前回施工: ${escapeHtml(formatDate(stats.lastOilLog.recorded_at))}（ODO ${formatNumber(stats.lastOilLog.odometer, 1)} km）`
+                : '「オイル交換」カテゴリで記録すると走行距離を自動カウントします'
+            }
+          </div>
+        </div>
+        <div class="oil-tracker-actions">
+          <span class="oil-status-badge ${oilBadgeCls}">${escapeHtml(oilBadgeText)}</span>
+          <button type="button" class="care-inline-edit" data-action="edit-oil-spec">
+            ${hasOilSpec ? '仕様編集' : '＋ 仕様登録'}
+          </button>
+        </div>
+      </div>
+      ${
+        stats.recommendOilFilterNext
+          ? `<div class="oil-filter-rec-banner" role="status">🔧 次回はエレメントも交換推奨（前回オイルのみ交換）</div>`
+          : isCar && stats.lastOilLog && stats.lastOilFilterChanged
+            ? `<div class="oil-filter-done-note">✓ 前回オイルエレメント同時交換済み</div>`
+            : ''
+      }
+      ${
+        hasOilSpec
+          ? `
+        <div class="spec-inline-strip">
+          ${oilViscosity ? `<span class="spec-inline-chip">🧪 指定粘度: ${escapeHtml(oilViscosity)}</span>` : ''}
+          ${oilFilterCode ? `<span class="spec-inline-chip">🔩 ${isCar ? 'エレメント' : 'フィルター'}: ${escapeHtml(oilFilterCode)}</span>` : ''}
+          ${oilCapacity ? `<span class="spec-inline-chip">🛢️ オイル規定量: ${escapeHtml(oilCapacity)}</span>` : ''}
+        </div>
+      `
+          : ''
+      }
+      <div class="progress-track">
+        <div class="progress-fill ${oilBadgeCls}" style="width:${oilProgressPct}%"></div>
+      </div>
+    </section>
+
+    ${tiresCardHtml}
+    ${customTrackersCardHtml}
+    ${tipsCardHtml}
+    ${deadlinesCardHtml}
+
+    <div class="section-header">
+      <h3 class="section-title">${stats.maintLogsDesc.length > 0 ? `メンテナンス・修理履歴（${escapeHtml(currentMonthLabel)}）` : 'メンテナンス・修理履歴'}</h3>
+      <button type="button" class="section-action" data-action="add-maint">＋ 整備追加</button>
+    </div>
+
+    <div class="log-list">${logsSectionHtml}</div>
+  `;
+}
+
+// ============================================================================
+// 2. 全体サマリー画面（生活拠点通貨ごとの合算 ＋ 他通貨プルダウン換算枠）
+// ============================================================================
+function buildSummaryViewHtml() {
+  const ratesMap = normalizeExchangeRates(
+    state.settings.exchange_rates,
+    state.settings.ntd_to_jpy_rate
+  );
+  const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+  const otherCurrencies = CURRENCY_ORDER.filter((c) => !homeCurrencies.includes(c));
+  const ownershipTab = state.summaryOwnershipTab === 'rental' ? 'rental' : 'owned';
+  const isRentalMode = ownershipTab === 'rental';
+
+  const ownedBikes = state.bikes.filter((b) => b.ownership_type !== 'rental');
+  const rentalBikes = state.bikes.filter((b) => b.ownership_type === 'rental');
+  const ownedCount = ownedBikes.length;
+  const rentalCount = rentalBikes.length;
+  const tabBikes = isRentalMode ? rentalBikes : ownedBikes;
+
+  // 現在の所有区分（愛車 / レンタル）における通貨別台数カウント
+  const countByCurrency = {};
+  for (const code of CURRENCY_ORDER) countByCurrency[code] = 0;
+  for (const b of tabBikes) {
+    const code = normalizeCurrencyCode(b.currency, 'JPY');
+    countByCurrency[code] = (countByCurrency[code] || 0) + 1;
+  }
+  const otherTotalCount = otherCurrencies.reduce((sum, c) => sum + (countByCurrency[c] || 0), 0);
+
+  // 表示中の枠を決定（デフォルトは設定で選んだ1番目の生活拠点通貨）
+  const activeSlot =
+    state.summarySelectedSlot === 'other' && otherCurrencies.length > 0
+      ? 'other'
+      : state.summarySelectedSlot && homeCurrencies.includes(state.summarySelectedSlot)
+        ? state.summarySelectedSlot
+        : homeCurrencies[0];
+
+  const isOtherMode = activeSlot === 'other';
+
+  // 他通貨枠で選択中の「対象他通貨」と「換算先の生活拠点通貨」
+  const activeOtherSource =
+    state.summaryOtherSourceCurrency !== 'ALL' &&
+    otherCurrencies.includes(state.summaryOtherSourceCurrency)
+      ? state.summaryOtherSourceCurrency
+      : 'ALL';
+  const convertToHome =
+    state.summaryOtherConvertTo && homeCurrencies.includes(state.summaryOtherConvertTo)
+      ? state.summaryOtherConvertTo
+      : homeCurrencies[0];
+
+  const targetCurrency = isOtherMode ? convertToHome : activeSlot;
+  const targetMeta = getCurrencyMeta(targetCurrency);
+  const currencyFilter = isOtherMode
+    ? activeOtherSource === 'ALL'
+      ? otherCurrencies
+      : activeOtherSource
+    : activeSlot;
+
+  const summary = calculateOverallSummary(
+    state.bikes,
+    state.fuelLogs,
+    state.maintenanceLogs,
+    targetCurrency,
+    ratesMap,
+    ownershipTab,
+    state.tripLogs,
+    currencyFilter
+  );
+
+  const formatSummaryMoney = (val) => {
+    const rounded = targetMeta.decimals > 0 ? Math.round(val * 100) / 100 : Math.round(val);
+    return formatCurrency(rounded, targetCurrency);
+  };
+
+  // 切り替えバー（設定順の生活拠点通貨ボタン ＋ 他通貨枠）
+  const slotButtonsHtml = [
+    ...homeCurrencies.map((code, idx) => {
+      const m = CURRENCIES[code];
+      const cnt = countByCurrency[code] || 0;
+      return `
+        <button type="button" class="currency-switch-btn ${activeSlot === code ? 'is-active' : ''}" data-summary-slot="${code}">
+          <span>${m.flag} ${m.symbol} ${code}</span>
+          <small class="currency-switch-cnt">${cnt}台${idx === 0 && homeCurrencies.length > 1 ? '・主' : ''}</small>
+        </button>
+      `;
+    }),
+    ...(otherCurrencies.length > 0
+      ? [
+          `
+        <button type="button" class="currency-switch-btn is-other-slot ${isOtherMode ? 'is-active' : ''}" data-summary-slot="other">
+          <span>他通貨</span>
+          <small class="currency-switch-cnt">${otherTotalCount}台</small>
+        </button>
+      `,
+        ]
+      : []),
+  ].join('');
+
+  // 他通貨枠選択時のみ表示する「対象他通貨プルダウン → 換算先の生活拠点通貨」コントロール
+  const otherControlsHtml = isOtherMode
+    ? `
+      <div class="summary-other-controls">
+        <div class="summary-other-field">
+          <label for="summary-other-source">対象通貨</label>
+          <select id="summary-other-source" class="summary-inline-select">
+            <option value="ALL" ${activeOtherSource === 'ALL' ? 'selected' : ''}>他通貨すべて (${otherTotalCount}台)</option>
+            ${otherCurrencies
+              .map((code) => {
+                const m = CURRENCIES[code];
+                const cnt = countByCurrency[code] || 0;
+                return `<option value="${code}" ${activeOtherSource === code ? 'selected' : ''}>${m.flag} ${m.label} (${cnt}台)</option>`;
+              })
+              .join('')}
+          </select>
+        </div>
+        <div class="summary-other-field">
+          <label for="summary-other-target">換算先（生活拠点）</label>
+          ${
+            homeCurrencies.length > 1
+              ? `
+            <select id="summary-other-target" class="summary-inline-select">
+              ${homeCurrencies
+                .map((code, idx) => {
+                  const m = CURRENCIES[code];
+                  return `<option value="${code}" ${convertToHome === code ? 'selected' : ''}>${m.flag} ${m.symbol} ${code}${idx === 0 ? '（主）' : ''}</option>`;
+                })
+                .join('')}
+            </select>
+          `
+              : `<div class="summary-other-fixed-target">${targetMeta.flag} ${targetMeta.shortLabel} に換算して合算</div>`
+          }
+        </div>
+      </div>
+    `
+    : '';
+
+  // ヒーロー見出しテキスト
+  const scopeNoun = isRentalMode ? 'レンタル/代車' : '愛車';
+  let summaryTotalLabel = '';
+  if (!isOtherMode) {
+    summaryTotalLabel = `${targetMeta.flag} ${targetMeta.label} の${scopeNoun} ${summary.perBike.length} 台の累計総費用（同通貨のみ合算）`;
+  } else if (activeOtherSource === 'ALL') {
+    summaryTotalLabel = `他通貨の${scopeNoun} ${summary.perBike.length} 台の累計総費用（${targetMeta.code} 換算合算）`;
+  } else {
+    const srcMeta = getCurrencyMeta(activeOtherSource);
+    summaryTotalLabel = `${srcMeta.flag} ${srcMeta.code} の${scopeNoun} ${summary.perBike.length} 台の累計総費用（${targetMeta.code} 換算）`;
+  }
+
+  // 為替レートバナー（他通貨換算時は実際に使われた通貨のレートを明示表示）
+  let rateBannerContentHtml = '';
+  if (isOtherMode) {
+    const displayCodes =
+      summary.includedCurrencies.length > 0
+        ? summary.includedCurrencies.filter((c) => c !== targetCurrency)
+        : activeOtherSource !== 'ALL'
+          ? [activeOtherSource]
+          : otherCurrencies.slice(0, 3);
+    const rateChips = displayCodes
+      .map((code) => {
+        const crossRate = convertCurrency(1, code, targetCurrency, ratesMap);
+        const dec = crossRate < 1 ? 4 : 2;
+        return `<strong>1 ${code} = ${crossRate.toFixed(dec)} ${targetCurrency}</strong>`;
+      })
+      .join(' / ');
+    rateBannerContentHtml = `
+      <div>
+        適用換算レート: ${rateChips || `<strong>換算対象なし</strong>`}
+        <div style="font-size:11px;color:#64748b;">
+          ${state.settings.rate_source === 'api' ? '公開API取得レート' : '手動設定レート'}
+          ${state.settings.rate_updated_at ? `・${escapeHtml(formatDateTime(state.settings.rate_updated_at))}` : ''}
+        </div>
+      </div>
+      <button type="button" class="rate-banner-link" data-nav="settings">レート・拠点変更</button>
+    `;
+  } else {
+    const homeOrderLabel = homeCurrencies.map((c, i) => `${i + 1}.${c}`).join(' / ');
+    rateBannerContentHtml = `
+      <div>
+        生活拠点通貨: <strong>${escapeHtml(homeOrderLabel)}</strong>
+        <div style="font-size:11px;color:#64748b;">
+          選択中の ${targetMeta.code} 車両のみ合算中${otherTotalCount > 0 ? `（他通貨に ${otherTotalCount} 台あり）` : ''}
+        </div>
+      </div>
+      <button type="button" class="rate-banner-link" data-nav="settings">拠点・レート設定</button>
+    `;
+  }
+
+  const bikesBreakdownHtml =
+    summary.perBike.length === 0
+      ? `
+      <div class="empty-state">
+        <div class="empty-state-icon">${isRentalMode ? '🔑' : '📊'}</div>
+        <h3>
+          ${
+            isOtherMode
+              ? activeOtherSource === 'ALL'
+                ? `他通貨の${scopeNoun}はまだありません`
+                : `${getCurrencyMeta(activeOtherSource).label} の${scopeNoun}はまだありません`
+              : `${targetMeta.label} の${scopeNoun}はまだありません`
+          }
+        </h3>
+        <p>
+          ${
+            !isOtherMode && otherTotalCount > 0
+              ? `他通貨に登録された車両が ${otherTotalCount} 台あります。上の「他通貨」タブ、または設定画面の生活拠点通貨から確認できます。`
+              : isRentalMode
+                ? '車両管理の「レンタル / 代車」タブから登録すると、レンタル基本料金と燃料代を合算表示できます。'
+                : '該当通貨の車両と記録を追加すると、ここにコスト内訳が表示されます。'
+          }
+        </p>
+      </div>
+    `
+      : summary.perBike
+          .map((item) => {
+            const origMeta = getCurrencyMeta(item.originalCurrency);
+            const isConverted = item.originalCurrency !== targetCurrency;
+            const thumbUrl = getBikeCoverUrl(item.bike);
+            const r = item.rentalSummary;
+            const rentalPeriod =
+              isRentalMode && (r?.start_date || r?.end_date)
+                ? `${(r.start_date || '').replace(/-/g, '/')} 〜 ${(r.end_date || '').replace(/-/g, '/')}`
+                : '';
+
+            return `
+              <article class="card summary-bike-card">
+                <div class="summary-bike-top">
+                  <div class="summary-bike-identity">
+                    ${
+                      thumbUrl
+                        ? `<div class="summary-bike-thumb-wrap"><img class="summary-bike-thumb" src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.bike.name)}" style="${getCoverImageStyle(item.bike)}" /></div>`
+                        : ''
+                    }
+                    <div style="min-width:0;flex:1;">
+                      <h3 class="summary-bike-name">
+                        <span class="bike-pill-dot" style="background:${getThemeDotBackground(getThemeColorMeta(item.bike.theme_color))};margin-right:5px;vertical-align:middle;"></span>
+                        ${item.bike.vehicle_type === 'car' ? '🚗 ' : ''}${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
+                      </h3>
+                      <div class="log-meta-strip" style="margin-top:3px;">
+                        <span class="log-tag">${origMeta.flag} ${origMeta.shortLabel}</span>
+                        <span>走行 ${formatNumber(item.totalDistance, 1)} km</span>
+                        ${item.avgKmPerLiter != null ? `<span>平均 ${formatNumber(item.avgKmPerLiter, 1)} km/L</span>` : ''}
+                        ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="summary-bike-total">
+                    <strong>${formatSummaryMoney(item.combinedConverted)}</strong>
+                    ${isConverted ? `<small>元額 ${formatCurrency(item.combinedOriginal, item.originalCurrency)}</small>` : `<small>換算なし</small>`}
+                  </div>
+                </div>
+
+                <div class="summary-bike-grid">
+                  <div>
+                    <span class="kpi-label">⛽ 燃料代 (${item.fuelCount}件)</span>
+                    <strong>${formatSummaryMoney(item.fuelConverted)}</strong>
+                    ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.fuelOriginal, item.originalCurrency)}</span>` : ''}
+                  </div>
+                  <div>
+                    <span class="kpi-label">${isRentalMode ? '🔑 レンタル基本料金' : `🔧 純粋な維持費 (${item.pureMaintCount}件)`}</span>
+                    <strong>${formatSummaryMoney(isRentalMode ? item.secondaryConverted : item.pureMaintConverted)}</strong>
+                    ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(isRentalMode ? item.secondaryOriginal : item.pureMaintOriginal, item.originalCurrency)}</span>` : ''}
+                  </div>
+                </div>
+                ${
+                  !isRentalMode
+                    ? `
+                  <div class="summary-bike-custom-row">
+                    <div class="summary-bike-custom-left">
+                      <span class="summary-custom-dot"></span>
+                      <span>✨ カスタム・パーツ費 (${item.customCount}件)</span>
+                    </div>
+                    <div class="summary-bike-custom-right">
+                      <strong>${formatSummaryMoney(item.customConverted)}</strong>
+                      ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.customOriginal, item.originalCurrency)}</span>` : ''}
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
+              </article>
+            `;
+          })
+          .join('');
+
+  return `
+    <div class="summary-ownership-tabs" role="tablist" aria-label="集計対象の切り替え">
+      <button type="button" class="summary-ownership-btn ${!isRentalMode ? 'is-active' : ''}" data-summary-ownership="owned" role="tab" aria-selected="${!isRentalMode}">
+        🏠 愛車 (${ownedCount})
+      </button>
+      <button type="button" class="summary-ownership-btn ${isRentalMode ? 'is-active' : ''}" data-summary-ownership="rental" role="tab" aria-selected="${isRentalMode}">
+        🔑 レンタル / 代車 (${rentalCount})
+      </button>
+    </div>
+
+    <section class="summary-hero">
+      <div class="summary-toggle-row is-multi" role="tablist" aria-label="生活拠点通貨と他通貨の切り替え">
+        ${slotButtonsHtml}
+      </div>
+
+      ${otherControlsHtml}
+
+      <div class="summary-total-label">${escapeHtml(summaryTotalLabel)}</div>
+      <div class="summary-total-value">${formatSummaryMoney(summary.totalCombinedConverted)}</div>
+
+      ${
+        isRentalMode
+          ? `
+        <div class="summary-split">
+          <div class="summary-split-item">
+            <span>⛽ 累計燃料代</span>
+            <strong>${formatSummaryMoney(summary.totalFuelConverted)}</strong>
+          </div>
+          <div class="summary-split-item">
+            <span>🔑 累計レンタル基本料金</span>
+            <strong>${formatSummaryMoney(summary.totalSecondaryConverted)}</strong>
+          </div>
+        </div>
+      `
+          : `
+        <div class="summary-split is-2x2">
+          <div class="summary-split-item">
+            <span>⛽ 累計燃料代</span>
+            <strong>${formatSummaryMoney(summary.totalFuelConverted)}</strong>
+          </div>
+          <div class="summary-split-item">
+            <span>🔧 維持費（整備・消耗品）</span>
+            <strong>${formatSummaryMoney(summary.totalPureMaintConverted)}</strong>
+          </div>
+          <div class="summary-split-item is-custom">
+            <span>✨ カスタム・パーツ費</span>
+            <strong>${formatSummaryMoney(summary.totalCustomConverted)}</strong>
+          </div>
+          <div class="summary-split-item is-running">
+            <span>🛡️ 純粋な維持費計（燃料＋整備）</span>
+            <strong>${formatSummaryMoney(summary.totalRunningConverted)}</strong>
+          </div>
+        </div>
+      `
+      }
+    </section>
+
+    <div class="rate-banner">
+      ${rateBannerContentHtml}
+    </div>
+
+    <div class="section-header">
+      <h3 class="section-title">${isRentalMode ? 'レンタル / 代車別コスト内訳' : '車両別コスト内訳'}</h3>
+      <span class="field-hint">総走行 ${formatNumber(summary.totalDistanceAll, 1)} km</span>
+    </div>
+
+    <div class="log-list">${bikesBreakdownHtml}</div>
+  `;
+}
+
+// ============================================================================
+// 2.5 旅・お出かけ画面（旅一覧 / 車両フィルター / 詳細・自動給油連携・タイムライン）
+// ============================================================================
+function formatTripPeriod(startDate, endDate, days) {
+  const s = (startDate || '').replace(/-/g, '/');
+  const e = (endDate || '').replace(/-/g, '/');
+  if (!s) return '';
+  const daysSuffix = days === 1 ? '（日帰り）' : days != null ? `（${days}日間）` : '';
+  if (!e || s === e) return `${s}${daysSuffix}`;
+  const shortEnd = s.slice(0, 5) === e.slice(0, 5) ? e.slice(5) : e;
+  return `${s} 〜 ${shortEnd}${daysSuffix}`;
+}
+
+function combineTripMeta({ spots = [], expenses = [], linkedFuels = [], tripOnlyFuels = [] }) {
+  return [...spots, ...expenses, ...linkedFuels, ...tripOnlyFuels];
+}
+
+function buildTripDetailViewHtml(trip) {
+  const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+  const currency = bike?.currency || 'JPY';
+  const bikeTheme = getThemeColorMeta(bike?.theme_color);
+  const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+  const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
+  const vehicleIcon =
+    bike?.ownership_type === 'rental' ? '🔑 ' : bike?.vehicle_type === 'car' ? '🚗 ' : '🏍️ ';
+  const bikeDisplayName = bike
+    ? `${bike.manufacturer ? `${bike.manufacturer} ` : ''}${bike.name}`
+    : '削除済み車両';
+  const hasValidRouteUrl = Boolean(trip.route_url && /^https?:\/\//i.test(trip.route_url));
+
+  const linkedFuelRowsHtml =
+    stats.tripFuelLogs.length === 0
+      ? `
+        <div class="trip-linked-empty">
+          <p>期間中（${escapeHtml(stats.startDate.replace(/-/g, '/'))}〜${escapeHtml(stats.endDate.replace(/-/g, '/'))}）の給油記録はまだありません。翌日など期間外に給油した場合は「期間外を連携」から既存の給油ログを紐づけられます。</p>
+          ${
+            bike
+              ? `
+            <div class="trip-fuel-action-row">
+              <button type="button" class="care-mini-btn" data-action="link-trip-fuel">🔗 期間外の給油を連携</button>
+              <button type="button" class="care-mini-btn" data-add-trip-fuel="${escapeHtml(bike.id)}" data-trip-fuel-date="${escapeHtml(stats.endDate)}">＋ この旅の給油を記録</button>
+            </div>
+          `
+              : ''
+          }
+        </div>
+      `
+      : `
+        <div class="trip-linked-fuel-list">
+          ${stats.tripFuelLogs
+            .map((log) => {
+              const sourceTagHtml = log.isTripOnly
+                ? '<span class="log-tag is-partial">旅専用（履歴未反映）</span>'
+                : log.isLinkedOutOfRange
+                  ? '<span class="log-tag is-baseline">期間外連携</span>'
+                  : '';
+              const odoText =
+                log.odometer != null ? `ODO ${formatNumber(log.odometer, 1)} km` : 'ODO未入力';
+              const actionBtnsHtml = log.isTripOnly
+                ? `<button type="button" class="care-inline-edit" data-edit-trip-only-fuel="${escapeHtml(log.id)}">編集</button>`
+                : log.isLinkedOutOfRange
+                  ? `
+                    <button type="button" class="care-inline-edit" data-unlink-trip-fuel="${escapeHtml(log.id)}">解除</button>
+                    <button type="button" class="care-inline-edit" data-edit-fuel="${escapeHtml(log.id)}">編集</button>
+                  `
+                  : `<button type="button" class="care-inline-edit" data-edit-fuel="${escapeHtml(log.id)}">編集</button>`;
+
+              return `
+                <div class="trip-linked-fuel-row">
+                  <div class="trip-linked-fuel-main">
+                    <span class="log-date">${escapeHtml(formatDate(log.recorded_at))}</span>
+                    ${sourceTagHtml}
+                    <span>${escapeHtml(odoText)}</span>
+                    <span>${formatNumber(log.liters, 2)} L</span>
+                    ${log.calcStatus === 'calculated' ? `<span class="log-tag is-full">${formatNumber(log.kmPerLiter, 1)} km/L</span>` : ''}
+                  </div>
+                  <div class="trip-linked-fuel-right">
+                    <strong>${formatCurrency(log.amount, currency)}</strong>
+                    ${actionBtnsHtml}
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  const spotsTimelineHtml =
+    stats.spots.length === 0
+      ? `
+        <div class="empty-state" style="padding:20px 14px;">
+          <div class="empty-state-icon">📍</div>
+          <h3>立ち寄りスポットがまだありません</h3>
+          <p>休憩した道の駅・絶景ポイント・ランチのお店などを写真付きタイムラインで残せます。</p>
+          <button type="button" class="btn btn-primary btn-sm" data-action="add-trip-spot">＋ 最初のスポットを追加</button>
+        </div>
+      `
+      : `
+        <div class="trip-timeline">
+          ${stats.spots
+            .map((spot, idx) => {
+              const photoUrl = getResolvedPhotoUrl(spot.photo_path);
+              return `
+                <div class="trip-timeline-item">
+                  <div class="trip-timeline-rail">
+                    <span class="trip-timeline-dot">${idx + 1}</span>
+                    ${idx < stats.spots.length - 1 ? '<span class="trip-timeline-line"></span>' : ''}
+                  </div>
+                  <article class="trip-spot-card">
+                    <div class="trip-spot-head">
+                      <h4 class="trip-spot-name">${escapeHtml(spot.place_name)}</h4>
+                      <div class="trip-spot-actions">
+                        ${idx > 0 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="-1" aria-label="上へ移動">↑</button>` : ''}
+                        ${idx < stats.spots.length - 1 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="1" aria-label="下へ移動">↓</button>` : ''}
+                        <button type="button" class="care-inline-edit" data-edit-trip-spot="${escapeHtml(spot.id)}">編集</button>
+                      </div>
+                    </div>
+                    ${spot.memo ? `<p class="trip-spot-memo">${escapeHtml(spot.memo)}</p>` : ''}
+                    ${
+                      photoUrl
+                        ? `
+                      <button type="button" class="trip-spot-photo-btn" data-open-spot-lightbox="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.place_name)}の写真を拡大表示">
+                        <img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(spot.place_name)}" loading="lazy" />
+                        <span class="photo-thumb-zoom-hint">🔍 拡大</span>
+                      </button>
+                    `
+                        : ''
+                    }
+                  </article>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  return `
+    <div class="fuel-all-header">
+      <div class="fuel-all-header-left">
+        <button type="button" class="fuel-back-btn" data-action="close-trip-detail">← 旅一覧へ</button>
+        <div class="fuel-all-title-wrap">
+          <h3 class="fuel-all-title">旅の記録詳細</h3>
+          <div class="fuel-all-sub">${escapeHtml(periodLabel)}</div>
+        </div>
+      </div>
+      <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
+    </div>
+
+    <section class="bike-hero-card trip-detail-hero">
+      <div class="trip-hero-vehicle-row">
+        <span class="trip-hero-vehicle-pill">
+          <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
+          <span>${vehicleIcon}${escapeHtml(bikeDisplayName)}</span>
+        </span>
+        <span class="trip-hero-date-pill">📅 ${escapeHtml(periodLabel)}</span>
+      </div>
+
+      <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
+
+      <div class="trip-hero-odo-strip">
+        <div>
+          <span class="bike-hero-odo-label">総走行距離</span>
+          <div class="trip-hero-dist-val">
+            ${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} <small>km</small>` : '<small>ODO未設定</small>'}
+          </div>
+        </div>
+        ${
+          stats.startOdo != null || stats.endOdo != null
+            ? `<div class="trip-hero-odo-range">${stats.startOdo != null ? formatNumber(stats.startOdo, 1) : '?'} → ${stats.endOdo != null ? formatNumber(stats.endOdo, 1) : '?'} km</div>`
+            : ''
+        }
+      </div>
+
+      ${
+        hasValidRouteUrl
+          ? `
+        <a class="trip-route-link-btn" href="${escapeHtml(trip.route_url)}" target="_blank" rel="noopener noreferrer">
+          <span>🗺️ ルートマップを開く</span>
+          <span>↗</span>
+        </a>
+      `
+          : ''
+      }
+
+      ${trip.memo ? `<p class="bike-hero-memo">${escapeHtml(trip.memo)}</p>` : ''}
+    </section>
+
+    <section class="card trip-cost-card">
+      <div class="trip-cost-top">
+        <div>
+          <div class="kpi-label">この旅の総走行コスト</div>
+          <div class="trip-cost-total-val">${formatCurrency(Math.round(stats.tripTotalCost), currency)}</div>
+        </div>
+        <div class="trip-cost-top-right">
+          ${stats.costPerKm != null ? `<span class="log-tag is-fuel-type">${formatCurrency(stats.costPerKm, currency, 1)}/km</span>` : ''}
+        </div>
+      </div>
+
+      <div class="trip-cost-split">
+        <div class="trip-cost-chip">
+          <span>⛽ ガソリン代</span>
+          <strong>${formatCurrency(Math.round(stats.tripFuelCost), currency)}</strong>
+          <small>${stats.tripFuelCount}回 / ${formatNumber(stats.tripFuelLiters, 2)} L</small>
+        </div>
+        <button type="button" class="trip-cost-chip is-actionable" data-edit-trip-cost-total="toll">
+          <span>🛣️ 高速・有料</span>
+          <strong>${formatCurrency(Math.round(stats.tollCost), currency)}</strong>
+          <small>${stats.tollCost > 0 ? '合計を編集' : '＋ タップで合計入力'}</small>
+        </button>
+        <button type="button" class="trip-cost-chip is-actionable" data-edit-trip-cost-total="parking">
+          <span>🅿️ 駐車場代</span>
+          <strong>${formatCurrency(Math.round(stats.parkingCost), currency)}</strong>
+          <small>${stats.parkingCost > 0 ? '合計を編集' : '＋ タップで合計入力'}</small>
+        </button>
+      </div>
+
+      <div class="trip-expenses-section">
+        <div class="trip-expenses-head">
+          <span class="trip-expenses-title">🧾 高速・駐車場代の入力 (${stats.expenses.length}件)</span>
+          <div class="trip-expense-actions">
+            <button type="button" class="care-mini-btn" data-add-trip-expense="toll">＋ 高速</button>
+            <button type="button" class="care-mini-btn" data-add-trip-expense="parking">＋ 駐車</button>
+          </div>
+        </div>
+        ${
+          stats.expenses.length > 0
+            ? `
+          <div class="trip-expense-list">
+            ${stats.expenses
+              .map((exp) => {
+                const isParking = exp.expense_type === 'parking';
+                const dateLabel = exp.date ? exp.date.slice(5).replace('-', '/') : '';
+                return `
+                  <div class="trip-expense-row">
+                    <div class="trip-expense-main">
+                      <span class="trip-expense-type-pill ${isParking ? 'is-parking' : 'is-toll'}">${isParking ? '🅿️ 駐車' : '🛣️ 高速'}</span>
+                      <span class="trip-expense-label">${escapeHtml(exp.label || (isParking ? '駐車場代' : '高速・有料道路'))}</span>
+                      ${dateLabel ? `<span class="trip-expense-date">${escapeHtml(dateLabel)}</span>` : ''}
+                    </div>
+                    <div class="trip-expense-right">
+                      <strong>${formatCurrency(exp.amount, currency)}</strong>
+                      <button type="button" class="care-inline-edit" data-edit-trip-expense="${escapeHtml(exp.id)}">編集</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+            : stats.tollCost > 0 || stats.parkingCost > 0
+              ? `<p class="trip-expense-empty">合計金額（高速 ${formatCurrency(stats.tollCost, currency)} / 駐車 ${formatCurrency(stats.parkingCost, currency)}）が反映中。1件ずつ記録したい場合は「＋ 高速」「＋ 駐車」から追加できます。</p>`
+              : `<p class="trip-expense-empty">ETC・有料道路・コインパーキングを1件ずつ入力できます。合計金額だけ入力したい場合は上の「高速・有料」「駐車場代」をタップしてください。</p>`
+        }
+      </div>
+
+      <div class="trip-fuel-kpi-row">
+        <div class="trip-fuel-kpi-item">
+          <span class="kpi-label">旅の平均燃費</span>
+          <strong>${stats.tripAvgKmPerLiter != null ? `${formatNumber(stats.tripAvgKmPerLiter, 1)} <small>km/L</small>` : '-'}</strong>
+          <span class="trip-fuel-kpi-sub">
+            ${
+              stats.avgKmPerLiterSource === 'full_tank'
+                ? '満タン給油から算出'
+                : stats.avgKmPerLiterSource === 'odo_estimate'
+                  ? '旅ODO÷給油量（参考値）'
+                  : '給油ログから自動算出'
+            }
+          </span>
+        </div>
+        <div class="trip-fuel-kpi-item">
+          <span class="kpi-label">合計給油量</span>
+          <strong>${formatNumber(stats.tripFuelLiters, 2)} <small>L</small></strong>
+          <span class="trip-fuel-kpi-sub">
+            ${
+              stats.linkedFuelIds.length > 0 || stats.tripOnlyFuels.length > 0
+                ? `計 ${stats.tripFuelCount} 件（期間外・旅専用含む）`
+                : `期間中の給油 ${stats.tripFuelCount} 件自動連携`
+            }
+          </span>
+        </div>
+      </div>
+
+      <details class="trip-linked-fuel-details" open>
+        <summary class="trip-linked-fuel-summary">
+          <span>⛽ 連携・記録した給油ログ (${stats.tripFuelLogs.length}件)</span>
+          ${
+            bike
+              ? `
+            <div class="trip-fuel-summary-actions">
+              <button type="button" class="care-inline-edit" data-action="link-trip-fuel">🔗 期間外連携</button>
+              <button type="button" class="care-inline-edit" data-add-trip-fuel="${escapeHtml(bike.id)}" data-trip-fuel-date="${escapeHtml(stats.endDate)}">＋ 給油追加</button>
+            </div>
+          `
+              : ''
+          }
+        </summary>
+        ${linkedFuelRowsHtml}
+      </details>
+    </section>
+
+    <div class="section-header">
+      <h3 class="section-title">📍 立ち寄りスポット (${stats.spots.length}件)</h3>
+      <button type="button" class="section-action" data-action="add-trip-spot">＋ スポット追加</button>
+    </div>
+
+    ${spotsTimelineHtml}
+  `;
+}
+
+function buildTripsViewHtml() {
+  if (state.tripTableMissing) {
+    return `
+      <div class="empty-state">
+        <div class="empty-state-icon">🗺️</div>
+        <h3>旅ログテーブルの準備が必要です</h3>
+        <p>Supabase の SQL Editor で <code>supabase/add_trip_logs.sql</code> を実行すると、「旅・お出かけ」のクラウド保存とリアルタイム同期が有効になります。</p>
+        <button type="button" class="btn btn-primary" id="trip-retry-sync-btn">🔄 テーブル作成後に再読み込み</button>
+      </div>
+    `;
+  }
+
+  if (state.bikes.length === 0) {
+    return `
+      <div class="empty-state">
+        <div class="empty-state-icon">🗺️</div>
+        <h3>まずは車両を登録しましょう</h3>
+        <p>バイクや車を登録すると、車両ごとのツーリング・ドライブ記録と給油自動連携が利用できます。</p>
+        <button type="button" class="btn btn-primary" data-nav="bikes">車両管理へ移動</button>
+      </div>
+    `;
+  }
+
+  // 詳細画面表示中
+  if (state.activeTripId) {
+    const activeTrip = state.tripLogs.find((t) => t.id === state.activeTripId);
+    if (activeTrip) {
+      return buildTripDetailViewHtml(activeTrip);
+    }
+    state.activeTripId = null;
+  }
+
+  // 一覧画面：車両ごとの絞り込みピルバー
+  const allVehiclesOrdered = [
+    ...getVehiclesByOwnership('owned'),
+    ...getVehiclesByOwnership('rental'),
+  ];
+  const filterBikeId =
+    state.tripFilterBikeId !== 'all' && state.bikes.some((b) => b.id === state.tripFilterBikeId)
+      ? state.tripFilterBikeId
+      : 'all';
+
+  const tripCountByBike = new Map();
+  for (const t of state.tripLogs) {
+    tripCountByBike.set(t.bike_id, (tripCountByBike.get(t.bike_id) || 0) + 1);
+  }
+
+  const filterPillsHtml = [
+    `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all">🗺️ すべて (${state.tripLogs.length})</button>`,
+    ...allVehiclesOrdered.map((b) => {
+      const bTheme = getThemeColorMeta(b.theme_color);
+      const dotBg = getThemeDotBackground(bTheme);
+      const prefix = b.ownership_type === 'rental' ? '🔑 ' : b.vehicle_type === 'car' ? '🚗 ' : '';
+      const cnt = tripCountByBike.get(b.id) || 0;
+      return `
+        <button type="button" class="bike-pill ${filterBikeId === b.id ? 'is-active' : ''}" data-trip-filter="${escapeHtml(b.id)}">
+          <span class="bike-pill-dot" style="background:${dotBg}"></span>
+          <span>${prefix}${escapeHtml(b.name)} (${cnt})</span>
+        </button>
+      `;
+    }),
+  ].join('');
+
+  const filteredTrips = [...state.tripLogs]
+    .filter((t) => (filterBikeId === 'all' ? true : t.bike_id === filterBikeId))
+    .sort((a, b) => {
+      const dCmp = String(b.start_date || '').localeCompare(String(a.start_date || ''));
+      if (dCmp !== 0) return dCmp;
+      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+    });
+
+  const tripCardsHtml =
+    filteredTrips.length === 0
+      ? `
+        <div class="empty-state">
+          <div class="empty-state-icon">🗺️</div>
+          <h3>旅・お出かけの記録がまだありません</h3>
+          <p>ツーリングやドライブの日程・ODO・高速/駐車場代・スポット写真をまとめて残すと、期間中の給油から実燃費と総コストを自動集計します。</p>
+          <button type="button" class="btn btn-primary" data-action="add-trip">＋ 最初の旅を記録</button>
+        </div>
+      `
+      : filteredTrips
+          .map((trip) => {
+            const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+            const currency = bike?.currency || 'JPY';
+            const bikeTheme = getThemeColorMeta(bike?.theme_color);
+            const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+            const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
+            const firstSpotWithPhoto = stats.spots.find((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
+            const cardPhotoUrl = firstSpotWithPhoto ? getResolvedPhotoUrl(firstSpotWithPhoto.photo_path) : '';
+            const vehiclePrefix =
+              bike?.ownership_type === 'rental' ? '🔑 ' : bike?.vehicle_type === 'car' ? '🚗 ' : '';
+
+            return `
+              <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : ''}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
+                ${
+                  cardPhotoUrl
+                    ? `
+                  <div class="trip-card-cover-wrap">
+                    <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" loading="lazy" />
+                    <span class="trip-card-photo-count">📍 スポット ${stats.spots.length}件</span>
+                  </div>
+                `
+                    : ''
+                }
+                <div class="trip-card-body">
+                  <div class="trip-card-meta-top">
+                    <span class="trip-vehicle-badge">
+                      <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
+                      <span>${vehiclePrefix}${escapeHtml(bike ? bike.name : '車両')}</span>
+                    </span>
+                    <span class="log-date">${escapeHtml(periodLabel)}</span>
+                  </div>
+
+                  <h3 class="trip-card-title">${escapeHtml(trip.title)}</h3>
+
+                  <div class="trip-card-metrics">
+                    <div>
+                      <span>走行距離</span>
+                      <strong>${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} km` : '-'}</strong>
+                    </div>
+                    <div>
+                      <span>旅の平均燃費</span>
+                      <strong>${stats.tripAvgKmPerLiter != null ? `${formatNumber(stats.tripAvgKmPerLiter, 1)} km/L` : '-'}</strong>
+                    </div>
+                    <div>
+                      <span>総走行コスト</span>
+                      <strong>${formatCurrency(Math.round(stats.tripTotalCost), currency)}</strong>
+                    </div>
+                  </div>
+
+                  <div class="log-meta-strip">
+                    <span>⛽ 給油 ${stats.tripFuelCount}回 (${formatNumber(stats.tripFuelLiters, 1)} L)</span>
+                    ${stats.tollCost > 0 ? `<span>🛣️ 高速 ${formatCurrency(stats.tollCost, currency)}</span>` : ''}
+                    ${stats.parkingCost > 0 ? `<span>🅿️ 駐車 ${formatCurrency(stats.parkingCost, currency)}</span>` : ''}
+                    ${!cardPhotoUrl ? `<span>📍 スポット ${stats.spots.length}件</span>` : ''}
+                  </div>
+
+                  ${trip.memo ? `<p class="trip-card-memo">${escapeHtml(trip.memo)}</p>` : ''}
+                </div>
+              </article>
+            `;
+          })
+          .join('');
+
+  return `
+    <div class="bike-switcher-wrap" aria-label="車両で旅を絞り込み">
+      ${filterPillsHtml}
+    </div>
+
+    <div class="section-header">
+      <h3 class="section-title">旅・お出かけログ (${filteredTrips.length}件)</h3>
+      <button type="button" class="section-action" data-action="add-trip">＋ 新しい旅</button>
+    </div>
+
+    <div class="log-list">${tripCardsHtml}</div>
+  `;
+}
+
+// ============================================================================
+// 3. 車両管理画面（所有車両 / レンタル・代車 2タブ ＋ 上:バイク / 下:車）
+// ============================================================================
+function buildManageVehicleCardHtml(bike) {
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+  const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+  const isSelected = bike.id === state.activeBikeId;
+  const coverUrl = getBikeCoverUrl(bike);
+  const oilInterval =
+    Number(bike.oil_change_interval_km) || (bike.vehicle_type === 'car' ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000);
+  const bikeTheme = getThemeColorMeta(bike.theme_color);
+  const bikeSubHeader = [bike.manufacturer, bike.model_year_code]
+    .filter((s) => Boolean((s || '').trim()))
+    .join(' • ');
+  const isRental = stats.isRental;
+  const r = stats.rentalSummary;
+  const ownedPeriodText = formatOwnershipPeriodDisplay(bike);
+  const rentalPeriod =
+    r.start_date || r.end_date
+      ? `${(r.start_date || '').replace(/-/g, '/')} 〜 ${(r.end_date || '').replace(/-/g, '/')}`
+      : '';
+
+  return `
+    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''}">
+      ${
+        coverUrl
+          ? `
+        <div class="bike-manage-cover-wrap">
+          <img class="bike-manage-cover-img" src="${escapeHtml(coverUrl)}" alt="${escapeHtml(bike.name)}" style="${getCoverImageStyle(bike)}" loading="lazy" />
+          <button type="button" class="bike-manage-cover-zoom" data-zoom-bike-cover="${escapeHtml(bike.id)}" aria-label="写真を拡大">拡大</button>
+        </div>
+      `
+          : ''
+      }
+      <div class="bike-manage-body">
+        <div class="bike-manage-head">
+          <div>
+            ${bikeSubHeader ? `<div class="card-maker-label">${escapeHtml(bikeSubHeader)}</div>` : ''}
+            <h3 class="summary-bike-name">
+              <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)};margin-right:5px;vertical-align:middle;"></span>
+              ${escapeHtml(bike.name)}
+            </h3>
+            <div class="log-meta-strip" style="margin-top:4px;">
+              <span class="log-tag ${curr.code === 'JPY' ? 'is-baseline' : 'is-partial'}">${curr.flag} ${curr.shortLabel}</span>
+              ${bike.displacement_cc ? `<span>${formatNumber(bike.displacement_cc)} cc</span>` : ''}
+              ${bike.default_fuel_type ? `<span>⛽ ${escapeHtml(bike.default_fuel_type)}</span>` : ''}
+            </div>
+          </div>
+          <div class="bike-manage-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
+            <button type="button" class="btn ${isSelected ? 'btn-dark' : 'btn-primary'} btn-sm" data-open-bike="${escapeHtml(bike.id)}">
+              ${isSelected ? '選択中' : '開く'}
+            </button>
+          </div>
+        </div>
+        ${
+          isRental
+            ? `
+          <div class="log-meta-strip">
+            ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}${r.days ? ` (${r.days}日間)` : ''}</span>` : ''}
+            <span>走行: <strong>${formatNumber(r.distance, 1)} km</strong></span>
+            ${r.shop_name ? `<span>📍 ${escapeHtml(r.shop_name)}</span>` : ''}
+          </div>
+        `
+            : `
+          <div class="log-meta-strip">
+            <span>現在ODO: <strong>${formatNumber(stats.latestOdometer, 1)} km</strong></span>
+            ${ownedPeriodText ? `<span>📅 ${escapeHtml(ownedPeriodText)}</span>` : ''}
+            <span>オイル目安: <strong>${formatNumber(oilInterval)} km</strong></span>
+            <span>給油 ${stats.fuelLogsDesc.length}件・整備 ${stats.maintLogsDesc.length}件</span>
+          </div>
+        `
+        }
+        ${bike.memo ? `<p class="log-memo" style="color:#475569;">${escapeHtml(bike.memo)}</p>` : ''}
+      </div>
+    </article>
+  `;
+}
+
+function buildBikesManageViewHtml() {
+  const activeBike = state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+  const activeCoverUrl = activeBike ? getBikeCoverUrl(activeBike) : '';
+  const activeStats = activeBike
+    ? calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs)
+    : null;
+
+  const ownedList = state.bikes.filter((b) => b.ownership_type !== 'rental');
+  const rentalList = state.bikes.filter((b) => b.ownership_type === 'rental');
+  const activeTab = state.bikesManageTab === 'rental' ? 'rental' : 'owned';
+  const currentGroup = activeTab === 'rental' ? rentalList : ownedList;
+
+  const motoList = currentGroup.filter((b) => b.vehicle_type !== 'car');
+  const carList = currentGroup.filter((b) => b.vehicle_type === 'car');
+
+  const activeBannerHtml =
+    activeBike && activeCoverUrl
+      ? `
+      <section class="bike-hero-banner is-compact" aria-label="選択中の車両カバー">
+        <img class="bike-hero-banner-img" src="${escapeHtml(activeCoverUrl)}" alt="${escapeHtml(activeBike.name)}" style="${getCoverImageStyle(activeBike)}" />
+        <div class="bike-hero-banner-scrim"></div>
+        <div class="bike-hero-banner-actions">
+          <button type="button" class="hero-action-chip" data-zoom-bike-cover="${escapeHtml(activeBike.id)}">🔍 拡大</button>
+          <button type="button" class="hero-action-chip" data-edit-bike="${escapeHtml(activeBike.id)}">📷 調整・編集</button>
+        </div>
+        <div class="bike-hero-banner-content">
+          <span class="bike-hero-odo-label" style="color:#fdba74;margin-bottom:2px;">選択中の車両</span>
+          <div class="bike-hero-top">
+            <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
+            <div class="bike-hero-odo">
+              <div class="bike-hero-odo-val">${formatNumber(activeStats.isRental ? activeStats.rentalSummary.distance : activeStats.latestOdometer, 1)} <small>km</small></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    `
+      : '';
+
+  const motoSectionHtml = `
+    <section class="vehicle-group-section">
+      <div class="section-header">
+        <h3 class="section-title">🏍️ バイク (${motoList.length}台)</h3>
+        <button type="button" class="btn btn-primary btn-sm" data-add-vehicle="bike">＋ バイクを登録</button>
+      </div>
+      ${
+        motoList.length > 0
+          ? `<div class="log-list">${motoList.map(buildManageVehicleCardHtml).join('')}</div>`
+          : `<div class="vehicle-group-empty">${activeTab === 'rental' ? 'レンタル / 代車のバイクはまだありません' : '登録済みのバイクはまだありません'}</div>`
+      }
+    </section>
+  `;
+
+  const carSectionHtml = `
+    <section class="vehicle-group-section">
+      <div class="section-header">
+        <h3 class="section-title">🚗 車 (${carList.length}台)</h3>
+        <button type="button" class="btn btn-primary btn-sm" data-add-vehicle="car">＋ 車を登録</button>
+      </div>
+      ${
+        carList.length > 0
+          ? `<div class="log-list">${carList.map(buildManageVehicleCardHtml).join('')}</div>`
+          : `<div class="vehicle-group-empty">${activeTab === 'rental' ? 'レンタル / 代車の車はまだありません' : '登録済みの車はまだありません'}</div>`
+      }
+    </section>
+  `;
+
+  return `
+    ${activeBannerHtml}
+    <div class="section-header">
+      <h3 class="section-title">登録済み車両 (${state.bikes.length}台)</h3>
+    </div>
+    <div class="sub-tabs" role="tablist" aria-label="所有区分の切り替え">
+      <button type="button" class="sub-tab-btn ${activeTab === 'owned' ? 'is-active' : ''}" data-manage-tab="owned" role="tab" aria-selected="${activeTab === 'owned'}">
+        <span>🏠 所有車両</span>
+        <span class="tab-count">${ownedList.length}</span>
+      </button>
+      <button type="button" class="sub-tab-btn ${activeTab === 'rental' ? 'is-active' : ''}" data-manage-tab="rental" role="tab" aria-selected="${activeTab === 'rental'}">
+        <span>🔑 レンタル / 代車</span>
+        <span class="tab-count">${rentalList.length}</span>
+      </button>
+    </div>
+    ${motoSectionHtml}
+    ${carSectionHtml}
+  `;
+}
+
+function formatCrossRateDisplay(rate) {
+  const num = Number(rate);
+  if (!Number.isFinite(num) || num <= 0) return '-';
+  return num < 1 ? num.toFixed(4) : num.toFixed(2);
+}
+
+function getEffectiveRateEditPair(homeCurrencies = ['JPY']) {
+  const defaultTo = homeCurrencies[0] || 'JPY';
+  const toCurr =
+    state.rateEditToCurrency && CURRENCY_ORDER.includes(state.rateEditToCurrency)
+      ? state.rateEditToCurrency
+      : defaultTo;
+  let fromCurr =
+    state.rateEditFromCurrency && CURRENCY_ORDER.includes(state.rateEditFromCurrency)
+      ? state.rateEditFromCurrency
+      : toCurr === 'JPY'
+        ? 'NTD'
+        : 'JPY';
+  if (fromCurr === toCurr) {
+    fromCurr = CURRENCY_ORDER.find((c) => c !== toCurr) || 'USD';
+  }
+  return { fromCurr, toCurr };
+}
+
+// ============================================================================
+// 4. 設定画面（生活拠点通貨・汎用為替レート設定[デフォルト折りたたみ]・同期管理）
+// ============================================================================
+function buildSettingsViewHtml() {
+  const ratesMap = normalizeExchangeRates(
+    state.settings.exchange_rates,
+    state.settings.ntd_to_jpy_rate
+  );
+  const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+  const { fromCurr, toCurr } = getEffectiveRateEditPair(homeCurrencies);
+  const pairRateVal = convertCurrency(1, fromCurr, toCurr, ratesMap);
+  const pairRateDisplay = formatCrossRateDisplay(pairRateVal);
+  const feedback = state.rateFetchFeedback;
+
+  const homeSummaryHint = homeCurrencies.join(' / ');
+  const rateSummaryHint = `1 ${fromCurr} = ${pairRateDisplay} ${toCurr}`;
+
+  const homeOrderListHtml = homeCurrencies
+    .map((code, idx) => {
+      const m = CURRENCIES[code];
+      return `
+        <div class="home-currency-row">
+          <div class="home-currency-left">
+            <span class="home-currency-rank ${idx === 0 ? 'is-primary' : ''}">${idx + 1}</span>
+            <span class="home-currency-name">${m.flag} <strong>${m.symbol} ${code}</strong> <small>${m.name}${idx === 0 ? '・デフォルト' : ''}</small></span>
+          </div>
+          <div class="home-currency-actions">
+            ${idx > 0 ? `<button type="button" class="spot-move-btn" data-move-home-curr="${code}" data-move-dir="-1" aria-label="優先順位を上げる">↑</button>` : ''}
+            ${idx < homeCurrencies.length - 1 ? `<button type="button" class="spot-move-btn" data-move-home-curr="${code}" data-move-dir="1" aria-label="優先順位を下げる">↓</button>` : ''}
+            ${
+              homeCurrencies.length > 1
+                ? `<button type="button" class="care-inline-edit" data-toggle-home-curr="${code}">外す</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const homePickerChipsHtml = CURRENCY_ORDER.map((code) => {
+    const m = CURRENCIES[code];
+    const rankIdx = homeCurrencies.indexOf(code);
+    const isSelected = rankIdx >= 0;
+    return `
+      <button type="button" class="quick-chip ${isSelected ? 'is-active' : ''}" data-toggle-home-curr="${code}">
+        ${isSelected ? `✓ #${rankIdx + 1} ` : '＋ '}${m.flag} ${m.symbol} ${code}
+      </button>
+    `;
+  }).join('');
+
+  // 換算先 toCurr 基準で他 5 通貨すべてのレートを一覧表示
+  const otherForOverview = CURRENCY_ORDER.filter((c) => c !== toCurr);
+  const allRatesGridHtml = otherForOverview
+    .map((code) => {
+      const m = CURRENCIES[code];
+      const isSelected = code === fromCurr;
+      const rVal = convertCurrency(1, code, toCurr, ratesMap);
+      return `
+        <button type="button" class="rate-overview-chip ${isSelected ? 'is-active' : ''}" data-pick-rate-curr="${code}">
+          <span>${m.flag} 1 ${code}</span>
+          <strong>${formatCrossRateDisplay(rVal)} ${toCurr}</strong>
+        </button>
+      `;
+    })
+    .join('');
+
+  return `
+    <details class="card care-details-card" id="settings-home-currency-details" ${state.settingsHomeCurrencyOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">🏠 生活拠点通貨の設定</h3>
+        </div>
+        <span class="field-hint">${escapeHtml(homeSummaryHint)}</span>
+      </summary>
+      <div class="care-details-content">
+        <p class="settings-desc">全体サマリー画面で表示する拠点通貨と順番を選びます。<strong>1番目</strong>がデフォルト表示となり、選んでいない通貨は「他通貨」枠で生活拠点通貨へ換算合算できます。</p>
+
+        <div class="home-currency-list" aria-label="選択中の生活拠点通貨">
+          ${homeOrderListHtml}
+        </div>
+
+        <div class="field">
+          <label>通貨を追加・切り替え（タップで選択 / 解除）</label>
+          <div class="quick-chip-row">${homePickerChipsHtml}</div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card care-details-card" id="settings-rate-details" ${state.settingsRateOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">💱 為替レート設定</h3>
+        </div>
+        <span class="field-hint">${escapeHtml(rateSummaryHint)}</span>
+      </summary>
+      <div class="care-details-content">
+        <p class="settings-desc">全6通貨間の換算レートを確認・手動更新できます。オフライン時やAPIエラー時は保存済みレートにフォールバックします。</p>
+
+        <form id="rate-form" class="form-stack">
+          <div class="rate-pair-picker">
+            <div class="field">
+              <label for="setting-rate-from">変換元（1単位）</label>
+              <select id="setting-rate-from" name="rate_from">
+                ${CURRENCY_ORDER.map((code) => {
+                  const m = CURRENCIES[code];
+                  return `<option value="${code}" ${code === fromCurr ? 'selected' : ''}>${m.flag} ${code} (${m.symbol})</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <button type="button" class="rate-swap-btn" id="swap-rate-pair-btn" aria-label="変換元と換算先を入れ替え">⇄</button>
+            <div class="field">
+              <label for="setting-rate-to">換算先</label>
+              <select id="setting-rate-to" name="rate_to">
+                ${CURRENCY_ORDER.map((code) => {
+                  const m = CURRENCIES[code];
+                  return `<option value="${code}" ${code === toCurr ? 'selected' : ''}>${m.flag} ${code} (${m.symbol})</option>`;
+                }).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="setting-rate-input">手動為替レート（1 ${fromCurr} あたりの ${toCurr}）</label>
+            <div class="rate-input-row">
+              <span class="rate-eq-label">1 ${fromCurr} =</span>
+              <input id="setting-rate-input" name="rate" type="number" inputmode="decimal" required min="0.0001" max="100000" step="any"
+                value="${pairRateDisplay}" />
+              <span class="rate-eq-label">${toCurr}</span>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow">${fromCurr} → ${toCurr} のレートを保存</button>
+          </div>
+        </form>
+
+        <button type="button" class="btn btn-secondary btn-block" id="fetch-rate-api-btn" ${state.isFetchingRate ? 'disabled' : ''}>
+          ${state.isFetchingRate ? '公開為替APIへ接続中...' : '🔄 最新レートを自動取得（全通貨一括）'}
+        </button>
+
+        <div class="rate-overview-grid" aria-label="${toCurr}基準の全通貨為替レート">
+          ${allRatesGridHtml}
+        </div>
+
+        <div class="rate-status-box ${feedback ? `is-${feedback.type}` : ''}" id="rate-status-box">
+          ${
+            feedback
+              ? `<strong>${feedback.type === 'fallback' ? 'フォールバック適用:' : '更新完了:'}</strong> ${escapeHtml(feedback.message)}`
+              : `現在の適用レート: <strong>1 ${fromCurr} = ${pairRateDisplay} ${toCurr}</strong>（${state.settings.rate_source === 'api' ? 'API取得' : '手動設定'}${state.settings.rate_updated_at ? `・${escapeHtml(formatDateTime(state.settings.rate_updated_at))}` : ''}）`
+          }
+        </div>
+      </div>
+    </details>
+
+    <section class="card settings-group">
+      <div>
+        <h3 class="settings-title">同期・アカウント</h3>
+        <p class="settings-desc">
+          ${
+            state.mode === 'supabase'
+              ? `Supabase ログイン中: ${escapeHtml(state.user?.email || '')}（RLS 保護・Realtime 自動同期）`
+              : '現在はローカルデモモードで動作しています（端末内 localStorage 保存）。'
+          }
+        </p>
+      </div>
+
+      <div class="form-stack">
+        <button type="button" class="btn btn-secondary btn-block" id="manual-sync-btn">🔄 今すぐデータを再同期</button>
+        <button type="button" class="btn btn-secondary btn-block" id="export-json-btn">💾 全データをJSONバックアップ出力</button>
+        ${
+          state.mode === 'demo'
+            ? `<button type="button" class="btn btn-secondary btn-block" id="reset-demo-btn">🧪 デモ用サンプルデータを初期化</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-danger-ghost btn-block" id="logout-btn">
+          ${state.mode === 'supabase' ? 'ログアウト' : 'ログイン画面へ戻る'}
+        </button>
+      </div>
+    </section>
+
+    <section class="card settings-group">
+      <h3 class="settings-title">PWA・写真圧縮仕様</h3>
+      <div class="log-meta-strip" style="flex-direction:column;gap:4px;">
+        <span>• 対応通貨: JPY / NTD / USD / EUR / KRW / THB（6通貨・自動為替換算）</span>
+        <span>• 写真自動圧縮: 長辺 ${APP_CONFIG.IMAGE_MAX_DIMENSION}px 以下 / JPEG 品質 ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%</span>
+        <span>• オイル交換目安: 車両ごとに設定可能（既定 ${formatNumber(APP_CONFIG.OIL_CHANGE_INTERVAL_KM)} km）</span>
+        <span>• Supabase 設定状態: ${isSupabaseConfigured() ? '設定済み' : '未設定（config.js を編集してください）'}</span>
+      </div>
+    </section>
+  `;
+}
+
+// ============================================================================
+// イベントバインディング
+// ============================================================================
+function bindMainEvents() {
+  // エラーバナーの再試行・ログアウト
+  document.getElementById('banner-retry-btn')?.addEventListener('click', async () => {
+    await refreshAllData();
+    if (!state.loadError) {
+      showToast('データを読み込みました', 'success');
+    }
+  });
+  document.getElementById('banner-logout-btn')?.addEventListener('click', async () => {
+    await repo.unsubscribeRealtime();
+    if (state.mode === 'supabase') {
+      await signOutUser();
+    }
+    sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+    state.loadError = null;
+    state.user = null;
+    state.screen = 'auth';
+    render();
+    showToast('ログアウトしました');
+  });
+
+  // ボトムナビ切替
+  appRoot.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextNav = btn.getAttribute('data-nav');
+      if (nextNav === 'trips' && state.activeNav === 'trips') {
+        state.activeTripId = null;
+      }
+      state.activeNav = nextNav;
+      state.customTrackersOpen = false;
+      state.careTipsOpen = false;
+      state.settingsHomeCurrencyOpen = false;
+      state.settingsRateOpen = false;
+      state.fuelHistoryShowAll = false;
+      state.maintHistoryShowAll = false;
+      state.maintHistoryCategory = 'all';
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
+  });
+
+  // 記録タブ「所有車両 / レンタル・代車」切替
+  appRoot.querySelectorAll('[data-garage-ownership]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.getAttribute('data-garage-ownership') === 'rental' ? 'rental' : 'owned';
+      if (state.garageOwnershipTab === nextTab) return;
+      state.garageOwnershipTab = nextTab;
+      const list = getVehiclesByOwnership(nextTab);
+      if (list.length > 0 && !list.some((b) => b.id === state.activeBikeId)) {
+        state.activeBikeId = list[0].id;
+        localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
+      }
+      state.customTrackersOpen = false;
+      state.careTipsOpen = false;
+      state.fuelHistoryShowAll = false;
+      state.maintHistoryShowAll = false;
+      state.maintHistoryCategory = 'all';
+      render();
+    });
+  });
+
+  // 車両切替ピル
+  appRoot.querySelectorAll('[data-select-bike]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeBikeId = btn.getAttribute('data-select-bike');
+      const picked = state.bikes.find((b) => b.id === state.activeBikeId);
+      if (picked) {
+        state.garageOwnershipTab = picked.ownership_type === 'rental' ? 'rental' : 'owned';
+      }
+      state.customTrackersOpen = false;
+      state.careTipsOpen = false;
+      state.fuelHistoryShowAll = false;
+      state.maintHistoryShowAll = false;
+      state.maintHistoryCategory = 'all';
+      localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
+      render();
+    });
+  });
+
+  // 車両管理から「開く」
+  appRoot.querySelectorAll('[data-open-bike]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeBikeId = btn.getAttribute('data-open-bike');
+      const picked = state.bikes.find((b) => b.id === state.activeBikeId);
+      if (picked) {
+        state.garageOwnershipTab = picked.ownership_type === 'rental' ? 'rental' : 'owned';
+      }
+      state.customTrackersOpen = false;
+      state.careTipsOpen = false;
+      state.fuelHistoryShowAll = false;
+      state.maintHistoryShowAll = false;
+      state.maintHistoryCategory = 'all';
+      localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
+      state.activeNav = 'garage';
+      render();
+    });
+  });
+
+  // 車両内タブ（燃費 / メンテナンス）
+  appRoot.querySelectorAll('[data-bike-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeBikeTab = btn.getAttribute('data-bike-tab');
+      state.customTrackersOpen = false;
+      state.careTipsOpen = false;
+      state.fuelHistoryShowAll = false;
+      state.maintHistoryShowAll = false;
+      state.maintHistoryCategory = 'all';
+      render();
+    });
+  });
+
+  // 給油履歴「全て見る →」/「← 戻る」
+  appRoot.querySelectorAll('[data-action="open-all-fuel-logs"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.fuelHistoryShowAll = true;
+      render();
+      document.querySelector('.fuel-all-header')?.scrollIntoView({ behavior: 'instant', block: 'start' });
+    });
+  });
+  appRoot.querySelectorAll('[data-action="close-all-fuel-logs"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.fuelHistoryShowAll = false;
+      render();
+    });
+  });
+
+  // メンテナンス履歴「全て見る →」/「← 戻る」/ カテゴリ別タブ
+  appRoot.querySelectorAll('[data-action="open-all-maint-logs"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.maintHistoryShowAll = true;
+      state.maintHistoryCategory = 'all';
+      render();
+      document.querySelector('.fuel-all-header')?.scrollIntoView({ behavior: 'instant', block: 'start' });
+    });
+  });
+  appRoot.querySelectorAll('[data-action="close-all-maint-logs"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.maintHistoryShowAll = false;
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-maint-cat-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.maintHistoryCategory = btn.getAttribute('data-maint-cat-tab') || 'all';
+      render();
+    });
+  });
+
+  // 燃費グラフ描画（燃費タブ表示時）
+  if (
+    state.activeNav === 'garage' &&
+    state.activeBikeTab === 'fuel' &&
+    !state.fuelHistoryShowAll &&
+    state.bikes.length > 0
+  ) {
+    const activeBike = state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+    const stats = calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+    const chartContainer = document.getElementById('fuel-chart-container');
+    renderFuelChart(chartContainer, {
+      points: stats.chartPoints,
+      avgKmPerLiter: stats.avgKmPerLiter,
+      currency: activeBike.currency,
+    });
+  }
+
+  // FAB ボタン
+  document.getElementById('main-fab-btn')?.addEventListener('click', () => {
+    if (state.activeNav === 'trips') {
+      const viewingTrip = state.activeTripId
+        ? state.tripLogs.find((t) => t.id === state.activeTripId)
+        : null;
+      if (viewingTrip) {
+        openTripSpotEditor(viewingTrip, null);
+      } else {
+        openTripEditor(null);
+      }
+      return;
+    }
+    if (state.activeBikeTab === 'fuel') {
+      openAddFuelModal();
+    } else {
+      openAddMaintenanceModal();
+    }
+  });
+
+  // 旅・お出かけ画面のイベント
+  document.getElementById('trip-retry-sync-btn')?.addEventListener('click', async () => {
+    await refreshAllData();
+    if (!state.tripTableMissing) {
+      showToast('旅ログテーブルを読み込みました', 'success');
+    }
+  });
+  appRoot.querySelectorAll('[data-trip-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.tripFilterBikeId = btn.getAttribute('data-trip-filter') || 'all';
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-action="add-trip"]').forEach((btn) => {
+    btn.addEventListener('click', () => openTripEditor(null));
+  });
+  appRoot.querySelectorAll('[data-open-trip]').forEach((card) => {
+    const open = () => {
+      state.activeTripId = card.getAttribute('data-open-trip');
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-action="close-trip-detail"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeTripId = null;
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-trip]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === btn.getAttribute('data-edit-trip'));
+      if (trip) openTripEditor(trip);
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-trip-cost-total]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const expType = btn.getAttribute('data-edit-trip-cost-total') === 'parking' ? 'parking' : 'toll';
+      openTripCostTotalEditor(trip, expType);
+    });
+  });
+  appRoot.querySelectorAll('[data-add-trip-expense]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const expType = btn.getAttribute('data-add-trip-expense') === 'parking' ? 'parking' : 'toll';
+      openTripExpenseEditor(trip, null, expType);
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-trip-expense]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const expId = btn.getAttribute('data-edit-trip-expense');
+      const { expenses } = splitTripSpotsAndExpenses(trip);
+      const expense = expenses.find((item) => String(item.id) === String(expId));
+      if (expense) openTripExpenseEditor(trip, expense);
+    });
+  });
+  appRoot.querySelectorAll('[data-action="link-trip-fuel"]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (trip) openTripFuelLinkEditor(trip);
+    });
+  });
+  appRoot.querySelectorAll('[data-unlink-trip-fuel]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      const fid = btn.getAttribute('data-unlink-trip-fuel');
+      if (trip && fid) await unlinkOutOfRangeTripFuel(trip, fid);
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-trip-only-fuel]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const tfId = btn.getAttribute('data-edit-trip-only-fuel');
+      const { tripOnlyFuels } = splitTripSpotsAndExpenses(trip);
+      const tf = tripOnlyFuels.find((item) => String(item.id) === String(tfId));
+      if (tf) openEditTripOnlyFuelModal(trip, tf);
+    });
+  });
+  appRoot.querySelectorAll('[data-action="add-trip-spot"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (trip) openTripSpotEditor(trip, null);
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-trip-spot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const spotId = btn.getAttribute('data-edit-trip-spot');
+      const { spots } = splitTripSpotsAndExpenses(trip);
+      const spot = spots.find((s) => String(s.id) === String(spotId));
+      if (spot) openTripSpotEditor(trip, spot);
+    });
+  });
+  appRoot.querySelectorAll('[data-move-spot]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const idx = Number(btn.getAttribute('data-move-spot'));
+      const dir = Number(btn.getAttribute('data-move-dir'));
+      await moveTripSpot(trip, idx, dir);
+    });
+  });
+  appRoot.querySelectorAll('[data-add-trip-fuel]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-add-trip-fuel');
+      const tripFuelDate = btn.getAttribute('data-trip-fuel-date') || '';
+      const activeTrip = state.tripLogs.find((t) => t.id === state.activeTripId) || null;
+      openAddFuelModal(bikeId, tripFuelDate, activeTrip);
+    });
+  });
+  appRoot.querySelectorAll('[data-open-spot-lightbox]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip) return;
+      const spotId = btn.getAttribute('data-open-spot-lightbox');
+      const { spots } = splitTripSpotsAndExpenses(trip);
+      const photoSpots = spots.filter((s) => Boolean(s?.photo_path));
+      if (photoSpots.length === 0) return;
+      const resolvedMap = await repo.resolvePhotoUrls(photoSpots.map((s) => s.photo_path));
+      for (const [k, v] of resolvedMap.entries()) {
+        state.photoUrlMap.set(k, v);
+      }
+      const urls = photoSpots.map((s) => getResolvedPhotoUrl(s.photo_path)).filter(Boolean);
+      const startIdx = Math.max(
+        0,
+        photoSpots.findIndex((s) => String(s.id) === String(spotId))
+      );
+      const targetSpot = photoSpots[startIdx];
+      const caption = targetSpot
+        ? `${trip.title}・${targetSpot.place_name}${targetSpot.memo ? `（${targetSpot.memo}）` : ''}`
+        : trip.title;
+      lightbox.open(urls, startIdx, caption);
+    });
+  });
+
+  // レンタル情報タブ ⇄ 旅・お出かけログ 自動連携アクション
+  appRoot.querySelectorAll('[data-open-trip-from-rental]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tripId = btn.getAttribute('data-open-trip-from-rental');
+      if (!tripId) return;
+      state.activeNav = 'trips';
+      state.activeTripId = tripId;
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-action="create-trip-from-rental"]').forEach((btn) => {
+    btn.addEventListener('click', () => createTripFromActiveRental());
+  });
+
+  // 車両管理タブの「所有車両 / レンタル・代車」切替
+  appRoot.querySelectorAll('[data-manage-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.bikesManageTab = btn.getAttribute('data-manage-tab') === 'rental' ? 'rental' : 'owned';
+      render();
+    });
+  });
+
+  // 車両管理タブのバイク / 車 個別新規登録ボタン
+  appRoot.querySelectorAll('[data-add-vehicle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const vType = btn.getAttribute('data-add-vehicle') === 'car' ? 'car' : 'bike';
+      openBikeEditor(null, {
+        defaultVehicleType: vType,
+        defaultOwnershipType: state.bikesManageTab,
+      });
+    });
+  });
+
+  // 全体サマリー「愛車 / レンタル・代車」切替
+  appRoot.querySelectorAll('[data-summary-ownership]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.summaryOwnershipTab =
+        btn.getAttribute('data-summary-ownership') === 'rental' ? 'rental' : 'owned';
+      render();
+    });
+  });
+
+  // レンタル情報タブの直接保存フォーム（開始日・開始ODO必須／返却情報任意＋同期間旅ログODO自動同期）
+  const rentalInfoForm = document.getElementById('rental-info-form');
+  rentalInfoForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ctx = getActiveBikeAndStats();
+    if (!ctx) return;
+    const btn = document.getElementById('rental-info-save-btn');
+    const fd = new FormData(rentalInfoForm);
+    const startDate = String(fd.get('start_date') || '').trim();
+    const endDate = String(fd.get('end_date') || '').trim();
+    const startOdoRaw = fd.get('start_odo');
+    const returnOdoRaw = fd.get('return_odo');
+    const startOdo = startOdoRaw !== '' && startOdoRaw != null ? Number(startOdoRaw) : null;
+    const returnOdo = returnOdoRaw !== '' && returnOdoRaw != null ? Number(returnOdoRaw) : null;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+      showToast('利用開始日を入力してください', 'error');
+      return;
+    }
+    if (startOdo == null || !Number.isFinite(startOdo) || startOdo < 0) {
+      showToast('レンタル ODO (km) を入力してください', 'error');
+      return;
+    }
+    if (endDate && endDate < startDate) {
+      showToast('返却日は利用開始日以降を指定してください', 'error');
+      return;
+    }
+    if (returnOdo != null && (!Number.isFinite(returnOdo) || returnOdo < startOdo)) {
+      showToast('返却 ODO はレンタル ODO 以上の値を入力してください', 'error');
+      return;
+    }
+
+    const rental_info = {
+      start_date: startDate,
+      end_date: endDate,
+      shop_name: String(fd.get('shop_name') || '').trim(),
+      base_fee: fd.get('base_fee'),
+      start_odo: startOdo,
+      return_odo: returnOdo,
+      memo: String(fd.get('memo') || '').trim(),
+    };
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+    }
+    try {
+      const prevLatestOdo = ctx.stats.latestOdometer;
+      const updatedBike = await applyBikeCarePatch(ctx.bike.id, { rental_info });
+
+      // 同期間の既存旅ログがあれば日程・ODOを自動同期
+      let syncedTripTitle = '';
+      if (!state.tripTableMissing) {
+        const matchedTrip = findMatchingTripForRental(updatedBike, rental_info);
+        if (matchedTrip) {
+          const tripPatch = {
+            start_date: rental_info.start_date,
+            end_date: rental_info.end_date || matchedTrip.end_date || rental_info.start_date,
+            start_odo: rental_info.start_odo,
+          };
+          if (rental_info.return_odo != null) {
+            tripPatch.end_odo = rental_info.return_odo;
+          }
+          const syncedTrip = await repo.patchTripSync(matchedTrip.id, tripPatch);
+          if (syncedTrip) {
+            upsertById(state.tripLogs, syncedTrip);
+            syncedTripTitle = syncedTrip.title || '旅ログ';
+          }
+        }
+      }
+
+      const maxSavedOdo = Math.max(startOdo, returnOdo ?? -1);
+      if (syncedTripTitle) {
+        showToast(`レンタル情報を保存し、旅ログ「${syncedTripTitle}」のODOも自動同期しました`, 'success');
+      } else if (!state.tripTableMissing) {
+        showToast(
+          maxSavedOdo > prevLatestOdo
+            ? `レンタル情報を保存し車両ODOを更新しました（上から旅ログ作成OK）`
+            : 'レンタル情報を保存しました（上のボタンから旅ログをワンタップ作成できます）',
+          'success'
+        );
+      } else {
+        showToast('レンタル情報を保存しました', 'success');
+      }
+      render();
+    } catch (err) {
+      showToast(`保存エラー: ${err.message}`, 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'レンタル情報を保存';
+      }
+    }
+  });
+
+  // 追加・編集アクション
+  appRoot.querySelectorAll('[data-action="add-bike"]').forEach((btn) =>
+    btn.addEventListener('click', () =>
+      openBikeEditor(null, { defaultOwnershipType: state.garageOwnershipTab })
+    )
+  );
+  appRoot.querySelectorAll('[data-edit-bike]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const bike = state.bikes.find((b) => b.id === btn.getAttribute('data-edit-bike'));
+      if (bike) openBikeEditor(bike);
+    })
+  );
+
+  appRoot.querySelectorAll('[data-action="add-fuel"]').forEach((btn) =>
+    btn.addEventListener('click', () => openAddFuelModal())
+  );
+  appRoot.querySelectorAll('[data-edit-fuel]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const log = state.fuelLogs.find((l) => l.id === btn.getAttribute('data-edit-fuel'));
+      if (log) openEditFuelModal(log);
+    })
+  );
+
+  appRoot.querySelectorAll('[data-action="add-maint"]').forEach((btn) =>
+    btn.addEventListener('click', () => openAddMaintenanceModal())
+  );
+  appRoot.querySelectorAll('[data-edit-maint]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const log = state.maintenanceLogs.find((l) => l.id === btn.getAttribute('data-edit-maint'));
+      if (log) openEditMaintenanceModal(log);
+    })
+  );
+
+  // 緊急期限ストリップ -> メンテナンスの期限セクションへ移動
+  appRoot.querySelector('[data-jump-deadlines]')?.addEventListener('click', () => {
+    state.activeBikeTab = 'maintenance';
+    render();
+    setTimeout(() => {
+      document.getElementById('deadlines-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  });
+
+  // 前後タイヤ編集
+  appRoot.querySelectorAll('[data-action="edit-tires"]').forEach((btn) =>
+    btn.addEventListener('click', () => openTiresEditor())
+  );
+
+  // オイル仕様メモ（指定粘度・エレメント型番・規定量）任意登録・編集
+  appRoot.querySelectorAll('[data-action="edit-oil-spec"]').forEach((btn) =>
+    btn.addEventListener('click', () => openOilSpecEditor())
+  );
+
+  // ワイパーサイズ（消耗品トラッカー内）任意登録・編集
+  appRoot.querySelectorAll('[data-action="edit-wiper-spec"]').forEach((btn) =>
+    btn.addEventListener('click', () => openWiperSpecEditor())
+  );
+
+  // 折りたたみ状態（同一車両で編集保存した際に閉じないよう記憶）
+  const customDetailsEl = document.getElementById('custom-trackers-details');
+  customDetailsEl?.addEventListener('toggle', () => {
+    state.openDetailsBikeId = state.activeBikeId;
+    state.customTrackersOpen = customDetailsEl.open;
+  });
+  const tipsDetailsEl = document.getElementById('care-tips-details');
+  tipsDetailsEl?.addEventListener('toggle', () => {
+    state.openDetailsBikeId = state.activeBikeId;
+    state.careTipsOpen = tipsDetailsEl.open;
+  });
+
+  // 自由追加消耗品トラッカー（追加・編集・おすすめ個別追加・おすすめ一括追加）
+  appRoot.querySelectorAll('[data-action="add-tracker"]').forEach((btn) =>
+    btn.addEventListener('click', () => openCustomTrackerEditor(null))
+  );
+  appRoot.querySelectorAll('[data-edit-tracker]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const ctx = getActiveBikeAndStats();
+      const targetId = btn.getAttribute('data-edit-tracker');
+      const trk = ctx?.bike.custom_trackers?.find((t) => t.id === targetId);
+      if (trk) openCustomTrackerEditor(trk);
+    })
+  );
+  appRoot.querySelectorAll('[data-add-rec-name]').forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const name = btn.getAttribute('data-add-rec-name');
+      const km = Number(btn.getAttribute('data-add-rec-km')) || 5000;
+      await addRecommendedTrackers([{ name, interval_km: km }]);
+    })
+  );
+  appRoot.querySelectorAll('[data-action="add-all-rec-trackers"]').forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const ctx = getActiveBikeAndStats();
+      if (!ctx) return;
+      const rec = getBikeCareRecommendations(ctx.bike);
+      await addRecommendedTrackers(rec.recommendedTrackers);
+    })
+  );
+
+  // 保険・税金・点検の期限メモ（追加・編集）
+  appRoot.querySelectorAll('[data-action="add-deadline"]').forEach((btn) =>
+    btn.addEventListener('click', () => openDeadlineEditor(null))
+  );
+  appRoot.querySelectorAll('[data-edit-deadline]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const ctx = getActiveBikeAndStats();
+      const targetId = btn.getAttribute('data-edit-deadline');
+      const dl = ctx?.bike.deadlines?.find((d) => d.id === targetId);
+      if (dl) openDeadlineEditor(dl);
+    })
+  );
+
+  // 愛車カバー写真タップ -> フルスクリーン拡大
+  appRoot.querySelectorAll('[data-zoom-bike-cover]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const bikeId = btn.getAttribute('data-zoom-bike-cover');
+      const bike = state.bikes.find((b) => b.id === bikeId);
+      if (!bike || !bike.photo_url) return;
+      const resolvedMap = await repo.resolvePhotoUrls([bike.photo_url]);
+      for (const [k, v] of resolvedMap.entries()) {
+        state.photoUrlMap.set(k, v);
+      }
+      const url = getBikeCoverUrl(bike);
+      if (!url) return;
+      const ccLabel = bike.displacement_cc ? ` (${formatNumber(bike.displacement_cc)} cc)` : '';
+      lightbox.open([url], 0, `${bike.name}${ccLabel}`);
+    });
+  });
+
+  // 写真サムネイルタップ -> フルスクリーン拡大
+  appRoot.querySelectorAll('[data-open-lightbox]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const logId = btn.getAttribute('data-open-lightbox');
+      const photoIdx = Number(btn.getAttribute('data-photo-index')) || 0;
+      const log = state.maintenanceLogs.find((l) => l.id === logId);
+      if (!log || !Array.isArray(log.photo_paths) || log.photo_paths.length === 0) return;
+
+      const resolvedMap = await repo.resolvePhotoUrls(log.photo_paths);
+      for (const [k, v] of resolvedMap.entries()) {
+        state.photoUrlMap.set(k, v);
+      }
+      const urls = log.photo_paths
+        .map((p) => state.photoUrlMap.get(p) || (p.startsWith('data:') ? p : ''))
+        .filter(Boolean);
+      const cat = getCategoryMeta(log.category);
+      const caption = log.details
+        ? `${cat.label}（${formatDate(log.recorded_at)}）・${log.details}`
+        : `${cat.label}（${formatDate(log.recorded_at)}）`;
+      lightbox.open(urls, photoIdx, caption);
+    });
+  });
+
+  // 全体サマリー：生活拠点通貨 ⇄ 他通貨枠 切替
+  appRoot.querySelectorAll('[data-summary-slot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextSlot = btn.getAttribute('data-summary-slot');
+      if (!nextSlot || state.summarySelectedSlot === nextSlot) return;
+      state.summarySelectedSlot = nextSlot;
+      render();
+    });
+  });
+
+  // 全体サマリー：他通貨枠内の対象通貨プルダウン／換算先プルダウン
+  document.getElementById('summary-other-source')?.addEventListener('change', (e) => {
+    state.summaryOtherSourceCurrency = e.target.value || 'ALL';
+    render();
+  });
+  document.getElementById('summary-other-target')?.addEventListener('change', (e) => {
+    state.summaryOtherConvertTo = normalizeCurrencyCode(e.target.value, 'JPY');
+    render();
+  });
+
+  // 設定画面：生活拠点通貨の追加・削除・並べ替え
+  const persistHomeCurrencies = async (nextHomes, toastMsg) => {
+    const normalized = normalizeHomeCurrencies(nextHomes, ['JPY']);
+    state.settings = {
+      ...state.settings,
+      home_currencies: normalized,
+      summary_currency: normalized[0],
+    };
+    state.summarySelectedSlot = null;
+    state.summaryOtherConvertTo = null;
+    render();
+    try {
+      const saved = await repo.saveSettings({
+        home_currencies: normalized,
+        summary_currency: normalized[0],
+      });
+      state.settings = { ...state.settings, ...saved, home_currencies: normalized };
+      if (toastMsg) showToast(toastMsg, 'success');
+    } catch (err) {
+      showToast(`生活拠点通貨の保存エラー: ${err.message}`, 'error');
+    }
+  };
+
+  appRoot.querySelectorAll('[data-toggle-home-curr]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const code = normalizeCurrencyCode(btn.getAttribute('data-toggle-home-curr'), 'JPY');
+      const current = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+      const exists = current.includes(code);
+      if (exists) {
+        if (current.length <= 1) {
+          showToast('生活拠点通貨は最低1つ必要です', 'warn');
+          return;
+        }
+        const next = current.filter((c) => c !== code);
+        await persistHomeCurrencies(next, `${code} を生活拠点通貨から外しました`);
+      } else {
+        const next = [...current, code];
+        await persistHomeCurrencies(next, `${code} を生活拠点通貨（${next.length}番目）に追加しました`);
+      }
+    });
+  });
+
+  appRoot.querySelectorAll('[data-move-home-curr]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const code = normalizeCurrencyCode(btn.getAttribute('data-move-home-curr'), 'JPY');
+      const dir = Number(btn.getAttribute('data-move-dir'));
+      const current = [...normalizeHomeCurrencies(state.settings.home_currencies, ['JPY'])];
+      const idx = current.indexOf(code);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= current.length) return;
+      [current[idx], current[nextIdx]] = [current[nextIdx], current[idx]];
+      await persistHomeCurrencies(
+        current,
+        nextIdx === 0 ? `${code} を第1生活拠点（デフォルト）にしました` : '生活拠点通貨の順番を更新しました'
+      );
+    });
+  });
+
+  // 設定画面：折りたたみ状態記憶（設定操作中の再描画で勝手に閉じないようにする）
+  const settingsHomeDetails = document.getElementById('settings-home-currency-details');
+  settingsHomeDetails?.addEventListener('toggle', () => {
+    state.settingsHomeCurrencyOpen = settingsHomeDetails.open;
+  });
+  const settingsRateDetails = document.getElementById('settings-rate-details');
+  settingsRateDetails?.addEventListener('toggle', () => {
+    state.settingsRateOpen = settingsRateDetails.open;
+  });
+
+  // 設定画面：変換元・換算先プルダウン＆入替＆レート一覧チップ切替
+  document.getElementById('setting-rate-from')?.addEventListener('change', (e) => {
+    const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+    const prev = getEffectiveRateEditPair(homeCurrencies);
+    const nextFrom = normalizeCurrencyCode(e.target.value, prev.fromCurr);
+    if (nextFrom === prev.toCurr) {
+      state.rateEditToCurrency = prev.fromCurr;
+    }
+    state.rateEditFromCurrency = nextFrom;
+    render();
+  });
+  document.getElementById('setting-rate-to')?.addEventListener('change', (e) => {
+    const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+    const prev = getEffectiveRateEditPair(homeCurrencies);
+    const nextTo = normalizeCurrencyCode(e.target.value, prev.toCurr);
+    if (nextTo === prev.fromCurr) {
+      state.rateEditFromCurrency = prev.toCurr;
+    }
+    state.rateEditToCurrency = nextTo;
+    render();
+  });
+  document.getElementById('swap-rate-pair-btn')?.addEventListener('click', () => {
+    const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+    const prev = getEffectiveRateEditPair(homeCurrencies);
+    state.rateEditFromCurrency = prev.toCurr;
+    state.rateEditToCurrency = prev.fromCurr;
+    render();
+  });
+  appRoot.querySelectorAll('[data-pick-rate-curr]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+      const prev = getEffectiveRateEditPair(homeCurrencies);
+      const picked = normalizeCurrencyCode(btn.getAttribute('data-pick-rate-curr'), prev.fromCurr);
+      if (picked === prev.toCurr) return;
+      state.rateEditFromCurrency = picked;
+      render();
+    });
+  });
+
+  // 設定画面：任意の通貨ペア（fromCurr → toCurr）の手動レート保存
+  const rateForm = document.getElementById('rate-form');
+  rateForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const homeCurrencies = normalizeHomeCurrencies(state.settings.home_currencies, ['JPY']);
+    const { fromCurr, toCurr } = getEffectiveRateEditPair(homeCurrencies);
+    const val = Number(rateForm.rate.value);
+    if (!Number.isFinite(val) || val <= 0) {
+      showToast('有効な為替レートを入力してください', 'error');
+      return;
+    }
+    const prevRates = normalizeExchangeRates(
+      state.settings.exchange_rates,
+      state.settings.ntd_to_jpy_rate
+    );
+    const nextRates = { ...prevRates };
+    if (toCurr === 'JPY') {
+      nextRates[fromCurr] = val;
+    } else if (fromCurr === 'JPY') {
+      nextRates[toCurr] = 1 / val;
+    } else {
+      // toCurr の対 JPY レートを基準にして fromCurr の対 JPY レートを更新（クロス換算が厳密一致）
+      const toInJpy = prevRates[toCurr];
+      nextRates[fromCurr] = val * toInJpy;
+    }
+
+    try {
+      const saved = await repo.saveSettings({
+        exchange_rates: nextRates,
+        ntd_to_jpy_rate: nextRates.NTD,
+        rate_source: 'manual',
+        rate_updated_at: new Date().toISOString(),
+      });
+      state.settings = {
+        ...state.settings,
+        ...saved,
+        exchange_rates: nextRates,
+        ntd_to_jpy_rate: nextRates.NTD,
+      };
+      const disp = formatCrossRateDisplay(val);
+      state.rateFetchFeedback = {
+        type: 'success',
+        message: `手動レート（1 ${fromCurr} = ${disp} ${toCurr}）を保存しました`,
+      };
+      showToast(`為替レートを 1 ${fromCurr} = ${disp} ${toCurr} に保存しました`, 'success');
+      render();
+    } catch (err) {
+      showToast(`為替レート保存エラー: ${err.message}`, 'error');
+    }
+  });
+
+  // 設定画面：公開為替APIから全5通貨一括取得＆フォールバック
+  document.getElementById('fetch-rate-api-btn')?.addEventListener('click', async () => {
+    state.isFetchingRate = true;
+    render();
+
+    const fallbackRates = normalizeExchangeRates(
+      state.settings.exchange_rates,
+      state.settings.ntd_to_jpy_rate
+    );
+    const result = await fetchLatestExchangeRatesToJpy(fallbackRates);
+    state.isFetchingRate = false;
+
+    if (result.ok) {
+      try {
+        const saved = await repo.saveSettings({
+          exchange_rates: result.rates,
+          ntd_to_jpy_rate: result.rates.NTD,
+          rate_source: 'api',
+          rate_updated_at: result.updatedAt,
+        });
+        state.settings = {
+          ...state.settings,
+          ...saved,
+          exchange_rates: result.rates,
+          ntd_to_jpy_rate: result.rates.NTD,
+        };
+        state.rateFetchFeedback = {
+          type: 'success',
+          message: `${result.message}（取得元: ${result.provider}）`,
+        };
+        showToast(result.message, 'success');
+      } catch (err) {
+        showToast(`レート保存に失敗しました: ${err.message}`, 'error');
+      }
+    } else {
+      state.rateFetchFeedback = {
+        type: 'fallback',
+        message: result.message,
+      };
+      showToast(result.message, 'warn');
+    }
+    render();
+  });
+
+  // 設定画面：再同期・エクスポート・デモ初期化・ログアウト
+  document.getElementById('manual-sync-btn')?.addEventListener('click', async () => {
+    await refreshAllData();
+    showToast('最新データと同期しました', 'success');
+  });
+
+  document.getElementById('export-json-btn')?.addEventListener('click', () => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      settings: state.settings,
+      bikes: state.bikes,
+      fuel_logs: state.fuelLogs,
+      maintenance_logs: state.maintenanceLogs,
+      trip_logs: state.tripLogs,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `motolog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('JSONバックアップをダウンロードしました', 'success');
+  });
+
+  document.getElementById('reset-demo-btn')?.addEventListener('click', async () => {
+    if (!confirm('デモ用サンプルデータを初期状態に戻しますか？')) return;
+    repo.resetDemoData();
+    await refreshAllData();
+    showToast('デモデータを初期化しました', 'success');
+  });
+
+  document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    await repo.unsubscribeRealtime();
+    if (state.mode === 'supabase') {
+      await signOutUser();
+    }
+    sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+    state.user = null;
+    state.screen = 'auth';
+    render();
+    showToast('ログアウトしました');
+  });
+}
+
+// ============================================================================
+// モーダル起動ハンドラ
+// ============================================================================
+function getActiveBikeAndStats() {
+  const bike = state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+  if (!bike) return null;
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+  return { bike, stats };
+}
+
+function openBikeEditor(bike, defaults = {}) {
+  modals.openBikeModal({
+    bike,
+    defaultVehicleType: defaults.defaultVehicleType || 'bike',
+    defaultOwnershipType: defaults.defaultOwnershipType || 'owned',
+    existingPhotoResolvedUrl: bike ? getBikeCoverUrl(bike) : '',
+    onPreviewTheme: (colorId) => applyThemeColor(colorId),
+    onCancelTheme: () => syncActiveBikeTheme(),
+    onSave: async (payload, photoOptions = {}) => {
+      if (bike) {
+        const updated = await repo.updateBike(bike.id, payload, photoOptions);
+        upsertById(state.bikes, updated);
+        if (updated.id === state.activeBikeId) {
+          state.garageOwnershipTab = updated.ownership_type === 'rental' ? 'rental' : 'owned';
+        }
+        await hydratePhotoUrls();
+        showToast(`「${updated.name}」を更新しました`, 'success');
+      } else {
+        const created = await repo.createBike(payload, photoOptions);
+        upsertById(state.bikes, created);
+        state.activeBikeId = created.id;
+        state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
+        localStorage.setItem(SELECTED_BIKE_KEY, created.id);
+        await hydratePhotoUrls();
+        showToast(`「${created.name}」を登録しました`, 'success');
+      }
+      render();
+    },
+    onDelete: async (target) => {
+      await repo.deleteBike(target.id);
+      state.bikes = state.bikes.filter((b) => b.id !== target.id);
+      state.fuelLogs = state.fuelLogs.filter((f) => f.bike_id !== target.id);
+      state.maintenanceLogs = state.maintenanceLogs.filter((m) => m.bike_id !== target.id);
+      state.tripLogs = state.tripLogs.filter((t) => t.bike_id !== target.id);
+      if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
+        state.activeTripId = null;
+      }
+      ensureActiveBikeSelected();
+      showToast(`「${target.name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
+  const latestTrip = state.tripLogs.find((t) => t.id === tripId);
+  if (!latestTrip || !fuelLogId) return null;
+  const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+  if (linkedFuels.some((lf) => String(lf.fuel_log_id) === String(fuelLogId))) {
+    return latestTrip;
+  }
+  const nextLinkedFuels = [
+    ...linkedFuels,
+    { id: `link-fuel-${fuelLogId}`, entry_type: 'linked_fuel', fuel_log_id: String(fuelLogId) },
+  ];
+  const updated = await repo.updateTripSpots(
+    tripId,
+    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+    []
+  );
+  upsertById(state.tripLogs, updated);
+  return updated;
+}
+
+async function unlinkOutOfRangeTripFuel(trip, fuelLogId) {
+  const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
+  const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+  const nextLinkedFuels = linkedFuels.filter((lf) => String(lf.fuel_log_id) !== String(fuelLogId));
+  try {
+    const updated = await repo.updateTripSpots(
+      latestTrip.id,
+      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+      []
+    );
+    upsertById(state.tripLogs, updated);
+    showToast('期間外の給油連携を解除しました');
+    render();
+  } catch (err) {
+    showToast(`連携解除エラー: ${err.message}`, 'error');
+  }
+}
+
+function openTripFuelLinkEditor(trip) {
+  const bike = state.bikes.find((b) => b.id === trip.bike_id);
+  if (!bike) return;
+  const bikeStats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+  const tripStats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+
+  modals.openTripFuelLinkModal({
+    trip,
+    bike,
+    candidateFuelLogs: bikeStats.fuelLogsDesc,
+    autoMatchedFuelIds: tripStats.autoMatchedFuelIds,
+    linkedFuelIds: tripStats.linkedFuelIds,
+    onSave: async (nextLinkedIds) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
+      const { spots, expenses, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const nextLinkedFuels = nextLinkedIds.map((fid) => ({
+        id: `link-fuel-${fid}`,
+        entry_type: 'linked_fuel',
+        fuel_log_id: String(fid),
+      }));
+      const updated = await repo.updateTripSpots(
+        latestTrip.id,
+        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels }),
+        []
+      );
+      upsertById(state.tripLogs, updated);
+      showToast(
+        nextLinkedIds.length > 0
+          ? `期間外の給油ログ ${nextLinkedIds.length} 件をこの旅へ連携しました`
+          : '期間外の給油連携を更新しました',
+        'success'
+      );
+      render();
+    },
+  });
+}
+
+function openEditTripOnlyFuelModal(trip, tripFuel) {
+  const bike = state.bikes.find((b) => b.id === trip.bike_id);
+  if (!bike) return;
+  const tripId = trip.id;
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+
+  modals.openFuelModal({
+    bike,
+    log: tripFuel,
+    latestOdometer: stats.latestOdometer,
+    getOdoCandidates:
+      bike.ownership_type === 'rental'
+        ? (targetDate) =>
+            buildOdoCandidatesForBike({
+              bike,
+              fuelLogs: state.fuelLogs,
+              maintenanceLogs: state.maintenanceLogs,
+              tripLogs: state.tripLogs,
+              targetDate,
+              mode: 'fuel',
+            })
+        : null,
+    tripContext: {
+      trip,
+      isTripOnlyEdit: true,
+    },
+    onSave: async (payload, options = {}) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+
+      // 編集中に「給油履歴にも反映する」を ON に切り替えた場合：本体 fuel_logs へ追加し旅専用から移行
+      if (options.syncToFuelHistory === true) {
+        const created = await repo.createFuelLog(payload);
+        upsertById(state.fuelLogs, created);
+        const nextTripOnly = tripOnlyFuels.filter((tf) => String(tf.id) !== String(tripFuel.id));
+        const dayKey = String(payload.recorded_at || '').slice(0, 10);
+        const tStart = String(latestTrip.start_date || '');
+        const tEnd = String(latestTrip.end_date || tStart);
+        const isOutOfRange = Boolean(dayKey && tStart && (dayKey < tStart || dayKey > tEnd));
+        const nextLinked =
+          isOutOfRange && !linkedFuels.some((lf) => String(lf.fuel_log_id) === String(created.id))
+            ? [
+                ...linkedFuels,
+                { id: `link-fuel-${created.id}`, entry_type: 'linked_fuel', fuel_log_id: String(created.id) },
+              ]
+            : linkedFuels;
+        const updatedTrip = await repo.updateTripSpots(
+          tripId,
+          combineTripMeta({ spots, expenses, linkedFuels: nextLinked, tripOnlyFuels: nextTripOnly }),
+          []
+        );
+        upsertById(state.tripLogs, updatedTrip);
+        await syncLatestOdometerAcrossRecords({
+          bikeId: bike.id,
+          newOdo: Number(payload.odometer),
+          recordedDate: dayKey,
+          source: 'fuel',
+        });
+        showToast('給油履歴にも反映し、この旅と連携しました', 'success');
+        render();
+        return;
+      }
+
+      const nextTripOnly = tripOnlyFuels.map((tf) =>
+        String(tf.id) === String(tripFuel.id)
+          ? {
+              id: tripFuel.id,
+              entry_type: 'trip_fuel',
+              recorded_at: String(payload.recorded_at || '').slice(0, 10),
+              odometer: payload.odometer,
+              liters: payload.liters,
+              amount: payload.amount,
+              is_full_tank: payload.is_full_tank,
+              fuel_type: payload.fuel_type,
+              memo: payload.memo,
+            }
+          : tf
+      );
+      const updated = await repo.updateTripSpots(
+        tripId,
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly }),
+        []
+      );
+      upsertById(state.tripLogs, updated);
+      showToast('旅専用の給油記録を更新しました', 'success');
+      render();
+    },
+    onDelete: async (target) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const nextTripOnly = tripOnlyFuels.filter((tf) => String(tf.id) !== String(target.id));
+      const updated = await repo.updateTripSpots(
+        tripId,
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly }),
+        []
+      );
+      upsertById(state.tripLogs, updated);
+      showToast('旅専用の給油記録を削除しました');
+      render();
+    },
+  });
+}
+
+function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromTrip = null) {
+  const bike = overrideBikeId
+    ? state.bikes.find((b) => b.id === overrideBikeId)
+    : state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+  if (!bike) return;
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+  const fullLogs = stats.fuelLogsDesc.filter((l) => l.is_full_tank);
+  const lastFullOdometer = fullLogs.length > 0 ? Number(fullLogs[0].odometer) : null;
+  const rentalStartOdo = stats.isRental
+    ? stats.rentalSummary.start_odo != null
+      ? stats.rentalSummary.start_odo
+      : Number(bike.initial_odometer) > 0
+        ? Number(bike.initial_odometer)
+        : null
+    : null;
+  const rentalStartDate = stats.isRental ? stats.rentalSummary.start_date || '' : '';
+
+  const tripStatsForContext = fromTrip
+    ? calculateTripStats(fromTrip, bike, state.fuelLogs, state.maintenanceLogs)
+    : null;
+
+  const tripContext = fromTrip
+    ? {
+        trip: fromTrip,
+        existingBikeFuelLogs: stats.fuelLogsDesc,
+        autoMatchedFuelIds: tripStatsForContext?.autoMatchedFuelIds || [],
+        linkedFuelIds: tripStatsForContext?.linkedFuelIds || [],
+        onLinkExistingFuel: async (existingFuelLog) => {
+          await linkExistingFuelLogToTrip(fromTrip.id, existingFuelLog.id);
+          showToast('既存の給油ログをこの旅へ連携しました', 'success');
+          render();
+        },
+      }
+    : null;
+
+  modals.openFuelModal({
+    bike,
+    defaultDate: overrideDefaultDate,
+    latestOdometer: stats.latestOdometer,
+    lastFullOdometer,
+    hasAnyFuelLog: stats.fuelLogsDesc.length > 0,
+    rentalStartOdo,
+    rentalStartDate,
+    tripContext,
+    // 所有車両は給油時ODOを空欄・プリセットなし、レンタル車両のみ開始/返却ODOのプリセット＆候補チップを表示
+    getOdoCandidates: stats.isRental
+      ? (targetDate) =>
+          buildOdoCandidatesForBike({
+            bike,
+            fuelLogs: state.fuelLogs,
+            maintenanceLogs: state.maintenanceLogs,
+            tripLogs: state.tripLogs,
+            targetDate,
+            mode: 'fuel',
+          })
+      : null,
+    onSave: async (payload, options = {}) => {
+      // 旅ページから「給油履歴にも反映する」OFF で保存 → この旅専用としてのみ保存
+      if (fromTrip && options.syncToFuelHistory === false) {
+        const latestTrip = state.tripLogs.find((t) => t.id === fromTrip.id) || fromTrip;
+        const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+        const newTripFuel = {
+          id: `tfuel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          entry_type: 'trip_fuel',
+          recorded_at: String(payload.recorded_at || '').slice(0, 10),
+          odometer: payload.odometer,
+          liters: payload.liters,
+          amount: payload.amount,
+          is_full_tank: payload.is_full_tank,
+          fuel_type: payload.fuel_type,
+          memo: payload.memo,
+        };
+        const updated = await repo.updateTripSpots(
+          fromTrip.id,
+          combineTripMeta({
+            spots,
+            expenses,
+            linkedFuels,
+            tripOnlyFuels: [...tripOnlyFuels, newTripFuel],
+          }),
+          []
+        );
+        upsertById(state.tripLogs, updated);
+        showToast('旅専用の給油を記録しました（給油履歴には未反映）', 'success');
+        render();
+        return;
+      }
+
+      const prevLatestOdo = stats.latestOdometer;
+      if (options.autoBaseline) {
+        const baseCreated = await repo.createFuelLog({
+          bike_id: bike.id,
+          recorded_at: options.autoBaseline.recorded_at,
+          odometer: options.autoBaseline.odometer,
+          liters: 0,
+          amount: 0,
+          is_full_tank: true,
+          fuel_type: options.autoBaseline.fuel_type || '',
+          memo: '満タン貸出（自動基準点）',
+        });
+        upsertById(state.fuelLogs, baseCreated);
+      }
+      const created = await repo.createFuelLog(payload);
+      upsertById(state.fuelLogs, created);
+
+      // 旅ページから期間外の日付で新規給油を保存（給油履歴反映ON）した場合も確実にこの旅へ連携
+      const dayKey = String(payload.recorded_at || '').slice(0, 10);
+      let autoLinkedOutOfRange = false;
+      if (fromTrip) {
+        const tStart = String(fromTrip.start_date || '');
+        const tEnd = String(fromTrip.end_date || tStart);
+        if (dayKey && tStart && (dayKey < tStart || dayKey > tEnd)) {
+          await linkExistingFuelLogToTrip(fromTrip.id, created.id);
+          autoLinkedOutOfRange = true;
+        }
+      }
+
+      const { syncedParts } = await syncLatestOdometerAcrossRecords({
+        bikeId: bike.id,
+        newOdo: Number(payload.odometer),
+        recordedDate: dayKey,
+        source: 'fuel',
+      });
+      const odoAdvanced = Number(payload.odometer) > prevLatestOdo;
+      const syncSuffix =
+        syncedParts.length > 0
+          ? `（${syncedParts.join('・')}も自動同期）`
+          : autoLinkedOutOfRange
+            ? '（期間外の給油としてこの旅へ連携）'
+            : odoAdvanced
+              ? `（車両ODOを ${formatNumber(payload.odometer, 1)} km に更新）`
+              : '';
+      showToast(
+        options.autoBaseline
+          ? `貸出時の基準点（0L）と給油を保存し、燃費を算出しました${syncSuffix}`
+          : Number(payload.liters) === 0
+            ? `満タン開始の基準点（0L）を記録しました${syncSuffix}`
+            : `給油記録を保存しました${syncSuffix}`,
+        'success'
+      );
+      render();
+    },
+  });
+}
+
+async function createTripFromActiveRental() {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx || !ctx.stats.isRental) return;
+  const r = ctx.stats.rentalSummary;
+  if (!r.start_date || r.start_odo == null) {
+    showToast('先に「利用開始日」と「レンタル ODO」を保存してください', 'warn');
+    return;
+  }
+  const existing = findMatchingTripForRental(ctx.bike, r);
+  if (existing) {
+    state.activeNav = 'trips';
+    state.activeTripId = existing.id;
+    render();
+    return;
+  }
+
+  const defaultTitle =
+    r.shop_name && !ctx.bike.name.includes('（')
+      ? `${ctx.bike.name}（${r.shop_name}）`
+      : ctx.bike.name;
+
+  try {
+    const created = await repo.createTripLog({
+      bike_id: ctx.bike.id,
+      title: defaultTitle,
+      start_date: r.start_date,
+      end_date: r.end_date || r.start_date,
+      start_odo: r.start_odo,
+      end_odo: r.return_odo,
+      route_url: '',
+      toll_cost: 0,
+      parking_cost: 0,
+      memo: r.memo || '',
+      spots: [],
+    });
+    upsertById(state.tripLogs, created);
+    state.activeNav = 'trips';
+    state.activeTripId = created.id;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    showToast('レンタル情報から旅ログを作成しました！高速・駐車代やスポットも記録できます', 'success');
+    render();
+  } catch (err) {
+    showToast(`旅ログの作成に失敗しました: ${err.message}`, 'error');
+  }
+}
+
+function openTripEditor(trip) {
+  if (state.bikes.length === 0) {
+    showToast('先に車両を登録してください', 'warn');
+    return;
+  }
+  const orderedVehicles = [
+    ...getVehiclesByOwnership('owned'),
+    ...getVehiclesByOwnership('rental'),
+  ];
+  const defaultBikeId =
+    trip?.bike_id ||
+    (state.tripFilterBikeId !== 'all' ? state.tripFilterBikeId : state.activeBikeId) ||
+    orderedVehicles[0]?.id ||
+    '';
+
+  modals.openTripModal({
+    bikes: orderedVehicles,
+    defaultBikeId,
+    trip,
+    getOdoCandidates: (bikeId, targetDate, mode) => {
+      const b = state.bikes.find((item) => item.id === bikeId);
+      return buildOdoCandidatesForBike({
+        bike: b,
+        fuelLogs: state.fuelLogs,
+        maintenanceLogs: state.maintenanceLogs,
+        tripLogs: state.tripLogs,
+        targetDate,
+        mode,
+      });
+    },
+    onSave: async (payload) => {
+      const targetBike = state.bikes.find((b) => b.id === payload.bike_id);
+      const prevLatestOdo = targetBike
+        ? calculateBikeStats(targetBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs).latestOdometer
+        : 0;
+
+      let savedTrip;
+      if (trip) {
+        savedTrip = await repo.updateTripLog(trip.id, payload);
+        upsertById(state.tripLogs, savedTrip);
+      } else {
+        savedTrip = await repo.createTripLog(payload);
+        upsertById(state.tripLogs, savedTrip);
+        state.activeTripId = savedTrip.id;
+      }
+
+      const syncOdo =
+        payload.end_odo != null
+          ? Number(payload.end_odo)
+          : payload.start_odo != null
+            ? Number(payload.start_odo)
+            : null;
+      const { syncedParts } =
+        syncOdo != null
+          ? await syncLatestOdometerAcrossRecords({
+              bikeId: payload.bike_id,
+              newOdo: syncOdo,
+              recordedDate: payload.end_date || payload.start_date,
+              source: 'trip',
+            })
+          : { syncedParts: [] };
+      const odoAdvanced = syncOdo != null && Number.isFinite(syncOdo) && syncOdo > prevLatestOdo;
+      const syncSuffix =
+        syncedParts.length > 0
+          ? `（${syncedParts.join('・')}も自動同期）`
+          : odoAdvanced
+            ? `（車両ODOも ${formatNumber(syncOdo, 1)} km に更新）`
+            : '';
+
+      showToast(
+        trip
+          ? `旅「${savedTrip.title}」を更新しました${syncSuffix}`
+          : `旅「${savedTrip.title}」を記録しました${syncSuffix}`,
+        'success'
+      );
+      await hydratePhotoUrls();
+      render();
+    },
+    onDelete: async (target) => {
+      await repo.deleteTripLog(target);
+      state.tripLogs = state.tripLogs.filter((t) => t.id !== target.id);
+      if (state.activeTripId === target.id) {
+        state.activeTripId = null;
+      }
+      showToast(`旅「${target.title}」を削除しました`);
+      render();
+    },
+  });
+}
+
+function openTripCostTotalEditor(trip, expenseType = 'toll') {
+  const tripId = trip.id;
+  const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+  const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+  const isParking = expenseType === 'parking';
+  const currentTotal = isParking ? stats.parkingCost : stats.tollCost;
+  const itemCount = isParking ? stats.parkingItemCount : stats.tollItemCount;
+
+  modals.openTripCostTotalModal({
+    trip,
+    bike,
+    expenseType,
+    currentTotal,
+    itemCount,
+    onSave: async (totalAmount) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      // 該当種別の個別明細のみクリアし、合計金額を直接設定（他種別・スポット・給油連携は完全保持）
+      const otherExpenses = expenses.filter((ex) => ex.expense_type !== expenseType);
+      const costOverrides = isParking
+        ? { parking_cost: totalAmount }
+        : { toll_cost: totalAmount };
+      const updated = await repo.updateTripExpenses(
+        tripId,
+        combineTripMeta({ spots, expenses: otherExpenses, linkedFuels, tripOnlyFuels }),
+        costOverrides
+      );
+      upsertById(state.tripLogs, updated);
+      showToast(
+        `${isParking ? '駐車場代' : '高速・有料道路'}の合計金額を更新しました`,
+        'success'
+      );
+      render();
+    },
+  });
+}
+
+function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
+  const tripId = trip.id;
+  const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+
+  modals.openTripExpenseModal({
+    trip,
+    bike,
+    expense,
+    defaultType,
+    onSave: async (item) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      let nextExpenses = [...expenses];
+
+      // 該当種別の明細がまだ0件で、合計金額だけ直接入っている場合はその種別のみ自動引き継ぎ
+      if (!expense) {
+        const sameTypeCount = nextExpenses.filter((ex) => ex.expense_type === item.expense_type).length;
+        if (sameTypeCount === 0) {
+          const legacyVal =
+            item.expense_type === 'parking'
+              ? Math.max(0, Number(latestTrip.parking_cost) || 0)
+              : Math.max(0, Number(latestTrip.toll_cost) || 0);
+          if (legacyVal > 0) {
+            nextExpenses.push({
+              id: `exp-legacy-${item.expense_type}-${Date.now()}`,
+              entry_type: 'expense',
+              expense_type: item.expense_type,
+              date: latestTrip.start_date || '',
+              label: item.expense_type === 'parking' ? '駐車場代（合計入力分）' : '高速・有料道路（合計入力分）',
+              amount: legacyVal,
+            });
+          }
+        }
+      }
+
+      if (expense) {
+        nextExpenses = nextExpenses.map((ex) =>
+          String(ex.id) === String(expense.id) ? { ...item, id: expense.id } : ex
+        );
+      } else {
+        nextExpenses.push({
+          ...item,
+          id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        });
+      }
+
+      const costOverrides = {};
+      const affectedTypes = new Set([item.expense_type]);
+      if (expense?.expense_type) affectedTypes.add(expense.expense_type);
+      for (const t of affectedTypes) {
+        const sum = nextExpenses
+          .filter((ex) => ex.expense_type === t)
+          .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
+        if (t === 'parking') costOverrides.parking_cost = sum;
+        else costOverrides.toll_cost = sum;
+      }
+
+      const updated = await repo.updateTripExpenses(
+        tripId,
+        combineTripMeta({ spots, expenses: nextExpenses, linkedFuels, tripOnlyFuels }),
+        costOverrides
+      );
+      upsertById(state.tripLogs, updated);
+      const kindLabel = item.expense_type === 'parking' ? '駐車場代' : '高速・有料道路';
+      showToast(
+        expense ? `${kindLabel}を更新しました` : `${kindLabel}を記録し、旅の走行コストに反映しました`,
+        'success'
+      );
+      render();
+    },
+    onDelete: async (target) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(latestTrip);
+      const nextExpenses = expenses.filter((ex) => String(ex.id) !== String(target.id));
+      const targetType = target.expense_type === 'parking' ? 'parking' : 'toll';
+      const remainingSum = nextExpenses
+        .filter((ex) => ex.expense_type === targetType)
+        .reduce((acc, ex) => acc + (Number(ex.amount) || 0), 0);
+      const costOverrides =
+        targetType === 'parking' ? { parking_cost: remainingSum } : { toll_cost: remainingSum };
+
+      const updated = await repo.updateTripExpenses(
+        tripId,
+        combineTripMeta({ spots, expenses: nextExpenses, linkedFuels, tripOnlyFuels }),
+        costOverrides
+      );
+      upsertById(state.tripLogs, updated);
+      showToast(`「${target.label || '費用'}」を削除しました`);
+      render();
+    },
+  });
+}
+
+function openTripSpotEditor(trip, spot) {
+  const tripId = trip.id;
+  const existingPhotoUrl = spot?.photo_path ? getResolvedPhotoUrl(spot.photo_path) : '';
+
+  modals.openTripSpotModal({
+    trip,
+    spot,
+    existingPhotoUrl,
+    onSave: async (item, photoOptions = {}) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels } =
+        splitTripSpotsAndExpenses(latestTrip);
+      const removedPaths = [];
+
+      let nextPhotoPath = photoOptions.existingPhotoPath || '';
+      if (photoOptions.newCompressedPhoto) {
+        nextPhotoPath = await repo.uploadTripSpotPhoto(
+          latestTrip.bike_id,
+          tripId,
+          photoOptions.newCompressedPhoto
+        );
+        if (photoOptions.existingPhotoPath) {
+          removedPaths.push(photoOptions.existingPhotoPath);
+        }
+      } else if (photoOptions.removeExistingPhoto) {
+        if (photoOptions.existingPhotoPath) {
+          removedPaths.push(photoOptions.existingPhotoPath);
+        }
+        nextPhotoPath = '';
+      }
+
+      let nextSpots;
+      if (spot) {
+        nextSpots = list.map((s) =>
+          String(s.id) === String(spot.id)
+            ? {
+                id: spot.id,
+                place_name: item.place_name,
+                memo: item.memo,
+                photo_path: nextPhotoPath,
+              }
+            : s
+        );
+      } else {
+        nextSpots = [
+          ...list,
+          {
+            id: `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            place_name: item.place_name,
+            memo: item.memo,
+            photo_path: nextPhotoPath,
+          },
+        ];
+      }
+
+      // 費用明細・期間外給油連携・旅専用給油をすべて保持して保存
+      const updated = await repo.updateTripSpots(
+        tripId,
+        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels }),
+        removedPaths
+      );
+      upsertById(state.tripLogs, updated);
+      await hydratePhotoUrls();
+      showToast(
+        spot ? `スポット「${item.place_name}」を更新しました` : `スポット「${item.place_name}」を追加しました`,
+        'success'
+      );
+      render();
+    },
+    onDelete: async (target) => {
+      const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels } =
+        splitTripSpotsAndExpenses(latestTrip);
+      const nextSpots = list.filter((s) => String(s.id) !== String(target.id));
+      const removed = target.photo_path ? [target.photo_path] : [];
+      const updated = await repo.updateTripSpots(
+        tripId,
+        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels }),
+        removed
+      );
+      upsertById(state.tripLogs, updated);
+      showToast(`スポット「${target.place_name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+async function moveTripSpot(trip, index, direction) {
+  const { spots: list, expenses, linkedFuels, tripOnlyFuels } = splitTripSpotsAndExpenses(trip);
+  const nextIndex = index + direction;
+  if (nextIndex < 0 || nextIndex >= list.length) return;
+  const [moved] = list.splice(index, 1);
+  list.splice(nextIndex, 0, moved);
+  try {
+    const updated = await repo.updateTripSpots(
+      trip.id,
+      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels }),
+      []
+    );
+    upsertById(state.tripLogs, updated);
+    render();
+  } catch (err) {
+    showToast(`並び替えエラー: ${err.message}`, 'error');
+  }
+}
+
+function openEditFuelModal(log) {
+  const bike = state.bikes.find((b) => b.id === log.bike_id);
+  if (!bike) return;
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+
+  modals.openFuelModal({
+    bike,
+    log,
+    latestOdometer: stats.latestOdometer,
+    getOdoCandidates: stats.isRental
+      ? (targetDate) =>
+          buildOdoCandidatesForBike({
+            bike,
+            fuelLogs: state.fuelLogs,
+            maintenanceLogs: state.maintenanceLogs,
+            tripLogs: state.tripLogs,
+            targetDate,
+            mode: 'fuel',
+          })
+      : null,
+    onSave: async (payload) => {
+      const updated = await repo.updateFuelLog(log.id, payload);
+      const idx = state.fuelLogs.findIndex((l) => l.id === log.id);
+      if (idx >= 0) state.fuelLogs[idx] = updated;
+      const { syncedParts } = await syncLatestOdometerAcrossRecords({
+        bikeId: bike.id,
+        newOdo: Number(payload.odometer),
+        recordedDate: String(payload.recorded_at || '').slice(0, 10),
+        source: 'fuel',
+      });
+      showToast(
+        syncedParts.length > 0
+          ? `給油記録を更新しました（${syncedParts.join('・')}も自動同期）`
+          : '給油記録を更新しました',
+        'success'
+      );
+      render();
+    },
+    onDelete: async (target) => {
+      await repo.deleteFuelLog(target.id);
+      state.fuelLogs = state.fuelLogs.filter((l) => l.id !== target.id);
+      showToast('給油記録を削除しました');
+      render();
+    },
+  });
+}
+
+async function applyBikeCarePatch(bikeId, partial) {
+  const updated = await repo.patchBikeCare(bikeId, partial);
+  const idx = state.bikes.findIndex((b) => b.id === bikeId);
+  if (idx >= 0) state.bikes[idx] = updated;
+  return updated;
+}
+
+async function applyMaintenanceTrackerSync(bike, odometer, trackerSync) {
+  if (!trackerSync) return false;
+  // 必ず最新の車両状態から読み直し、別項目を消さずに安全にマージする
+  const latestBike = state.bikes.find((b) => b.id === bike?.id) || bike;
+  if (!latestBike) return false;
+
+  const {
+    updateFrontTire,
+    frontTireBrand,
+    frontTireSize,
+    updateRearTire,
+    rearTireBrand,
+    rearTireSize,
+    updateCarTire,
+    carTireBrand,
+    carTireSize,
+    resetTrackerIds = [],
+  } = trackerSync;
+
+  const patch = {};
+  let changed = false;
+
+  if (updateFrontTire || updateRearTire || updateCarTire) {
+    const prev =
+      latestBike.tires_info && typeof latestBike.tires_info === 'object'
+        ? latestBike.tires_info
+        : {};
+    const nextTires = {
+      front: { ...(prev.front || {}) },
+      rear: { ...(prev.rear || {}) },
+      all: { ...(prev.all || {}) },
+      note: prev.note || '',
+    };
+    if (updateFrontTire) {
+      nextTires.front.installed_odo = Number(odometer);
+      if (frontTireBrand) nextTires.front.brand = frontTireBrand;
+      if (frontTireSize) nextTires.front.size = frontTireSize;
+    }
+    if (updateRearTire) {
+      nextTires.rear.installed_odo = Number(odometer);
+      if (rearTireBrand) nextTires.rear.brand = rearTireBrand;
+      if (rearTireSize) nextTires.rear.size = rearTireSize;
+    }
+    if (updateCarTire) {
+      nextTires.all.installed_odo = Number(odometer);
+      if (carTireBrand) nextTires.all.brand = carTireBrand;
+      if (carTireSize) nextTires.all.size = carTireSize;
+    }
+    patch.tires_info = nextTires;
+    changed = true;
+  }
+
+  let currentTrackers = latestBike.custom_trackers;
+  if (typeof currentTrackers === 'string') {
+    try {
+      currentTrackers = JSON.parse(currentTrackers);
+    } catch {
+      currentTrackers = [];
+    }
+  }
+  if (resetTrackerIds.length > 0 && Array.isArray(currentTrackers) && currentTrackers.length > 0) {
+    const idSet = new Set(resetTrackerIds.map(String));
+    patch.custom_trackers = currentTrackers.map((t) =>
+      idSet.has(String(t.id)) ? { ...t, last_odo: Number(odometer) } : t
+    );
+    changed = true;
+  }
+
+  if (changed) {
+    await applyBikeCarePatch(latestBike.id, patch);
+  }
+  return changed;
+}
+
+function openTiresEditor() {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+  modals.openTiresModal({
+    bike: ctx.bike,
+    latestOdometer: ctx.stats.latestOdometer,
+    onSave: async (tires_info) => {
+      await applyBikeCarePatch(ctx.bike.id, { tires_info });
+      showToast('タイヤ情報を保存しました', 'success');
+      render();
+    },
+  });
+}
+
+function openOilSpecEditor() {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+  modals.openOilSpecModal({
+    bike: ctx.bike,
+    onSave: async (specPatch) => {
+      await applyBikeCarePatch(ctx.bike.id, specPatch);
+      const hasAny = Boolean(
+        specPatch.oil_viscosity || specPatch.oil_filter_code || specPatch.oil_capacity
+      );
+      showToast(hasAny ? 'オイル仕様メモを保存しました' : 'オイル仕様メモを非表示にしました', 'success');
+      render();
+    },
+  });
+}
+
+function openWiperSpecEditor() {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+  modals.openWiperSpecModal({
+    bike: ctx.bike,
+    onSave: async (wiper_size) => {
+      await applyBikeCarePatch(ctx.bike.id, { wiper_size });
+      showToast(wiper_size ? 'ワイパーサイズを保存しました' : 'ワイパーサイズを非表示にしました', 'success');
+      render();
+    },
+  });
+}
+
+function openCustomTrackerEditor(tracker) {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+  const bikeId = ctx.bike.id;
+
+  modals.openCustomTrackerModal({
+    bike: ctx.bike,
+    tracker,
+    latestOdometer: ctx.stats.latestOdometer,
+    onSave: async (item) => {
+      const latest = state.bikes.find((b) => b.id === bikeId) || ctx.bike;
+      const list = Array.isArray(latest.custom_trackers) ? [...latest.custom_trackers] : [];
+      let nextList;
+      if (tracker) {
+        nextList = list.map((t) => (String(t.id) === String(tracker.id) ? { ...item, id: tracker.id } : t));
+      } else {
+        nextList = [
+          ...list,
+          { ...item, id: `trk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+        ];
+      }
+      await applyBikeCarePatch(bikeId, { custom_trackers: nextList });
+      showToast(tracker ? `「${item.name}」を更新しました` : `「${item.name}」を追加しました`, 'success');
+      render();
+    },
+    onDelete: async (target) => {
+      const latest = state.bikes.find((b) => b.id === bikeId) || ctx.bike;
+      const list = Array.isArray(latest.custom_trackers) ? [...latest.custom_trackers] : [];
+      const nextList = list.filter((t) => String(t.id) !== String(target.id));
+      await applyBikeCarePatch(bikeId, { custom_trackers: nextList });
+      showToast(`「${target.name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+async function addRecommendedTrackers(items = []) {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx || !items.length) return;
+  const current = Array.isArray(ctx.bike.custom_trackers) ? [...ctx.bike.custom_trackers] : [];
+  const existingNames = new Set(current.map((t) => t.name));
+  const toAdd = [];
+  for (const item of items) {
+    if (item.name && !existingNames.has(item.name)) {
+      existingNames.add(item.name);
+      toAdd.push(item);
+    }
+  }
+  if (toAdd.length === 0) {
+    showToast('すべてすでに登録済みです');
+    return;
+  }
+
+  const nextList = [
+    ...current,
+    ...toAdd.map((item, idx) => ({
+      id: `trk-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      name: item.name,
+      last_odo: ctx.stats.latestOdometer,
+      interval_km: Number(item.interval_km) || 5000,
+    })),
+  ];
+
+  try {
+    await applyBikeCarePatch(ctx.bike.id, { custom_trackers: nextList });
+    showToast(`おすすめ消耗品 ${toAdd.length} 件をトラッカーに追加しました`, 'success');
+    render();
+  } catch (err) {
+    showToast(`追加エラー: ${err.message}`, 'error');
+  }
+}
+
+function openDeadlineEditor(deadline) {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+  const list = Array.isArray(ctx.bike.deadlines) ? [...ctx.bike.deadlines] : [];
+
+  modals.openDeadlineModal({
+    bike: ctx.bike,
+    deadline,
+    onSave: async (item) => {
+      let nextList;
+      if (deadline) {
+        nextList = list.map((d) => (d.id === deadline.id ? { ...item, id: deadline.id } : d));
+      } else {
+        nextList = [
+          ...list,
+          { ...item, id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+        ];
+      }
+      await applyBikeCarePatch(ctx.bike.id, { deadlines: nextList });
+      showToast(deadline ? `「${item.name}」を更新しました` : `期限「${item.name}」を登録しました`, 'success');
+      render();
+    },
+    onDelete: async (target) => {
+      const nextList = list.filter((d) => d.id !== target.id);
+      await applyBikeCarePatch(ctx.bike.id, { deadlines: nextList });
+      showToast(`期限「${target.name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+function openAddMaintenanceModal() {
+  const ctx = getActiveBikeAndStats();
+  if (!ctx) return;
+
+  modals.openMaintenanceModal({
+    bike: ctx.bike,
+    latestOdometer: ctx.stats.latestOdometer,
+    existingPhotoUrls: state.photoUrlMap,
+    onSave: async (payload, photoState, trackerSync) => {
+      const created = await repo.createMaintenanceLog(payload, photoState.newCompressedPhotos);
+      upsertById(state.maintenanceLogs, created);
+      const synced = await applyMaintenanceTrackerSync(ctx.bike, payload.odometer, trackerSync);
+      await hydratePhotoUrls();
+      showToast(
+        synced
+          ? 'メンテナンス記録を保存し、連動トラッカーを更新しました'
+          : 'メンテナンス記録を保存しました',
+        'success'
+      );
+      render();
+    },
+  });
+}
+
+function openEditMaintenanceModal(log) {
+  const bike = state.bikes.find((b) => b.id === log.bike_id);
+  if (!bike) return;
+  const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+
+  modals.openMaintenanceModal({
+    bike,
+    log,
+    latestOdometer: stats.latestOdometer,
+    existingPhotoUrls: state.photoUrlMap,
+    onSave: async (payload, photoState, trackerSync) => {
+      const updated = await repo.updateMaintenanceLog(
+        log.id,
+        payload,
+        photoState.newCompressedPhotos,
+        photoState.keptPhotoPaths,
+        photoState.removedPhotoPaths
+      );
+      const idx = state.maintenanceLogs.findIndex((l) => l.id === log.id);
+      if (idx >= 0) state.maintenanceLogs[idx] = updated;
+      const synced = await applyMaintenanceTrackerSync(bike, payload.odometer, trackerSync);
+      await hydratePhotoUrls();
+      showToast(
+        synced
+          ? 'メンテナンス記録と連動トラッカーを更新しました'
+          : 'メンテナンス記録を更新しました',
+        'success'
+      );
+      render();
+    },
+    onDelete: async (target) => {
+      await repo.deleteMaintenanceLog(target);
+      state.maintenanceLogs = state.maintenanceLogs.filter((l) => l.id !== target.id);
+      showToast('メンテナンス記録を削除しました');
+      render();
+    },
+  });
+}
+
+// ============================================================================
+// PWA Service Worker 登録 & アプリ起動
+// ============================================================================
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloaded) {
+        reloaded = true;
+        window.location.reload();
+      }
+    });
+    const reg = await navigator.serviceWorker.register('./sw.js', {
+      scope: './',
+      updateViaCache: 'none',
+    });
+    reg.update().catch(() => {});
+  } catch (err) {
+    console.warn('[MotoLog] Service Worker registration skipped:', err);
+  }
+}
+
+/**
+ * 数値入力欄（input[type="number"]）でのトラックパッド2本指スクロール／ホイールや
+ * 上下キーによる意図しない数値変更を全画面で防止する
+ */
+function installNumberInputGuards() {
+  document.addEventListener(
+    'wheel',
+    (e) => {
+      const active = document.activeElement;
+      if (active && active.tagName === 'INPUT' && active.type === 'number') {
+        active.blur();
+      }
+      const target = e.target;
+      if (target && target.tagName === 'INPUT' && target.type === 'number' && target === document.activeElement) {
+        target.blur();
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  document.addEventListener('keydown', (e) => {
+    if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      e.target &&
+      e.target.tagName === 'INPUT' &&
+      e.target.type === 'number'
+    ) {
+      e.preventDefault();
+    }
+  });
+}
+
+async function bootstrap() {
+  installNumberInputGuards();
+  registerServiceWorker();
+
+  // Supabase メール認証リダイレクト時のエラーパラメータを検知
+  const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+  const queryParams = new URLSearchParams(window.location.search);
+  const authErrDesc =
+    hashParams.get('error_description') ||
+    queryParams.get('error_description') ||
+    hashParams.get('error') ||
+    queryParams.get('error');
+  if (authErrDesc) {
+    state.authUrlError = authErrDesc;
+  }
+
+  // スリープ復帰・ネットワーク復帰時の自動再同期
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.screen === 'app') {
+      refreshAllData({ silent: true });
+    }
+  });
+  window.addEventListener('online', () => {
+    if (state.screen === 'app') {
+      refreshAllData({ silent: true });
+      showToast('オンラインに復帰しました', 'success');
+    }
+  });
+  window.addEventListener('offline', () => {
+    if (state.mode === 'supabase') {
+      state.realtimeStatus = 'offline';
+      updateSyncPillDom();
+    }
+    showToast('オフラインです（キャッシュ表示中）', 'warn');
+  });
+
+  const params = new URLSearchParams(window.location.search);
+  const forceDemoParam = params.get('demo') === '1';
+  const wantDemo = forceDemoParam || sessionStorage.getItem(DEMO_MODE_SESSION_KEY) === '1';
+
+  if (forceDemoParam) {
+    await enterApp({ mode: 'demo', user: { id: 'demo-user', email: 'demo@local' } });
+    return;
+  }
+
+  if (isSupabaseConfigured()) {
+    try {
+      const client = await getSupabaseClient();
+      if (client) {
+        client.auth.onAuthStateChange((_event, session) => {
+          if (!session && state.mode === 'supabase' && state.screen === 'app') {
+            repo.unsubscribeRealtime();
+            state.user = null;
+            state.screen = 'auth';
+            render();
+          }
+        });
+
+        const session = await getCurrentSession();
+        if (session?.user) {
+          await enterApp({ mode: 'supabase', user: session.user });
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[MotoLog] session check failed:', err);
+    }
+  }
+
+  if (wantDemo) {
+    await enterApp({ mode: 'demo', user: { id: 'demo-user', email: 'demo@local' } });
+    return;
+  }
+
+  state.screen = 'auth';
+  render();
+}
+
+bootstrap();

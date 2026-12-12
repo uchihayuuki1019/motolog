@@ -1,0 +1,28 @@
+{
+  "name": "MotoLog - バイク・車 燃費＆メンテナンス記録",
+  "short_name": "MotoLog",
+  "description": "バイク・車の満タン法燃費計算と写真付きメンテナンス記録・レンタルログをiPhone・Android間でリアルタイム同期管理できるPWA",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "ja",
+  "categories": ["utilities", "lifestyle"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

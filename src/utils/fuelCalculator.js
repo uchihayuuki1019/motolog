@@ -1,0 +1,985 @@
+import {
+  convertCurrency,
+  normalizeCurrencyCode,
+  normalizeExchangeRates,
+} from './currency.js';
+
+/**
+ * 任意の走行距離トラッカー（タイヤ・自由追加消耗品）の残り距離と進捗率を計算
+ */
+export function evaluateDistanceTracker(lastOdo, intervalKm, latestOdometer) {
+  const hasLastOdo = lastOdo !== '' && lastOdo != null && Number.isFinite(Number(lastOdo));
+  const hasInterval = intervalKm !== '' && intervalKm != null && Number(intervalKm) > 0;
+  const current = Number(latestOdometer) || 0;
+
+  if (!hasLastOdo) {
+    return {
+      hasLastOdo: false,
+      hasInterval,
+      traveled: null,
+      remaining: null,
+      progressPct: 0,
+      status: 'none',
+    };
+  }
+
+  const traveled = Math.max(0, current - Number(lastOdo));
+  if (!hasInterval) {
+    return {
+      hasLastOdo: true,
+      hasInterval: false,
+      traveled,
+      remaining: null,
+      progressPct: 0,
+      status: 'none',
+    };
+  }
+
+  const interval = Number(intervalKm);
+  const remaining = interval - traveled;
+  const progressPct = Math.min(100, Math.round((traveled / interval) * 100));
+  let status = 'ok';
+  if (remaining <= 0) {
+    status = 'due';
+  } else if (traveled >= interval * 0.8) {
+    status = 'warn';
+  }
+
+  return {
+    hasLastOdo: true,
+    hasInterval: true,
+    traveled,
+    remaining,
+    interval,
+    progressPct,
+    status,
+  };
+}
+
+/**
+ * 期限日（YYYY-MM-DD）から今日までの残り日数を厳密に計算
+ */
+export function evaluateDeadlineCountdown(dueDateStr, now = new Date()) {
+  const raw = String(dueDateStr || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) {
+    return { valid: false, daysLeft: null, status: 'ok', label: '日付未設定' };
+  }
+  const dueUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysLeft = Math.round((dueUtc - todayUtc) / 86400000);
+
+  let status = 'ok';
+  let label = `あと ${daysLeft} 日`;
+  if (daysLeft < 0) {
+    status = 'expired';
+    label = `期限切れ（${Math.abs(daysLeft)}日超過）`;
+  } else if (daysLeft === 0) {
+    status = 'expired';
+    label = '本日期限';
+  } else if (daysLeft <= 30) {
+    status = 'soon';
+    label = `あと ${daysLeft} 日`;
+  }
+
+  return { valid: true, daysLeft, status, label };
+}
+
+/**
+ * 満タン法による燃費・統計・メンテナンス指標計算
+ *
+ * 仕様:
+ * - 給油記録を odometer ASC, recorded_at ASC で並べて走査。
+ * - 前回の満タン給油からの走行距離をもとに燃費 (km/L) と 1km あたりの燃料代を算出。
+ * - 途中に非満タン給油（部分給油）がある場合は給油量・金額を合算し、次の満タン給油時にまとめて計算。
+ * - 初回満タン給油は基準点（baseline）として扱い、2回目以降の満タン給油から正確に算出。
+ */
+export function calculateBikeStats(
+  bike,
+  allFuelLogs = [],
+  allMaintenanceLogs = [],
+  allTripLogs = []
+) {
+  const bikeFuel = allFuelLogs.filter((l) => l.bike_id === bike.id);
+  const bikeMaint = allMaintenanceLogs.filter((l) => l.bike_id === bike.id);
+  const bikeTrips = Array.isArray(allTripLogs)
+    ? allTripLogs.filter((t) => t.bike_id === bike.id)
+    : [];
+
+  // オドメーター昇順（同値時は日時昇順、さらに作成日時昇順）
+  const sortedFuel = [...bikeFuel].sort((a, b) => {
+    const odoDiff = Number(a.odometer) - Number(b.odometer);
+    if (odoDiff !== 0) return odoDiff;
+    const timeDiff = new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime();
+    if (timeDiff !== 0) return timeDiff;
+    return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+  });
+
+  let lastFullOdometer = null;
+  let pendingLiters = 0;
+  let pendingAmount = 0;
+  let pendingCount = 0;
+
+  let validDistanceTotal = 0;
+  let validLitersTotal = 0;
+  let validAmountTotal = 0;
+
+  const calculatedFuelLogs = [];
+  const chartPoints = [];
+
+  for (const log of sortedFuel) {
+    const odo = Number(log.odometer);
+    const liters = Number(log.liters);
+    const amount = Number(log.amount);
+    const isFull = Boolean(log.is_full_tank);
+
+    const enriched = {
+      ...log,
+      distance: null,
+      effectiveLiters: liters,
+      effectiveAmount: amount,
+      kmPerLiter: null,
+      costPerKm: null,
+      unitPricePerLiter: liters > 0 ? amount / liters : null,
+      calcStatus: 'partial', // 'baseline' | 'calculated' | 'partial' | 'invalid'
+      includesPartialCount: 0,
+    };
+
+    if (isFull) {
+      if (lastFullOdometer === null || (liters === 0 && pendingCount === 0)) {
+        // 初回満タン、または 0L 満タン（満タン出発・計測再開の基準点）
+        enriched.calcStatus = 'baseline';
+        enriched.isZeroBaseline = liters === 0;
+        lastFullOdometer = odo;
+        pendingLiters = 0;
+        pendingAmount = 0;
+        pendingCount = 0;
+      } else {
+        const distance = odo - lastFullOdometer;
+        const totalLiters = pendingLiters + liters;
+        const totalAmount = pendingAmount + amount;
+
+        if (distance > 0 && totalLiters > 0) {
+          const kmPerLiter = distance / totalLiters;
+          const costPerKm = totalAmount / distance;
+
+          enriched.calcStatus = 'calculated';
+          enriched.distance = distance;
+          enriched.effectiveLiters = totalLiters;
+          enriched.effectiveAmount = totalAmount;
+          enriched.kmPerLiter = kmPerLiter;
+          enriched.costPerKm = costPerKm;
+          enriched.includesPartialCount = pendingCount;
+
+          validDistanceTotal += distance;
+          validLitersTotal += totalLiters;
+          validAmountTotal += totalAmount;
+
+          chartPoints.push({
+            id: log.id,
+            recorded_at: log.recorded_at,
+            odometer: odo,
+            kmPerLiter,
+            costPerKm,
+            distance,
+            liters: totalLiters,
+            amount: totalAmount,
+          });
+        } else {
+          enriched.calcStatus = 'invalid';
+        }
+
+        lastFullOdometer = odo;
+        pendingLiters = 0;
+        pendingAmount = 0;
+        pendingCount = 0;
+      }
+    } else {
+      // 非満タン給油：基準点が既にあれば次回満タン時に合算する
+      enriched.calcStatus = 'partial';
+      if (lastFullOdometer !== null) {
+        pendingLiters += liters;
+        pendingAmount += amount;
+        pendingCount += 1;
+      }
+    }
+
+    calculatedFuelLogs.push(enriched);
+  }
+
+  // ローカル日付キー（YYYY-MM-DD）で同日判定し、同日内はオドメーター降順→作成日時降順にする
+  const toLocalDayKey = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  // 一覧表示用（新しい順：日付降順→オドメーター降順→作成日時降順）
+  const fuelLogsDesc = [...calculatedFuelLogs].sort((a, b) => {
+    const dayCmp = toLocalDayKey(b.recorded_at).localeCompare(toLocalDayKey(a.recorded_at));
+    if (dayCmp !== 0) return dayCmp;
+    const odoDiff = Number(b.odometer) - Number(a.odometer);
+    if (odoDiff !== 0) return odoDiff;
+    return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+  });
+
+  const maintLogsDesc = [...bikeMaint].sort((a, b) => {
+    const dayCmp = toLocalDayKey(b.recorded_at).localeCompare(toLocalDayKey(a.recorded_at));
+    if (dayCmp !== 0) return dayCmp;
+    const odoDiff = Number(b.odometer) - Number(a.odometer);
+    if (odoDiff !== 0) return odoDiff;
+    return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+  });
+
+  // レンタル/代車情報
+  const isRental = bike.ownership_type === 'rental';
+  const rawRental = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+  const rentalStartOdo =
+    rawRental.start_odo !== '' && rawRental.start_odo != null && Number.isFinite(Number(rawRental.start_odo))
+      ? Number(rawRental.start_odo)
+      : null;
+  const rentalReturnOdo =
+    rawRental.return_odo !== '' && rawRental.return_odo != null && Number.isFinite(Number(rawRental.return_odo))
+      ? Number(rawRental.return_odo)
+      : null;
+  const rentalBaseFee =
+    rawRental.base_fee !== '' && rawRental.base_fee != null && Number.isFinite(Number(rawRental.base_fee))
+      ? Math.max(0, Number(rawRental.base_fee))
+      : 0;
+
+  // 最新オドメーター（初期値、全給油、全メンテ、レンタルODO、旅ログODOの最大値）
+  const initialOdo = Number(bike.initial_odometer) || 0;
+  let latestOdometer = initialOdo;
+  if (rentalStartOdo != null && rentalStartOdo > latestOdometer) latestOdometer = rentalStartOdo;
+  if (rentalReturnOdo != null && rentalReturnOdo > latestOdometer) latestOdometer = rentalReturnOdo;
+  for (const f of bikeFuel) {
+    if (Number(f.odometer) > latestOdometer) latestOdometer = Number(f.odometer);
+  }
+  for (const m of bikeMaint) {
+    if (Number(m.odometer) > latestOdometer) latestOdometer = Number(m.odometer);
+  }
+  for (const t of bikeTrips) {
+    if (t.start_odo != null && Number(t.start_odo) > latestOdometer) {
+      latestOdometer = Number(t.start_odo);
+    }
+    if (t.end_odo != null && Number(t.end_odo) > latestOdometer) {
+      latestOdometer = Number(t.end_odo);
+    }
+  }
+
+  const baseOdoForDistance = isRental && rentalStartOdo != null ? rentalStartOdo : initialOdo;
+  const rentalDistance =
+    rentalStartOdo != null && rentalReturnOdo != null && rentalReturnOdo >= rentalStartOdo
+      ? rentalReturnOdo - rentalStartOdo
+      : Math.max(0, latestOdometer - baseOdoForDistance);
+  const totalDistance = isRental ? rentalDistance : Math.max(0, latestOdometer - initialOdo);
+
+  // レンタル利用日数
+  let rentalDays = null;
+  const rStart = String(rawRental.start_date || '').trim();
+  const rEnd = String(rawRental.end_date || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rStart) && /^\d{4}-\d{2}-\d{2}$/.test(rEnd)) {
+    const [sy, sm, sd] = rStart.split('-').map(Number);
+    const [ey, em, ed] = rEnd.split('-').map(Number);
+    const diff = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+    if (diff >= 0) rentalDays = diff + 1;
+  }
+
+  const rentalSummary = {
+    start_date: rStart,
+    end_date: rEnd,
+    days: rentalDays,
+    shop_name: String(rawRental.shop_name || '').trim(),
+    base_fee: rentalBaseFee,
+    start_odo: rentalStartOdo,
+    return_odo: rentalReturnOdo,
+    memo: String(rawRental.memo || '').trim(),
+    distance: rentalDistance,
+  };
+  const totalFuelCost = bikeFuel.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const totalFuelLiters = bikeFuel.reduce((sum, l) => sum + (Number(l.liters) || 0), 0);
+  const customMaintLogs = bikeMaint.filter((l) => l.category === 'custom');
+  const pureMaintLogs = bikeMaint.filter((l) => l.category !== 'custom');
+  const totalCustomCost = customMaintLogs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const totalPureMaintenanceCost = pureMaintLogs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const totalMaintenanceCost = totalPureMaintenanceCost + totalCustomCost;
+
+  const avgKmPerLiter = validLitersTotal > 0 ? validDistanceTotal / validLitersTotal : null;
+  const avgCostPerKm = validDistanceTotal > 0 ? validAmountTotal / validDistanceTotal : null;
+  const latestKmPerLiter = chartPoints.length > 0 ? chartPoints[chartPoints.length - 1].kmPerLiter : null;
+
+  // 前回のオイル交換からの走行距離
+  const oilLogs = bikeMaint
+    .filter((m) => m.category === 'oil')
+    .sort((a, b) => {
+      const odoDiff = Number(b.odometer) - Number(a.odometer);
+      if (odoDiff !== 0) return odoDiff;
+      return new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime();
+    });
+
+  const lastOilLog = oilLogs[0] || null;
+  const distanceSinceLastOil = lastOilLog
+    ? Math.max(0, latestOdometer - Number(lastOilLog.odometer))
+    : null;
+  const isCar = bike.vehicle_type === 'car';
+  const lastOilFilterChanged = Boolean(lastOilLog?.oil_filter_changed);
+  const recommendOilFilterNext = isCar && Boolean(lastOilLog) && !lastOilFilterChanged;
+
+  // タイヤ管理評価（バイク: front/rear、車: all 4本共通 + note 補足）
+  const rawTires = bike.tires_info && typeof bike.tires_info === 'object' ? bike.tires_info : {};
+  const normalizeTire = (t) => {
+    const brand = String(t?.brand || '').trim();
+    const size = String(t?.size || '').trim();
+    const installed_odo =
+      t?.installed_odo !== '' && t?.installed_odo != null && Number.isFinite(Number(t.installed_odo))
+        ? Number(t.installed_odo)
+        : null;
+    const interval_km =
+      t?.interval_km !== '' && t?.interval_km != null && Number(t.interval_km) > 0
+        ? Number(t.interval_km)
+        : null;
+    const hasAny = Boolean(brand) || Boolean(size) || installed_odo != null || interval_km != null;
+    return {
+      brand,
+      size,
+      installed_odo,
+      interval_km,
+      hasAny,
+      tracker: evaluateDistanceTracker(installed_odo, interval_km, latestOdometer),
+    };
+  };
+  const allSrc =
+    rawTires.all &&
+    (rawTires.all.brand || rawTires.all.size || rawTires.all.installed_odo != null || rawTires.all.interval_km != null)
+      ? rawTires.all
+      : isCar
+        ? rawTires.front
+        : null;
+  const tires = {
+    front: normalizeTire(rawTires.front),
+    rear: normalizeTire(rawTires.rear),
+    all: normalizeTire(allSrc),
+    note: String(rawTires.note || '').trim(),
+  };
+
+  // 自由追加消耗品トラッカー評価
+  const rawTrackers = Array.isArray(bike.custom_trackers) ? bike.custom_trackers : [];
+  const customTrackers = rawTrackers
+    .filter((item) => item && typeof item === 'object' && String(item.name || '').trim())
+    .map((item) => ({
+      id: String(item.id || ''),
+      name: String(item.name || '').trim(),
+      last_odo: Number(item.last_odo) || 0,
+      interval_km: Number(item.interval_km) || 0,
+      tracker: evaluateDistanceTracker(item.last_odo, item.interval_km, latestOdometer),
+    }));
+
+  // 保険・税金・点検 期限メモ（期限が近い順にソート）
+  const rawDeadlines = Array.isArray(bike.deadlines) ? bike.deadlines : [];
+  const deadlines = rawDeadlines
+    .filter((item) => item && typeof item === 'object' && String(item.name || '').trim())
+    .map((item) => ({
+      id: String(item.id || ''),
+      name: String(item.name || '').trim(),
+      due_date: String(item.due_date || '').trim(),
+      start_date: String(item.start_date || '').trim(),
+      company: String(item.company || '').trim(),
+      memo: String(item.memo || '').trim(),
+      countdown: evaluateDeadlineCountdown(item.due_date),
+    }))
+    .sort((a, b) => {
+      const da = a.countdown.daysLeft ?? 999999;
+      const db = b.countdown.daysLeft ?? 999999;
+      return da - db;
+    });
+
+  const urgentDeadlines = isRental
+    ? []
+    : deadlines.filter(
+        (d) => d.countdown.status === 'expired' || d.countdown.status === 'soon'
+      );
+
+  return {
+    bike,
+    isRental,
+    rentalSummary,
+    fuelLogsDesc,
+    maintLogsDesc,
+    chartPoints,
+    latestOdometer,
+    totalDistance,
+    totalFuelCost,
+    totalFuelLiters,
+    totalMaintenanceCost,
+    totalPureMaintenanceCost,
+    totalCustomCost,
+    pureMaintCount: pureMaintLogs.length,
+    customCount: customMaintLogs.length,
+    totalRentalCost: rentalBaseFee,
+    totalCombinedCost: isRental
+      ? totalFuelCost + rentalBaseFee
+      : totalFuelCost + totalMaintenanceCost,
+    avgKmPerLiter,
+    avgCostPerKm,
+    latestKmPerLiter,
+    lastOilLog,
+    distanceSinceLastOil,
+    lastOilFilterChanged,
+    recommendOilFilterNext,
+    tires,
+    customTrackers,
+    deadlines,
+    urgentDeadlines,
+  };
+}
+
+/**
+ * 全体サマリー（指定した通貨フィルタの車両を抽出し、targetCurrency へ換算して合算）
+ * - currencyFilter: null/'ALL'（全通貨） | 通貨コード文字列（単一通貨のみ） | 通貨コード配列（他通貨グループ）
+ */
+export function calculateOverallSummary(
+  bikes = [],
+  allFuelLogs = [],
+  allMaintenanceLogs = [],
+  targetCurrency = 'JPY',
+  exchangeRatesToJpy = 4.7,
+  ownershipFilter = 'owned',
+  allTripLogs = [],
+  currencyFilter = null
+) {
+  const isRentalMode = ownershipFilter === 'rental';
+  const targetCode = normalizeCurrencyCode(targetCurrency, 'JPY');
+  const ratesMap =
+    typeof exchangeRatesToJpy === 'number'
+      ? normalizeExchangeRates({ NTD: exchangeRatesToJpy })
+      : normalizeExchangeRates(exchangeRatesToJpy);
+
+  const allowedCurrencies =
+    currencyFilter == null || currencyFilter === 'ALL'
+      ? null
+      : Array.isArray(currencyFilter)
+        ? new Set(currencyFilter.map((c) => normalizeCurrencyCode(c)))
+        : new Set([normalizeCurrencyCode(currencyFilter)]);
+
+  const filteredBikes = bikes.filter((b) => {
+    const matchOwnership = isRentalMode
+      ? b.ownership_type === 'rental'
+      : b.ownership_type !== 'rental';
+    if (!matchOwnership) return false;
+    if (!allowedCurrencies) return true;
+    return allowedCurrencies.has(normalizeCurrencyCode(b.currency, 'JPY'));
+  });
+
+  let totalFuelConverted = 0;
+  let totalSecondaryConverted = 0; // owned: メンテナンス代（維持費+カスタム費） / rental: レンタル基本料金
+  let totalPureMaintConverted = 0;
+  let totalCustomConverted = 0;
+  let totalDistanceAll = 0;
+  const includedCurrenciesSet = new Set();
+
+  const perBike = filteredBikes.map((bike) => {
+    const bikeCurr = normalizeCurrencyCode(bike.currency, 'JPY');
+    includedCurrenciesSet.add(bikeCurr);
+    const stats = calculateBikeStats(bike, allFuelLogs, allMaintenanceLogs, allTripLogs);
+    const secondaryOriginal = isRentalMode
+      ? stats.totalRentalCost
+      : stats.totalMaintenanceCost;
+
+    const fuelConverted = convertCurrency(
+      stats.totalFuelCost,
+      bikeCurr,
+      targetCode,
+      ratesMap
+    );
+    const pureMaintConverted = isRentalMode
+      ? 0
+      : convertCurrency(
+          stats.totalPureMaintenanceCost,
+          bikeCurr,
+          targetCode,
+          ratesMap
+        );
+    const customConverted = isRentalMode
+      ? 0
+      : convertCurrency(
+          stats.totalCustomCost,
+          bikeCurr,
+          targetCode,
+          ratesMap
+        );
+    const secondaryConverted = isRentalMode
+      ? convertCurrency(secondaryOriginal, bikeCurr, targetCode, ratesMap)
+      : pureMaintConverted + customConverted;
+    const combinedConverted = fuelConverted + secondaryConverted;
+
+    totalFuelConverted += fuelConverted;
+    totalPureMaintConverted += pureMaintConverted;
+    totalCustomConverted += customConverted;
+    totalSecondaryConverted += secondaryConverted;
+    totalDistanceAll += stats.totalDistance;
+
+    return {
+      bike,
+      isRental: stats.isRental,
+      rentalSummary: stats.rentalSummary,
+      originalCurrency: bikeCurr,
+      fuelOriginal: stats.totalFuelCost,
+      maintOriginal: stats.totalMaintenanceCost,
+      pureMaintOriginal: stats.totalPureMaintenanceCost,
+      customOriginal: stats.totalCustomCost,
+      rentalFeeOriginal: stats.totalRentalCost,
+      secondaryOriginal,
+      combinedOriginal: stats.totalFuelCost + secondaryOriginal,
+      fuelConverted,
+      maintConverted: isRentalMode ? 0 : secondaryConverted,
+      pureMaintConverted,
+      customConverted,
+      rentalFeeConverted: isRentalMode ? secondaryConverted : 0,
+      secondaryConverted,
+      combinedConverted,
+      totalDistance: stats.totalDistance,
+      avgKmPerLiter: stats.avgKmPerLiter,
+      fuelCount: stats.fuelLogsDesc.length,
+      maintCount: stats.maintLogsDesc.length,
+      pureMaintCount: stats.pureMaintCount,
+      customCount: stats.customCount,
+    };
+  });
+
+  return {
+    ownershipFilter: isRentalMode ? 'rental' : 'owned',
+    targetCurrency: targetCode,
+    exchangeRates: ratesMap,
+    ntdToJpyRate: ratesMap.NTD,
+    includedCurrencies: Array.from(includedCurrenciesSet),
+    totalFuelConverted,
+    totalMaintenanceConverted: isRentalMode ? 0 : totalSecondaryConverted,
+    totalPureMaintConverted: isRentalMode ? 0 : totalPureMaintConverted,
+    totalCustomConverted: isRentalMode ? 0 : totalCustomConverted,
+    totalRunningConverted: isRentalMode ? 0 : totalFuelConverted + totalPureMaintConverted,
+    totalRentalFeeConverted: isRentalMode ? totalSecondaryConverted : 0,
+    totalSecondaryConverted,
+    totalCombinedConverted: totalFuelConverted + totalSecondaryConverted,
+    totalDistanceAll,
+    perBike,
+  };
+}
+
+/**
+ * trip_logs.spots JSONB 配列から以下を綺麗に分離する
+ * - spots: 立ち寄りスポット
+ * - expenses: 逐一記録された高速・駐車場代明細 (entry_type === 'expense')
+ * - linkedFuels: 旅期間外の既存給油ログ連携 (entry_type === 'linked_fuel')
+ * - tripOnlyFuels: 給油履歴に反映しない旅専用給油ログ (entry_type === 'trip_fuel')
+ */
+export function splitTripSpotsAndExpenses(trip) {
+  let raw = trip?.spots;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+  const items = Array.isArray(raw) ? raw : [];
+  const spots = [];
+  const expenses = [];
+  const linkedFuels = [];
+  const seenLinkedIds = new Set();
+  const tripOnlyFuels = [];
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.entry_type === 'expense') {
+      const expType = item.expense_type === 'parking' ? 'parking' : 'toll';
+      const amount = Math.max(0, Number(item.amount) || 0);
+      expenses.push({
+        id: String(item.id || ''),
+        entry_type: 'expense',
+        expense_type: expType,
+        date: String(item.date || trip?.start_date || '').trim(),
+        label: String(item.label || '').trim(),
+        amount,
+      });
+    } else if (item.entry_type === 'linked_fuel') {
+      const fid = String(item.fuel_log_id || '').trim();
+      if (fid && !seenLinkedIds.has(fid)) {
+        seenLinkedIds.add(fid);
+        linkedFuels.push({
+          id: String(item.id || `link-fuel-${fid}`),
+          entry_type: 'linked_fuel',
+          fuel_log_id: fid,
+        });
+      }
+    } else if (item.entry_type === 'trip_fuel') {
+      const odoRaw = item.odometer;
+      const odo =
+        odoRaw !== '' && odoRaw != null && Number.isFinite(Number(odoRaw))
+          ? Number(odoRaw)
+          : null;
+      tripOnlyFuels.push({
+        id: String(item.id || ''),
+        entry_type: 'trip_fuel',
+        recorded_at: String(item.recorded_at || trip?.start_date || '').trim(),
+        odometer: odo,
+        liters: Math.max(0, Number(item.liters) || 0),
+        amount: Math.max(0, Number(item.amount) || 0),
+        is_full_tank: item.is_full_tank !== false,
+        fuel_type: String(item.fuel_type || '').trim(),
+        memo: String(item.memo || '').trim(),
+      });
+    } else if (String(item.place_name || '').trim()) {
+      spots.push({
+        id: String(item.id || ''),
+        place_name: String(item.place_name || '').trim(),
+        memo: String(item.memo || '').trim(),
+        photo_path: String(item.photo_path || '').trim(),
+      });
+    }
+  }
+
+  return {
+    spots,
+    expenses,
+    linkedFuels,
+    linkedFuelIds: linkedFuels.map((lf) => lf.fuel_log_id),
+    tripOnlyFuels,
+  };
+}
+
+/**
+ * 旅・ツーリングログの統計（総走行距離・期間中＋期間外連携＋旅専用給油・旅の平均燃費・総走行コスト）を算出
+ */
+export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceLogs = []) {
+  const startDate = String(trip?.start_date || '').trim();
+  const endDate = String(trip?.end_date || startDate).trim();
+
+  // 日数算出
+  let days = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    const diff = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+    if (diff >= 0) days = diff + 1;
+  }
+
+  // 出発・帰宅 ODO からの総走行距離
+  const startOdo =
+    trip?.start_odo !== '' && trip?.start_odo != null && Number.isFinite(Number(trip.start_odo))
+      ? Number(trip.start_odo)
+      : null;
+  const endOdo =
+    trip?.end_odo !== '' && trip?.end_odo != null && Number.isFinite(Number(trip.end_odo))
+      ? Number(trip.end_odo)
+      : null;
+  const tripDistance =
+    startOdo != null && endOdo != null && endOdo >= startOdo ? endOdo - startOdo : null;
+
+  const { spots, expenses, linkedFuels, linkedFuelIds, tripOnlyFuels } =
+    splitTripSpotsAndExpenses(trip);
+  const linkedFuelIdSet = new Set(linkedFuelIds);
+
+  // 期間中の給油ログ自動抽出 ＋ 期間外の手動連携給油ログ統合
+  const toLocalDayKey = (iso) => {
+    const raw = String(iso || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const autoMatchedFuelIds = [];
+  let tripFuelLogs = [];
+  if (bike && startDate && endDate) {
+    const bikeStats = calculateBikeStats(bike, allFuelLogs, allMaintenanceLogs);
+    const mergedFromHistory = [];
+    for (const log of bikeStats.fuelLogsDesc) {
+      const dayKey = toLocalDayKey(log.recorded_at);
+      const inRange = Boolean(dayKey && dayKey >= startDate && dayKey <= endDate);
+      if (inRange) {
+        autoMatchedFuelIds.push(log.id);
+        mergedFromHistory.push({
+          ...log,
+          tripFuelSource: 'auto',
+          isLinkedOutOfRange: false,
+          isTripOnly: false,
+        });
+      } else if (linkedFuelIdSet.has(log.id)) {
+        mergedFromHistory.push({
+          ...log,
+          tripFuelSource: 'linked',
+          isLinkedOutOfRange: true,
+          isTripOnly: false,
+        });
+      }
+    }
+
+    const mappedTripOnly = tripOnlyFuels.map((tf) => ({
+      ...tf,
+      tripFuelSource: 'trip_only',
+      isLinkedOutOfRange: false,
+      isTripOnly: true,
+      calcStatus: 'trip_only',
+    }));
+
+    tripFuelLogs = [...mergedFromHistory, ...mappedTripOnly].sort((a, b) => {
+      const dayCmp = toLocalDayKey(a.recorded_at).localeCompare(toLocalDayKey(b.recorded_at));
+      if (dayCmp !== 0) return dayCmp;
+      return (Number(a.odometer) || 0) - (Number(b.odometer) || 0);
+    });
+  } else if (tripOnlyFuels.length > 0) {
+    tripFuelLogs = tripOnlyFuels.map((tf) => ({
+      ...tf,
+      tripFuelSource: 'trip_only',
+      isLinkedOutOfRange: false,
+      isTripOnly: true,
+      calcStatus: 'trip_only',
+    }));
+  }
+
+  const tripFuelCount = tripFuelLogs.filter(
+    (l) => (Number(l.liters) || 0) > 0 || (Number(l.amount) || 0) > 0
+  ).length;
+  const tripFuelLiters = tripFuelLogs.reduce((sum, l) => sum + (Number(l.liters) || 0), 0);
+  const tripFuelCost = tripFuelLogs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+
+  // 旅の平均燃費（優先1: 満タン法成立区間の加重平均、優先2: 旅ODO距離÷合計給油量）
+  let calcDistSum = 0;
+  let calcLitersSum = 0;
+  for (const log of tripFuelLogs) {
+    if (log.calcStatus === 'calculated' && log.distance > 0 && log.effectiveLiters > 0) {
+      calcDistSum += log.distance;
+      calcLitersSum += log.effectiveLiters;
+    }
+  }
+
+  let tripAvgKmPerLiter = null;
+  let avgKmPerLiterSource = 'none';
+  if (calcLitersSum > 0 && calcDistSum > 0) {
+    tripAvgKmPerLiter = calcDistSum / calcLitersSum;
+    avgKmPerLiterSource = 'full_tank';
+  } else if (tripDistance != null && tripDistance > 0 && tripFuelLiters > 0) {
+    tripAvgKmPerLiter = tripDistance / tripFuelLiters;
+    avgKmPerLiterSource = 'odo_estimate';
+  }
+
+  // 高速・駐車は種別ごとに独立判定（片方を合計直接入力・もう片方を個別明細入力しても整合する）
+  const tollExpenses = expenses.filter((e) => e.expense_type === 'toll');
+  const parkingExpenses = expenses.filter((e) => e.expense_type === 'parking');
+  const tollFromItems = tollExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const parkingFromItems = parkingExpenses.reduce((sum, e) => sum + e.amount, 0);
+
+  const tollCost =
+    tollExpenses.length > 0 ? tollFromItems : Math.max(0, Number(trip?.toll_cost) || 0);
+  const parkingCost =
+    parkingExpenses.length > 0 ? parkingFromItems : Math.max(0, Number(trip?.parking_cost) || 0);
+  const tripTotalCost = tripFuelCost + tollCost + parkingCost;
+  const costPerKm =
+    tripDistance != null && tripDistance > 0 && tripTotalCost > 0
+      ? tripTotalCost / tripDistance
+      : null;
+
+  return {
+    startDate,
+    endDate,
+    days,
+    startOdo,
+    endOdo,
+    tripDistance,
+    tripFuelLogs,
+    tripFuelCount,
+    tripFuelLiters,
+    tripFuelCost,
+    tripAvgKmPerLiter,
+    avgKmPerLiterSource,
+    autoMatchedFuelIds,
+    linkedFuels,
+    linkedFuelIds,
+    tripOnlyFuels,
+    tollCost,
+    parkingCost,
+    tollItemCount: tollExpenses.length,
+    parkingItemCount: parkingExpenses.length,
+    tripTotalCost,
+    costPerKm,
+    spots,
+    expenses,
+  };
+}
+
+/**
+ * 指定車両・日付に対して、最も近い ODO 自動プリセット値とワンタップ候補チップを生成する
+ * - レンタル開始ODO・返却ODO・旅ODO・給油ODO・車両現在ODO を横断参照
+ * - 旅しながらのリアルタイム入力・帰宅後の後追い入力のどちらにも自然にフィットする
+ */
+export function buildOdoCandidatesForBike({
+  bike,
+  fuelLogs = [],
+  maintenanceLogs = [],
+  tripLogs = [],
+  targetDate = '',
+  mode = 'fuel', // 'fuel' | 'trip_start' | 'trip_end'
+}) {
+  if (!bike) {
+    return { suggestedOdo: null, suggestedReason: '', chips: [], hasExactDateMatch: false };
+  }
+
+  const parseDayUtc = (ymd) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || '').trim());
+    if (!m) return null;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  };
+  const isoToYmd = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const targetUtc = parseDayUtc(targetDate);
+  const bikeStats = calculateBikeStats(bike, fuelLogs, maintenanceLogs, tripLogs);
+  const rawRental = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+
+  // 日付付きの履歴エントリを収集
+  const datedRecords = [];
+  const pushDated = (odo, dateStr, label, kind, priority = 2) => {
+    if (odo === '' || odo == null || !Number.isFinite(Number(odo))) return;
+    const val = Number(odo);
+    if (val < 0) return;
+    datedRecords.push({
+      odo: val,
+      date: String(dateStr || '').trim(),
+      utc: parseDayUtc(dateStr),
+      label,
+      kind,
+      priority,
+    });
+  };
+
+  if (bike.ownership_type === 'rental') {
+    pushDated(rawRental.start_odo, rawRental.start_date, '開始ODO', 'rental_start', mode === 'trip_start' ? 0 : 1);
+    pushDated(rawRental.return_odo, rawRental.end_date, '返却ODO', 'rental_return', mode === 'trip_end' ? 0 : 1);
+  }
+
+  const bikeTrips = (tripLogs || []).filter((t) => t.bike_id === bike.id);
+  for (const t of bikeTrips) {
+    pushDated(t.start_odo, t.start_date, '旅出発ODO', 'trip_start', 2);
+    pushDated(t.end_odo, t.end_date, '旅帰宅ODO', 'trip_end', 2);
+  }
+
+  const bikeFuel = (fuelLogs || []).filter((f) => f.bike_id === bike.id);
+  for (const f of bikeFuel) {
+    const ymd = isoToYmd(f.recorded_at);
+    pushDated(f.odometer, ymd, '給油ODO', 'fuel', 2);
+  }
+
+  // targetDate との距離で最適なプリセットを決定
+  let suggestedOdo = null;
+  let suggestedReason = '';
+  let hasExactDateMatch = false;
+
+  if (targetUtc != null) {
+    const sameDay = datedRecords.filter((r) => r.utc === targetUtc);
+    if (sameDay.length > 0) {
+      hasExactDateMatch = true;
+      sameDay.sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        // 帰宅・給油は大きい方、出発は小さい方を優先
+        return mode === 'trip_start' ? a.odo - b.odo : b.odo - a.odo;
+      });
+      suggestedOdo = sameDay[0].odo;
+      suggestedReason = `同日の${sameDay[0].label}`;
+    } else {
+      // 同日が無ければ targetDate 以前で最も近い記録
+      const before = datedRecords
+        .filter((r) => r.utc != null && r.utc < targetUtc)
+        .sort((a, b) => {
+          const dDiff = b.utc - a.utc;
+          if (dDiff !== 0) return dDiff;
+          return b.odo - a.odo;
+        });
+      const after = datedRecords
+        .filter((r) => r.utc != null && r.utc > targetUtc)
+        .sort((a, b) => {
+          const dDiff = a.utc - b.utc;
+          if (dDiff !== 0) return dDiff;
+          return a.odo - b.odo;
+        });
+
+      if (before.length > 0) {
+        suggestedOdo = before[0].odo;
+        suggestedReason = `直近の${before[0].label}`;
+      } else if (after.length > 0) {
+        suggestedOdo = after[0].odo;
+        suggestedReason = `最寄りの${after[0].label}`;
+      }
+    }
+  }
+
+  // 日付付き記録から決まらなければ車両の現在ODO（または初期ODO）
+  if (suggestedOdo == null && bikeStats.latestOdometer > 0) {
+    suggestedOdo = bikeStats.latestOdometer;
+    suggestedReason = '現在ODO';
+  }
+
+  // ワンタップ候補チップを構築（意味のあるラベル順・重複数値排除）
+  const chips = [];
+  const seenOdos = new Set();
+  const addChip = (label, odo, kind) => {
+    if (odo === '' || odo == null || !Number.isFinite(Number(odo))) return;
+    const val = Number(odo);
+    if (val <= 0) return;
+    const key = val.toFixed(1);
+    if (seenOdos.has(key)) return;
+    seenOdos.add(key);
+    chips.push({ label, odo: val, kind });
+  };
+
+  // 1. レンタル開始・返却ODO
+  if (bike.ownership_type === 'rental') {
+    addChip('開始ODO', rawRental.start_odo, 'rental_start');
+    addChip('返却ODO', rawRental.return_odo, 'rental_return');
+  }
+
+  // 2. 選択日に同日一致する給油・旅ODO
+  if (targetUtc != null) {
+    const exactFuel = datedRecords
+      .filter((r) => r.kind === 'fuel' && r.utc === targetUtc)
+      .sort((a, b) => b.odo - a.odo)[0];
+    if (exactFuel) addChip('同日給油', exactFuel.odo, 'fuel');
+
+    const prevFuel = datedRecords
+      .filter((r) => r.kind === 'fuel' && r.utc != null && r.utc < targetUtc)
+      .sort((a, b) => b.utc - a.utc || b.odo - a.odo)[0];
+    if (prevFuel) addChip('前回給油', prevFuel.odo, 'fuel');
+
+    const nextFuel = datedRecords
+      .filter((r) => r.kind === 'fuel' && r.utc != null && r.utc > targetUtc)
+      .sort((a, b) => a.utc - b.utc || a.odo - b.odo)[0];
+    if (nextFuel) addChip('直後給油', nextFuel.odo, 'fuel');
+  }
+
+  // 3. 最新の給油ODO（前回ODO）
+  if (bikeStats.fuelLogsDesc.length > 0) {
+    addChip('前回ODO', bikeStats.fuelLogsDesc[0].odometer, 'fuel');
+  }
+
+  // 4. 車両の現在ODO
+  if (bikeStats.latestOdometer > 0) {
+    addChip('現在ODO', bikeStats.latestOdometer, 'latest');
+  }
+
+  // 5. 初期ODO（他に候補が少ない場合）
+  if (chips.length < 2 && Number(bike.initial_odometer) > 0) {
+    addChip('初期ODO', Number(bike.initial_odometer), 'initial');
+  }
+
+  return {
+    suggestedOdo,
+    suggestedReason,
+    chips: chips.slice(0, 5),
+    hasExactDateMatch,
+  };
+}
