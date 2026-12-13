@@ -149,10 +149,18 @@ export function calculateBikeStats(
     ? allTripLogs.filter((t) => t.bike_id === bike.id)
     : [];
 
-  // オドメーター昇順（同値時は日時昇順、さらに作成日時昇順）
+  const hasValidOdo = (l) =>
+    l && l.odometer !== '' && l.odometer != null && Number.isFinite(Number(l.odometer));
+
+  // オドメーター昇順（ODO未入力は末尾、同値時は日時昇順、さらに作成日時昇順）
   const sortedFuel = [...bikeFuel].sort((a, b) => {
-    const odoDiff = Number(a.odometer) - Number(b.odometer);
-    if (odoDiff !== 0) return odoDiff;
+    const aHas = hasValidOdo(a);
+    const bHas = hasValidOdo(b);
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (aHas && bHas) {
+      const odoDiff = Number(a.odometer) - Number(b.odometer);
+      if (odoDiff !== 0) return odoDiff;
+    }
     const timeDiff = new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime();
     if (timeDiff !== 0) return timeDiff;
     return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
@@ -171,22 +179,30 @@ export function calculateBikeStats(
   const chartPoints = [];
 
   for (const log of sortedFuel) {
-    const odo = Number(log.odometer);
+    const hasOdo = hasValidOdo(log);
+    const odo = hasOdo ? Number(log.odometer) : null;
     const liters = Number(log.liters);
     const amount = Number(log.amount);
     const isFull = Boolean(log.is_full_tank);
 
     const enriched = {
       ...log,
+      odometer: odo,
       distance: null,
       effectiveLiters: liters,
       effectiveAmount: amount,
       kmPerLiter: null,
       costPerKm: null,
       unitPricePerLiter: liters > 0 ? amount / liters : null,
-      calcStatus: 'partial', // 'baseline' | 'calculated' | 'partial' | 'invalid'
+      calcStatus: hasOdo ? 'partial' : 'no_odo', // 'baseline' | 'calculated' | 'partial' | 'invalid' | 'no_odo'
       includesPartialCount: 0,
     };
+
+    // ODO 未入力の給油記録（レンタル車等）は燃費計算・満タン連鎖・グラフには含めず、給油代・給油量のみ計上
+    if (!hasOdo) {
+      calculatedFuelLogs.push(enriched);
+      continue;
+    }
 
     if (isFull) {
       if (lastFullOdometer === null || (liters === 0 && pendingCount === 0)) {
@@ -264,7 +280,9 @@ export function calculateBikeStats(
   const fuelLogsDesc = [...calculatedFuelLogs].sort((a, b) => {
     const dayCmp = toLocalDayKey(b.recorded_at).localeCompare(toLocalDayKey(a.recorded_at));
     if (dayCmp !== 0) return dayCmp;
-    const odoDiff = Number(b.odometer) - Number(a.odometer);
+    const odoA = hasValidOdo(a) ? Number(a.odometer) : -1;
+    const odoB = hasValidOdo(b) ? Number(b.odometer) : -1;
+    const odoDiff = odoB - odoA;
     if (odoDiff !== 0) return odoDiff;
     return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
   });
@@ -299,7 +317,7 @@ export function calculateBikeStats(
   if (rentalStartOdo != null && rentalStartOdo > latestOdometer) latestOdometer = rentalStartOdo;
   if (rentalReturnOdo != null && rentalReturnOdo > latestOdometer) latestOdometer = rentalReturnOdo;
   for (const f of bikeFuel) {
-    if (Number(f.odometer) > latestOdometer) latestOdometer = Number(f.odometer);
+    if (hasValidOdo(f) && Number(f.odometer) > latestOdometer) latestOdometer = Number(f.odometer);
   }
   for (const m of bikeMaint) {
     if (Number(m.odometer) > latestOdometer) latestOdometer = Number(m.odometer);
@@ -1165,8 +1183,11 @@ export function buildOdoCandidatesForBike({
   }
 
   // 3. 最新の給油ODO（前回ODO）
-  if (bikeStats.fuelLogsDesc.length > 0) {
-    addChip('前回ODO', bikeStats.fuelLogsDesc[0].odometer, 'fuel');
+  const latestFuelWithOdo = bikeStats.fuelLogsDesc.find(
+    (f) => f.odometer !== '' && f.odometer != null && Number.isFinite(Number(f.odometer))
+  );
+  if (latestFuelWithOdo) {
+    addChip('前回ODO', latestFuelWithOdo.odometer, 'fuel');
   }
 
   // 4. 車両の現在ODO

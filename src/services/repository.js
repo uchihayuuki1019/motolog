@@ -4,7 +4,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=51';
+} from '../utils/bikeKnowledge.js?v=52';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -2141,11 +2141,15 @@ export class MotoRepository {
   // --- Fuel Logs ---
   async createFuelLog(input, { fromQueue = false, forcedId = null } = {}) {
     const logId = forcedId || input?.id || generateId();
+    const normalizedOdo =
+      input.odometer !== '' && input.odometer != null && Number.isFinite(Number(input.odometer))
+        ? Number(input.odometer)
+        : null;
     const payload = {
       id: logId,
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
-      odometer: Number(input.odometer),
+      odometer: normalizedOdo,
       liters: Number(input.liters),
       amount: Number(input.amount) || 0,
       is_full_tank: Boolean(input.is_full_tank),
@@ -2197,6 +2201,14 @@ export class MotoRepository {
       const { data, error } = await query;
       if (error) {
         if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        if (
+          normalizedOdo === null &&
+          (String(error.code || '') === '23502' || /odometer.*not-null/i.test(String(error.message || '')))
+        ) {
+          throw new Error(
+            'ODO未入力で保存するには、Supabase の SQL Editor で supabase/allow_nullable_fuel_odometer.sql を1回実行してください。'
+          );
+        }
         throw error;
       }
       return data;
@@ -2207,10 +2219,14 @@ export class MotoRepository {
   }
 
   async updateFuelLog(id, input, { fromQueue = false } = {}) {
+    const normalizedOdo =
+      input.odometer !== '' && input.odometer != null && Number.isFinite(Number(input.odometer))
+        ? Number(input.odometer)
+        : null;
     const payload = {
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
-      odometer: Number(input.odometer),
+      odometer: normalizedOdo,
       liters: Number(input.liters),
       amount: Number(input.amount) || 0,
       is_full_tank: Boolean(input.is_full_tank),
@@ -2256,6 +2272,14 @@ export class MotoRepository {
         .single();
       if (error) {
         if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        if (
+          normalizedOdo === null &&
+          (String(error.code || '') === '23502' || /odometer.*not-null/i.test(String(error.message || '')))
+        ) {
+          throw new Error(
+            'ODO未入力で保存するには、Supabase の SQL Editor で supabase/allow_nullable_fuel_odometer.sql を1回実行してください。'
+          );
+        }
         throw error;
       }
       return data;

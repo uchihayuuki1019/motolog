@@ -16,7 +16,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=51';
+} from '../utils/bikeKnowledge.js?v=52';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -35,7 +35,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=51';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=52';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -1938,8 +1938,10 @@ export class ModalManager {
     onDelete,
   }) {
     const isEdit = Boolean(log);
+    const isRentalBike = bike?.ownership_type === 'rental';
     const isFromTrip = Boolean(tripContext?.trip);
     const isTripOnlyEdit = Boolean(tripContext?.isTripOnlyEdit);
+    const isOdoInitiallyRequired = !isRentalBike && !isTripOnlyEdit;
     const showOdoCandidates = Boolean(getOdoCandidates);
     const initialSyncHistory = isTripOnlyEdit ? false : true;
     const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
@@ -2012,11 +2014,11 @@ export class ModalManager {
 
           <div class="field">
             <label for="fuel-odo">
-              給油時オドメーター (km) <span class="req" id="fuel-odo-req" ${isTripOnlyEdit ? 'hidden' : ''}>*</span>
-              <span class="field-hint" id="fuel-odo-hint">現在目安: ${formatNumber(latestOdometer, 1)} km</span>
+              給油時オドメーター (km) <span class="req" id="fuel-odo-req" ${isOdoInitiallyRequired ? '' : 'hidden'}>*</span>
+              <span class="field-hint" id="fuel-odo-hint">${isRentalBike ? '未入力でも保存可（燃費は算出しません）' : `現在目安: ${formatNumber(latestOdometer, 1)} km`}</span>
             </label>
-            <input id="fuel-odo" name="odometer" type="number" inputmode="decimal" ${isTripOnlyEdit ? '' : 'required'} min="0" step="0.1"
-              placeholder="${latestOdometer > 0 ? `例: ${Math.round(latestOdometer + 180)}` : '例: 12500'}"
+            <input id="fuel-odo" name="odometer" type="number" inputmode="decimal" ${isOdoInitiallyRequired ? 'required' : ''} min="0" step="0.1"
+              placeholder="${isRentalBike ? '未入力OK' : latestOdometer > 0 ? `例: ${Math.round(latestOdometer + 180)}` : '例: 12500'}"
               value="${defaultOdo}" />
             ${showOdoCandidates ? '<div class="quick-chip-row is-compact" id="fuel-odo-chips"></div>' : ''}
           </div>
@@ -2181,7 +2183,7 @@ export class ModalManager {
                     <div class="trip-fuel-match-row">
                       <div class="trip-fuel-match-info">
                         <strong>${formatCurrency(m.amount, bike.currency)}</strong>
-                        <span>${formatNumber(m.liters, 2)} L ・ ODO ${formatNumber(m.odometer, 1)} km</span>
+                        <span>${formatNumber(m.liters, 2)} L ・ ${m.odometer != null ? `ODO ${formatNumber(m.odometer, 1)} km` : 'ODO未入力'}</span>
                         ${m.memo ? `<small>${escapeHtml(m.memo)}</small>` : ''}
                       </div>
                       ${
@@ -2225,9 +2227,10 @@ export class ModalManager {
               ? 'ON：車両の給油履歴・燃費グラフにも反映します（旅期間外の日付でもこの旅に自動連携）'
               : 'OFF：給油履歴には反映せず、この旅ページ専用のガソリン代・燃費にのみ計上します';
           }
-          // 旅専用（履歴未反映）時は ODO 未入力でも保存できるように任意化
-          odoEl.required = syncOn;
-          if (odoReqEl) odoReqEl.hidden = !syncOn;
+          // レンタル車または旅専用（履歴未反映）時は ODO 未入力でも保存できるように任意化
+          const needOdo = syncOn && !isRentalBike;
+          odoEl.required = needOdo;
+          if (odoReqEl) odoReqEl.hidden = !needOdo;
           if (rentalAutoBaseWrap && !syncOn) {
             rentalAutoBaseWrap.hidden = true;
             if (rentalAutoBaseEl) rentalAutoBaseEl.checked = false;
@@ -2248,7 +2251,9 @@ export class ModalManager {
               odoHintEl.textContent = `自動プリセット: ${res.suggestedReason}`;
             }
           } else if (odoHintEl) {
-            odoHintEl.textContent = `現在目安: ${formatNumber(latestOdometer, 1)} km`;
+            odoHintEl.textContent = isRentalBike
+              ? '未入力でも保存可（燃費は算出しません）'
+              : `現在目安: ${formatNumber(latestOdometer, 1)} km`;
           }
 
           const currentNum = odoEl.value !== '' ? Number(odoEl.value) : null;
@@ -2270,21 +2275,23 @@ export class ModalManager {
         };
 
         const updateLivePreview = () => {
-          const odo = Number(odoEl.value);
+          const rawOdoStr = odoEl.value.trim();
+          const hasOdoInput = rawOdoStr !== '';
+          const odo = hasOdoInput ? Number(rawOdoStr) : NaN;
           const hasLiters = litersEl.value !== '';
           const liters = hasLiters ? Number(litersEl.value) : NaN;
           const amount = amountEl.value !== '' ? Number(amountEl.value) : 0;
           const isFull = fullEl.checked;
           const syncToHistory = !isFromTrip || !syncHistoryEl || Boolean(syncHistoryEl.checked);
 
-          // 0L入力時または旅専用（履歴反映OFF）時はレンタル自動基準点トグルを非表示
+          // 0L入力時・ODO未入力時・旅専用（履歴反映OFF）時はレンタル自動基準点トグルを非表示
           if (rentalAutoBaseWrap && rentalAutoBaseEl) {
-            const hideAutoBase = (hasLiters && liters === 0) || !syncToHistory;
+            const hideAutoBase = !hasOdoInput || (hasLiters && liters === 0) || !syncToHistory;
             rentalAutoBaseWrap.hidden = hideAutoBase;
             if (hideAutoBase) rentalAutoBaseEl.checked = false;
           }
 
-          if (!syncToHistory) {
+          if (!syncToHistory || !hasOdoInput) {
             previewEl.hidden = true;
             return;
           }
@@ -2385,7 +2392,8 @@ export class ModalManager {
             memo: form.memo.value,
           };
 
-          if (syncToFuelHistory) {
+          const mustRequireOdo = syncToFuelHistory && !isRentalBike;
+          if (mustRequireOdo) {
             if (payload.odometer == null || !Number.isFinite(payload.odometer) || payload.odometer < 0) {
               errEl.textContent = '有効なオドメーター値を入力してください。';
               errEl.hidden = false;
@@ -2415,6 +2423,7 @@ export class ModalManager {
               rentalAutoBaseEl.checked &&
               payload.is_full_tank &&
               payload.liters > 0 &&
+              payload.odometer != null &&
               payload.odometer > Number(rentalStartOdo)
           );
           const saveOptions = {

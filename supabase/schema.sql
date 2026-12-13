@@ -235,7 +235,7 @@ create table if not exists public.fuel_logs (
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   bike_id uuid not null references public.bikes(id) on delete cascade,
   recorded_at timestamptz not null default timezone('utc', now()),
-  odometer numeric(10, 1) not null check (odometer >= 0),
+  odometer numeric(10, 1) check (odometer is null or odometer >= 0),
   liters numeric(8, 3) not null default 0 check (liters >= 0),
   amount numeric(12, 2) not null default 0 check (amount >= 0),
   is_full_tank boolean not null default true,
@@ -246,7 +246,28 @@ create table if not exists public.fuel_logs (
 );
 
 alter table public.fuel_logs
-  add column if not exists fuel_type text not null default '';
+  add column if not exists fuel_type text not null default '',
+  alter column odometer drop not null;
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.fuel_logs'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%odometer%'
+  loop
+    execute format('alter table public.fuel_logs drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.fuel_logs
+  add constraint fuel_logs_odometer_check
+  check (odometer is null or odometer >= 0);
 
 do $$
 declare

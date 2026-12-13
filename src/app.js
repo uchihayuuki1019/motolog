@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=51';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=51';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=52';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=52';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=51';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=51';
+} from './services/offlineStore.js?v=52';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=52';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=51';
-import { renderFuelChart } from './ui/chart.js?v=51';
-import { PhotoLightbox } from './ui/lightbox.js?v=51';
-import { ModalManager } from './ui/modals.js?v=51';
+} from './services/supabaseClient.js?v=52';
+import { renderFuelChart } from './ui/chart.js?v=52';
+import { PhotoLightbox } from './ui/lightbox.js?v=52';
+import { ModalManager } from './ui/modals.js?v=52';
 import {
   buildInlinePillStyleAttr,
   computeVehicleThemeTokens,
@@ -26,7 +26,7 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=51';
+} from './utils/bikeKnowledge.js?v=52';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -47,7 +47,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=51';
+} from './utils/currency.js?v=52';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -55,8 +55,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=51';
-import { compressImageFile } from './utils/imageCompressor.js?v=51';
+} from './utils/fuelCalculator.js?v=52';
+import { compressImageFile } from './utils/imageCompressor.js?v=52';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2092,7 +2092,7 @@ function buildRentalTabHtml(bike, stats) {
       <div class="care-card-header" style="margin-bottom:10px;">
         <div>
           <h3 class="care-card-title">🔑 レンタル・代車情報の記録</h3>
-          <p class="settings-desc" style="margin-top:2px;">利用開始日だけで保存OK。レンタル・返却ODOや返却日はあとから追記できます。</p>
+          <p class="settings-desc" style="margin-top:2px;">利用開始日だけで保存できます。</p>
         </div>
       </div>
 
@@ -2103,44 +2103,35 @@ function buildRentalTabHtml(bike, stats) {
             <input id="rtab-start-date" name="start_date" type="date" required value="${escapeHtml(r.start_date)}" />
           </div>
           <div class="field">
-            <label for="rtab-end-date">
-              返却日
-              <span class="field-hint">任意</span>
-            </label>
+            <label for="rtab-end-date">返却日</label>
             <input id="rtab-end-date" name="end_date" type="date" value="${escapeHtml(r.end_date)}" />
           </div>
         </div>
 
         <div class="field-row">
           <div class="field">
-            <label for="rtab-start-odo">
-              レンタル ODO (km)
-              <span class="field-hint">任意</span>
-            </label>
+            <label for="rtab-start-odo">レンタル ODO (km)</label>
             <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
-              placeholder="例: 6200（任意）"
+              placeholder="例: 6200"
               value="${r.start_odo ?? ''}" />
           </div>
           <div class="field">
-            <label for="rtab-return-odo">
-              返却 ODO (km)
-              <span class="field-hint">任意・返却後OK</span>
-            </label>
+            <label for="rtab-return-odo">返却 ODO (km)</label>
             <input id="rtab-return-odo" name="return_odo" type="number" inputmode="decimal" min="0" step="0.1"
-              placeholder="返却後に追記OK"
+              placeholder="例: 6450"
               value="${r.return_odo ?? ''}" />
           </div>
         </div>
 
         <div class="field">
-          <label for="rtab-shop">レンタル会社・店舗名（任意）</label>
+          <label for="rtab-shop">レンタル会社・店舗名</label>
           <input id="rtab-shop" name="shop_name" type="text" maxlength="60"
             placeholder="例: レンタル819 お台場店 / トヨタレンタカー"
             value="${escapeHtml(r.shop_name)}" />
         </div>
 
         <div class="field">
-          <label for="rtab-base-fee">レンタル基本料金 (${curr.symbol}・任意)</label>
+          <label for="rtab-base-fee">レンタル基本料金 (${curr.symbol})</label>
           <div class="input-prefix-wrap">
             <span class="input-prefix">${curr.symbol}</span>
             <input id="rtab-base-fee" name="base_fee" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
@@ -2150,7 +2141,7 @@ function buildRentalTabHtml(bike, stats) {
         </div>
 
         <div class="field">
-          <label for="rtab-memo">思い出・乗り味メモ（任意）</label>
+          <label for="rtab-memo">思い出・乗り味メモ</label>
           <textarea id="rtab-memo" name="memo" rows="3" maxlength="300"
             placeholder="走ったルート、乗りやすさ、次回借りたい装備など">${escapeHtml(r.memo)}</textarea>
         </div>
@@ -2224,11 +2215,17 @@ function buildFuelLogCardHtml(bike, log) {
     statusTag = `<span class="log-tag is-partial">途中給油</span>`;
     mainMetricHtml = `<div class="fuel-metric-main" style="color:#b45309;font-size:15px;">次回満タン合算</div>`;
     subCostHtml = `<span>部分給油</span>`;
+  } else if (log.calcStatus === 'no_odo') {
+    statusTag = `<span class="log-tag">給油のみ</span>`;
+    mainMetricHtml = `<div class="fuel-metric-main" style="color:#64748b;font-size:15px;">給油代のみ</div>`;
+    subCostHtml = `<span>ODO未入力</span>`;
   } else {
     statusTag = `<span class="log-tag">計算対象外</span>`;
     mainMetricHtml = `<div class="fuel-metric-main" style="color:#64748b;font-size:15px;">- km/L</div>`;
     subCostHtml = `<span>オド値を確認</span>`;
   }
+
+  const hasOdo = log.odometer != null && Number.isFinite(Number(log.odometer));
 
   return `
     <article class="log-card">
@@ -2245,7 +2242,13 @@ function buildFuelLogCardHtml(bike, log) {
         <div>
           ${mainMetricHtml}
           <div style="font-size:11.5px;color:#64748b;">
-            ${log.distance != null ? `走行 +${formatNumber(log.distance, 1)} km` : `ODO ${formatNumber(log.odometer, 1)} km`}
+            ${
+              log.distance != null
+                ? `走行 +${formatNumber(log.distance, 1)} km`
+                : hasOdo
+                  ? `ODO ${formatNumber(log.odometer, 1)} km`
+                  : '燃費計算なし'
+            }
           </div>
         </div>
         <div class="fuel-metric-cost">
@@ -2255,7 +2258,7 @@ function buildFuelLogCardHtml(bike, log) {
       </div>
 
       <div class="log-meta-strip">
-        <span>ODO: <strong>${formatNumber(log.odometer, 1)} km</strong></span>
+        ${hasOdo ? `<span>ODO: <strong>${formatNumber(log.odometer, 1)} km</strong></span>` : ''}
         <span>給油: <strong>${formatNumber(log.liters, 2)} L</strong></span>
         ${log.unitPricePerLiter != null ? `<span>単価: ${formatCurrency(log.unitPricePerLiter, bike.currency, 1)}/L</span>` : ''}
       </div>
@@ -4362,7 +4365,7 @@ function buildManageVehicleCardHtml(bike) {
             <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
             <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
             <button type="button" class="btn ${isSelected ? 'btn-dark' : 'btn-primary'} btn-sm" data-open-bike="${escapeHtml(bike.id)}">
-              ${isSelected ? '選択中' : '開く'}
+              ${isSelected ? '選択中' : '選択'}
             </button>
           </div>
         </div>
@@ -4420,7 +4423,6 @@ function buildBikesManageViewHtml() {
           <button type="button" class="hero-action-chip" data-edit-bike="${escapeHtml(activeBike.id)}">📷 調整・編集</button>
         </div>
         <div class="bike-hero-banner-content">
-          <span class="bike-hero-odo-label" style="color:#fdba74;margin-bottom:2px;">選択中の車両</span>
           <div class="bike-hero-top">
             <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
             <div class="bike-hero-odo">
@@ -5047,7 +5049,7 @@ function bindMainEvents() {
     });
   });
 
-  // 車両管理から「開く」
+  // 車両管理から「選択」（記録ページへ遷移せず、その場で選択状態・テーマを切り替え）
   appRoot.querySelectorAll('[data-open-bike]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeBikeId = btn.getAttribute('data-open-bike');
@@ -5061,7 +5063,6 @@ function bindMainEvents() {
       state.maintHistoryShowAll = false;
       state.maintHistoryCategory = 'all';
       localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
-      state.activeNav = 'garage';
       render();
     });
   });
@@ -6679,12 +6680,14 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
           []
         );
         upsertById(state.tripLogs, updatedTrip);
-        await syncLatestOdometerAcrossRecords({
-          bikeId: bike.id,
-          newOdo: Number(payload.odometer),
-          recordedDate: dayKey,
-          source: 'fuel',
-        });
+        if (payload.odometer != null && Number.isFinite(Number(payload.odometer))) {
+          await syncLatestOdometerAcrossRecords({
+            bikeId: bike.id,
+            newOdo: Number(payload.odometer),
+            recordedDate: dayKey,
+            source: 'fuel',
+          });
+        }
         showToast('給油履歴にも反映し、この旅と連携しました', 'success');
         render();
         return;
@@ -6755,7 +6758,9 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
     : state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
   if (!bike) return;
   const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
-  const fullLogs = stats.fuelLogsDesc.filter((l) => l.is_full_tank);
+  const fullLogs = stats.fuelLogsDesc.filter(
+    (l) => l.is_full_tank && l.odometer != null && Number.isFinite(Number(l.odometer))
+  );
   const lastFullOdometer = fullLogs.length > 0 ? Number(fullLogs[0].odometer) : null;
   const rentalStartOdo = stats.isRental
     ? stats.rentalSummary.start_odo != null
@@ -6873,13 +6878,18 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
         }
       }
 
-      const { syncedParts } = await syncLatestOdometerAcrossRecords({
-        bikeId: bike.id,
-        newOdo: Number(payload.odometer),
-        recordedDate: dayKey,
-        source: 'fuel',
-      });
-      const odoAdvanced = Number(payload.odometer) > prevLatestOdo;
+      let syncedParts = [];
+      let odoAdvanced = false;
+      if (payload.odometer != null && Number.isFinite(Number(payload.odometer))) {
+        const resSync = await syncLatestOdometerAcrossRecords({
+          bikeId: bike.id,
+          newOdo: Number(payload.odometer),
+          recordedDate: dayKey,
+          source: 'fuel',
+        });
+        syncedParts = resSync.syncedParts || [];
+        odoAdvanced = Number(payload.odometer) > prevLatestOdo;
+      }
       const syncSuffix =
         syncedParts.length > 0
           ? `（${syncedParts.join('・')}も自動同期）`
@@ -7551,12 +7561,16 @@ function openEditFuelModal(log) {
     onSave: async (payload) => {
       const updated = await repo.updateFuelLog(log.id, payload);
       upsertById(state.fuelLogs, updated);
-      const { syncedParts } = await syncLatestOdometerAcrossRecords({
-        bikeId: bike.id,
-        newOdo: Number(payload.odometer),
-        recordedDate: String(payload.recorded_at || '').slice(0, 10),
-        source: 'fuel',
-      });
+      let syncedParts = [];
+      if (payload.odometer != null && Number.isFinite(Number(payload.odometer))) {
+        const resSync = await syncLatestOdometerAcrossRecords({
+          bikeId: bike.id,
+          newOdo: Number(payload.odometer),
+          recordedDate: String(payload.recorded_at || '').slice(0, 10),
+          source: 'fuel',
+        });
+        syncedParts = resSync.syncedParts || [];
+      }
       const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
         (syncedParts.length > 0
