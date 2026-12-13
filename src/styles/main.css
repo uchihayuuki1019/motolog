@@ -556,8 +556,8 @@ button {
   box-shadow: var(--v-pill-u-shadow, 0 3px 10px rgba(15, 23, 42, 0.16));
 }
 
-.bike-pill.is-vehicle-pill.is-finish-mirror.is-active {
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+.bike-pill.is-vehicle-pill.is-active {
+  text-shadow: var(--v-pill-text-shadow, none);
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-inner {
@@ -4472,12 +4472,12 @@ input[type="number"] {
   box-shadow: var(--v-btn-shadow, none);
 }
 
-/* 銀鏡ミラー系（mirror）ボタンの白文字視認性確保用テキストシャドウ */
-:root[data-theme-finish="mirror"] .fab-btn,
-:root[data-theme-finish="mirror"] .btn-primary,
-.bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn,
-.theme-preview-action-btn[data-theme-finish="mirror"] {
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+/* 銀鏡・ダーク2色系ボタンの白文字視認性確保用テキストシャドウ（ライト系は none） */
+.fab-btn,
+.btn-primary,
+.btn.bike-manage-select-btn,
+.theme-preview-action-btn {
+  text-shadow: var(--v-btn-text-shadow, none);
 }
 
 /* 2色テーマ（twotone / mirror）ボタン右下の「1本だけの光の反射ハイライト」 */

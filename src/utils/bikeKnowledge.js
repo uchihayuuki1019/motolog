@@ -602,6 +602,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let btnText = '#ffffff';
   let btnBorder = '1px solid transparent';
   let btnShadow = '';
+  let btnTextShadow = 'none';
+  let pillTextShadow = 'none';
   let glintBg = 'none';
   let glintShadow = 'none';
 
@@ -839,28 +841,116 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       summaryColor = resolved.summaryColor || primary;
     }
   } else if (finish === 'twotone' || finish === 'mirror') {
-    // ツートン / ミラー質感：アンダーバーは左35%メイン×右65%アクセント、ボタンはベース背景＋アクセント枠＆光彩
+    // 2色テーマ（twotone / mirror・カスタム2色含む）共通の光反射ボタン自動生成ヘルパー
+    const buildReflectiveTwoToneButton = ({
+      basePrimary,
+      baseAccent,
+      baseFinish,
+      presetId,
+    }) => {
+      const pYiq = getYiq(basePrimary);
+      const pChroma = getChroma(basePrimary);
+      const isLight = pYiq >= 200;
+      const isH2 = presetId === 'h2_mirror_green';
+      const isWhiteBlue = presetId === 'white_racing_blue';
+      const isAurora = presetId === 'matte_yellowish_white_pearl';
+
+      if (isAurora) {
+        // マットイエローイッシュホワイトパール：シルク白パール光反射パネル × 左紫→右スカイブルーのオーロラ偏光枠
+        return {
+          bg: 'linear-gradient(135deg, #e7e5f2 0%, #faf9f5 24%, #ffffff 34%, #d3e5f3 56%, #ecf7fc 82%, #e1edf6 100%) padding-box, linear-gradient(135deg, #7367f0 0%, #26aef5 54%, #2cc2d8 100%) border-box',
+          text: '#0c4a6e',
+          border: '2px solid transparent',
+          shadow:
+            '0 6px 16px rgba(14, 165, 233, 0.22), 0 2px 8px rgba(115, 103, 240, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(148, 163, 184, 0.35)',
+          textShadow: 'none',
+          glintBg:
+            'linear-gradient(90deg, transparent 0%, rgba(115, 103, 240, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(38, 174, 245, 0.6) 76%, transparent 100%)',
+          glintShadow: '0 0 6px rgba(38, 174, 245, 0.48)',
+        };
+      }
+
+      if (isLight) {
+        // ライトベース（白・明色系）：パールシルバー陰影の中に純白の斜め鏡面反射帯
+        const lightBg =
+          pChroma < 24
+            ? 'linear-gradient(135deg, #dce4ee 0%, #f8fafc 24%, #ffffff 34%, #cbd5e1 56%, #f1f5f9 82%, #dce4ee 100%)'
+            : `linear-gradient(135deg, ${mixHex(basePrimary, '#94a3b8', 0.16)} 0%, ${mixHex(basePrimary, '#ffffff', 0.65)} 24%, #ffffff 34%, ${mixHex(basePrimary, '#94a3b8', 0.26)} 56%, ${mixHex(basePrimary, '#ffffff', 0.45)} 82%, ${mixHex(basePrimary, '#94a3b8', 0.16)} 100%)`;
+        const accDeep = mixHex(baseAccent, '#0b0f17', 0.22);
+        const accSoft = mixHex(baseAccent, '#ffffff', 0.22);
+        return {
+          bg: lightBg,
+          text: '#0f172a',
+          border: `1.5px solid ${baseAccent}`,
+          shadow: `0 4px 14px ${hexAlpha(baseAccent, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(148, 163, 184, 0.35)`,
+          textShadow: 'none',
+          glintBg: isWhiteBlue
+            ? 'linear-gradient(90deg, transparent 0%, rgba(29, 78, 216, 0.45) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(14, 165, 233, 0.55) 76%, transparent 100%)'
+            : `linear-gradient(90deg, transparent 0%, ${hexAlpha(accDeep, 0.48)} 24%, rgba(255, 255, 255, 0.98) 50%, ${hexAlpha(accSoft, 0.58)} 76%, transparent 100%)`,
+          glintShadow: isWhiteBlue
+            ? '0 0 6px rgba(30, 86, 217, 0.45)'
+            : `0 0 6px ${hexAlpha(baseAccent, 0.45)}`,
+        };
+      }
+
+      // ダーク・中間色ベース（H2 ミラーブラックおよびカスタム2色全般）：金属反射帯（26%〜35%・84%ハイライト／56%陰影）を自動生成
+      const isH2Style = isH2 || baseFinish === 'mirror';
+      const borderColor = isH2 ? '#00a859' : baseAccent;
+      let darkBg = '';
+      if (isH2) {
+        darkBg =
+          'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
+      } else {
+        const edgeDark = mixHex(basePrimary, '#090d12', 0.28);
+        const sheenLow = mixHex(basePrimary, '#ffffff', pYiq < 70 ? 0.26 : 0.2);
+        const sheenPeak = mixHex(basePrimary, '#ffffff', pYiq < 70 ? 0.42 : 0.36);
+        const midDeep = mixHex(basePrimary, '#090d12', 0.16);
+        const tailSheen = mixHex(basePrimary, '#ffffff', pYiq < 70 ? 0.2 : 0.14);
+        darkBg = `linear-gradient(135deg, ${edgeDark} 0%, ${sheenLow} 26%, ${sheenPeak} 35%, ${midDeep} 56%, ${tailSheen} 84%, ${edgeDark} 100%)`;
+      }
+      const needsDarkText = !isH2Style && pYiq >= 168;
+      return {
+        bg: darkBg,
+        text: needsDarkText ? '#0f172a' : '#ffffff',
+        border: `1.5px solid ${borderColor}`,
+        shadow: isH2
+          ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+          : `0 4px 16px ${hexAlpha(borderColor, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
+        textShadow: needsDarkText ? 'none' : '0 1px 3px rgba(0, 0, 0, 0.75)',
+        glintBg: isH2
+          ? 'linear-gradient(90deg, transparent 0%, rgba(0, 168, 89, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.7) 76%, transparent 100%)'
+          : `linear-gradient(90deg, transparent 0%, ${hexAlpha(borderColor, 0.52)} 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.68) 76%, transparent 100%)`,
+        glintShadow: isH2
+          ? '0 0 6px rgba(255, 255, 255, 0.4)'
+          : `0 0 6px ${hexAlpha(borderColor, 0.42)}`,
+      };
+    };
+
     const isMirror = finish === 'mirror';
     const isMatteWhiteAurora = resolved.preset === 'matte_yellowish_white_pearl';
     const isLightBase = primaryYiq >= 200;
     const baseDarkEnd = resolved.darkEnd || mixHex(primary, '#1e293b', 0.28);
     const activeAccent = isMirror ? accentHighlight : accent;
 
+    const reflectiveBtn = buildReflectiveTwoToneButton({
+      basePrimary: primary,
+      baseAccent: isMirror ? activeAccent : accent,
+      baseFinish: finish,
+      presetId: resolved.preset,
+    });
+    btnBg = reflectiveBtn.bg;
+    btnText = reflectiveBtn.text;
+    btnBorder = reflectiveBtn.border;
+    btnShadow = reflectiveBtn.shadow;
+    btnTextShadow = reflectiveBtn.textShadow;
+    glintBg = reflectiveBtn.glintBg;
+    glintShadow = reflectiveBtn.glintShadow;
+
     if (isMatteWhiteAurora) {
       // マットイエローイッシュホワイトパール専用：シルク白パール × 左:紫寄り→右:明るいスカイブルー〜アクアシアン
-      btnBg =
-        'linear-gradient(135deg, #f5f2fc 0%, #faf9f4 36%, #e2f4ff 74%, #dbf7fb 100%) padding-box, linear-gradient(135deg, #7367f0 0%, #26aef5 54%, #2cc2d8 100%) border-box';
-      btnText = '#0c4a6e';
-      btnBorder = '2px solid transparent';
-      btnShadow =
-        '0 6px 16px rgba(14, 165, 233, 0.22), 0 2px 8px rgba(115, 103, 240, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.94)';
-
       barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
       barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
-      glintBg =
-        'linear-gradient(90deg, transparent 0%, rgba(115, 103, 240, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(38, 174, 245, 0.6) 76%, transparent 100%)';
-      glintShadow = '0 0 6px rgba(38, 174, 245, 0.48)';
 
       pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
       pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
@@ -898,41 +988,15 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       cardEnd = '#1e293b';
       summaryColor = '#0ea5e9';
     } else {
+      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）
       if (isMirror) {
         const isH2Mirror = resolved.preset === 'h2_mirror_green';
-        const mirrorBorder = isH2Mirror ? '#00a859' : activeAccent;
-        btnBg =
-          'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
-        btnText = '#ffffff';
-        btnBorder = `1.5px solid ${mirrorBorder}`;
-        btnShadow = isH2Mirror
-          ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
-          : `0 4px 16px ${hexAlpha(mirrorBorder, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.48)`;
-      } else if (isLightBase) {
-        const iceTint = mixHex(accent, '#ffffff', 0.91);
-        btnBg = `linear-gradient(145deg, ${primary} 0%, ${iceTint} 100%)`;
-        btnText = mixHex(accent, '#0f172a', 0.24);
-        btnBorder = `2px solid ${accent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.18)}, 0 8px 20px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`;
-      } else {
-        btnBg = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#0f172a', 0.22)} 100%)`;
-        btnText = primaryYiq >= 152 ? '#111827' : '#ffffff';
-        btnBorder = `2px solid ${accent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
-      }
-
-      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック）＆ 右下1本光の反射ハイライト
-      if (isMirror) {
-        const isH2Mirror = resolved.preset === 'h2_mirror_green';
-        const deepAccent = isH2Mirror ? '#008f4c' : accent;
+        const deepAccent = isH2Mirror ? '#007a40' : accent;
         const brightAccent = isH2Mirror ? '#10b981' : activeAccent;
-        barBg = `linear-gradient(115deg, #cbd5e1 0%, #f8fafc 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
-        barBgActive = `linear-gradient(115deg, #cbd5e1 0%, #f8fafc 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        // 銀鏡シルバーピル上でくっきり際立つ「深いミラーブラック × 鮮やかなディープグリーン」
+        barBg = `linear-gradient(115deg, #090d12 0%, #1f2937 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        barBgActive = `linear-gradient(115deg, #090d12 0%, #1f2937 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barGlow = isH2Mirror ? 'rgba(16, 185, 129, 0.36)' : hexAlpha(brightAccent, 0.36);
-        glintBg = isH2Mirror
-          ? 'linear-gradient(90deg, transparent 0%, rgba(0, 168, 89, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.7) 76%, transparent 100%)'
-          : `linear-gradient(90deg, transparent 0%, ${hexAlpha(brightAccent, 0.5)} 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.7) 76%, transparent 100%)`;
-        glintShadow = '0 0 6px rgba(255, 255, 255, 0.4)';
       } else if (isLightBase) {
         const isWhiteRacingBlue = resolved.preset === 'white_racing_blue';
         const deepAccent = isWhiteRacingBlue ? '#0b2c7a' : mixHex(accent, '#091533', 0.38);
@@ -941,27 +1005,18 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
-        glintBg = isWhiteRacingBlue
-          ? 'linear-gradient(90deg, transparent 0%, rgba(29, 78, 216, 0.45) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(14, 165, 233, 0.55) 76%, transparent 100%)'
-          : `linear-gradient(90deg, transparent 0%, ${hexAlpha(deepAccent, 0.45)} 24%, rgba(255, 255, 255, 0.98) 50%, ${hexAlpha(brightAccent, 0.55)} 76%, transparent 100%)`;
-        glintShadow = isWhiteRacingBlue ? '0 0 6px rgba(30, 86, 217, 0.45)' : `0 0 6px ${hexAlpha(brightAccent, 0.45)}`;
       } else {
         const leftMid = mixHex(primary, '#64748b', 0.28);
         barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.32)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barGlow = hexAlpha(activeAccent, 0.68);
-        glintBg = `linear-gradient(90deg, transparent 0%, ${hexAlpha(accent, 0.5)} 24%, rgba(255, 255, 255, 0.96) 50%, rgba(203, 213, 225, 0.65) 76%, transparent 100%)`;
-        glintShadow = `0 0 6px ${hexAlpha(accent, 0.42)}`;
       }
 
       const lightIce = mixHex(accent, '#ffffff', 0.91);
       const isH2Mirror = isMirror && resolved.preset === 'h2_mirror_green';
       const mirrorBorderColor = isH2Mirror ? '#00a859' : activeAccent;
-      const mirrorBg =
-        'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
-      const mirrorShadow = isH2Mirror
-        ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
-        : `0 4px 16px ${hexAlpha(mirrorBorderColor, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.48)`;
+      const mirrorBg = reflectiveBtn.bg;
+      const mirrorShadow = reflectiveBtn.shadow;
 
       pillBorderIdle = isMirror ? hexAlpha(mirrorBorderColor, 0.68) : hexAlpha(accent, 0.66);
       pillBgIdle = isLightBase
@@ -976,6 +1031,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
           ? mirrorBg
           : `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 100%)`;
       pillText = isLightBase ? mixHex(accent, '#0f172a', 0.26) : primaryYiq >= 152 ? '#111827' : '#ffffff';
+      pillTextShadow = isMirror ? '0 1px 3px rgba(0, 0, 0, 0.75)' : 'none';
       pillShadow = isLightBase
         ? `0 0 0 3px ${hexAlpha(accent, 0.2)}, 0 4px 12px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`
         : isMirror
@@ -1131,6 +1187,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-btn-text': btnText,
       '--v-btn-border': btnBorder,
       '--v-btn-shadow': btnShadow,
+      '--v-btn-text-shadow': btnTextShadow,
+      '--v-pill-text-shadow': pillTextShadow,
       '--v-glint-bg': glintBg,
       '--v-glint-shadow': glintShadow,
       '--v-bar-bg': barBg,
@@ -1194,6 +1252,7 @@ export function buildInlinePillStyleAttr(bikeOrInput) {
     '--v-pill-u-border',
     '--v-pill-u-text',
     '--v-pill-u-shadow',
+    '--v-pill-text-shadow',
     '--v-bar-bg',
     '--v-bar-bg-active',
     '--v-bar-glow',
@@ -1213,6 +1272,7 @@ export function buildManageCardStyleAttr(bikeOrInput) {
     '--v-btn-text',
     '--v-btn-border',
     '--v-btn-shadow',
+    '--v-btn-text-shadow',
     '--v-glint-bg',
     '--v-glint-shadow',
     '--v-ui-accent',
