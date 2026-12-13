@@ -556,6 +556,10 @@ button {
   box-shadow: var(--v-pill-u-shadow, 0 3px 10px rgba(15, 23, 42, 0.16));
 }
 
+.bike-pill.is-vehicle-pill.is-finish-mirror.is-active {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-inner {
   display: inline-flex;
   flex-direction: column;
@@ -4468,28 +4472,15 @@ input[type="number"] {
   box-shadow: var(--v-btn-shadow, none);
 }
 
-/* 2色テーマ（twotone / mirror）ボタン右下の「辺から辺へ抜ける45°極細平行スリット2本」（アンダーバー左右2色を転用） */
-:root[data-theme-finish="twotone"] .fab-btn::before,
-:root[data-theme-finish="mirror"] .fab-btn::before,
-:root[data-theme-finish="twotone"] .btn-primary::before,
-:root[data-theme-finish="mirror"] .btn-primary::before,
-.bike-manage-card[data-theme-finish="twotone"] .btn.bike-manage-select-btn::before,
-.bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn::before,
-.theme-preview-action-btn[data-theme-finish="twotone"]::before,
-.theme-preview-action-btn[data-theme-finish="mirror"]::before {
-  content: "";
-  position: absolute;
-  width: 44px;
-  height: 1.5px;
-  right: var(--slit-in-right, -11.4px);
-  bottom: var(--slit-in-bottom, 9.8px);
-  background: var(--v-slit-left, none);
-  transform: rotate(-45deg);
-  transform-origin: center center;
-  pointer-events: none;
-  z-index: -1;
+/* 銀鏡ミラー系（mirror）ボタンの白文字視認性確保用テキストシャドウ */
+:root[data-theme-finish="mirror"] .fab-btn,
+:root[data-theme-finish="mirror"] .btn-primary,
+.bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn,
+.theme-preview-action-btn[data-theme-finish="mirror"] {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
 }
 
+/* 2色テーマ（twotone / mirror）ボタン右下の「1本だけの光の反射ハイライト」 */
 :root[data-theme-finish="twotone"] .fab-btn::after,
 :root[data-theme-finish="mirror"] .fab-btn::after,
 :root[data-theme-finish="twotone"] .btn-primary::after,
@@ -4501,43 +4492,31 @@ input[type="number"] {
   content: "";
   position: absolute;
   width: 44px;
-  height: 1.5px;
-  right: var(--slit-out-right, -15px);
-  bottom: var(--slit-out-bottom, 6.3px);
-  background: var(--v-slit-right, none);
+  height: 2px;
+  bottom: var(--glint-bottom, 9px);
+  right: var(--glint-right, -10px);
+  background: var(--v-glint-bg, none);
+  box-shadow: var(--v-glint-shadow, none);
   transform: rotate(-45deg);
   transform-origin: center center;
   pointer-events: none;
   z-index: -1;
 }
 
-/* 丸ピル FAB（高さ52px・半径26px）の右下カーブへ4px間隔で辺から辺へ抜ける位置 */
-:root[data-theme-finish="twotone"] .fab-btn,
-:root[data-theme-finish="mirror"] .fab-btn {
-  --slit-in-right: -8.7px;
-  --slit-in-bottom: 12.5px;
-  --slit-out-right: -11.9px;
-  --slit-out-bottom: 9.3px;
-}
-
-/* 小ボタン（高さ36px・角丸11px：選択 / +バイクを登録）の右下コーナーへ4px間隔で抜ける位置 */
+/* 小ボタン（高さ36px・角丸11px：選択 / +バイクを登録）の右下エッジに美しく収める微調整 */
 :root[data-theme-finish="twotone"] .btn-primary.btn-sm,
 :root[data-theme-finish="mirror"] .btn-primary.btn-sm,
 .bike-manage-card[data-theme-finish="twotone"] .btn.bike-manage-select-btn,
 .bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn {
-  --slit-in-right: -13.6px;
-  --slit-in-bottom: 7.6px;
-  --slit-out-right: -16.5px;
-  --slit-out-bottom: 4.8px;
+  --glint-bottom: 6px;
+  --glint-right: -15px;
 }
 
-/* プレビュー丸ピルボタン（高さ36px・半径18px）の右下カーブへ4px間隔で抜ける位置 */
+/* プレビュー丸ピルボタン（高さ36px・半径18px）の右下カーブに合わせた位置 */
 .theme-preview-action-btn[data-theme-finish="twotone"],
 .theme-preview-action-btn[data-theme-finish="mirror"] {
-  --slit-in-right: -11.5px;
-  --slit-in-bottom: 9.7px;
-  --slit-out-right: -14.6px;
-  --slit-out-bottom: 6.6px;
+  --glint-bottom: 7.5px;
+  --glint-right: -13px;
 }
 
 .btn-dark {

@@ -602,8 +602,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let btnText = '#ffffff';
   let btnBorder = '1px solid transparent';
   let btnShadow = '';
-  let slitLeft = 'none';
-  let slitRight = 'none';
+  let glintBg = 'none';
+  let glintShadow = 'none';
 
   let barBg = '';
   let barBgActive = '';
@@ -858,8 +858,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
       barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
-      slitLeft = 'linear-gradient(90deg, #7367f0 0%, #6366f1 100%)';
-      slitRight = 'linear-gradient(90deg, #26aef5 0%, #30c5d8 100%)';
+      glintBg =
+        'linear-gradient(90deg, transparent 0%, rgba(115, 103, 240, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(38, 174, 245, 0.6) 76%, transparent 100%)';
+      glintShadow = '0 0 6px rgba(38, 174, 245, 0.48)';
 
       pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
       pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
@@ -900,12 +901,13 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       if (isMirror) {
         const isH2Mirror = resolved.preset === 'h2_mirror_green';
         const mirrorBorder = isH2Mirror ? '#00a859' : activeAccent;
-        btnBg = 'linear-gradient(135deg, #090d12 0%, #2e3846 36%, #0d1218 62%, #1e293b 100%)';
+        btnBg =
+          'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
         btnText = '#ffffff';
         btnBorder = `1.5px solid ${mirrorBorder}`;
         btnShadow = isH2Mirror
-          ? '0 4px 14px rgba(0, 168, 89, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-          : `0 4px 14px ${hexAlpha(mirrorBorder, 0.35)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+          ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+          : `0 4px 16px ${hexAlpha(mirrorBorder, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.48)`;
       } else if (isLightBase) {
         const iceTint = mixHex(accent, '#ffffff', 0.91);
         btnBg = `linear-gradient(145deg, ${primary} 0%, ${iceTint} 100%)`;
@@ -919,16 +921,18 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
       }
 
-      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）＆ 右下45度貫通スリット色（アンダーバー左右2色を転用）
+      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック）＆ 右下1本光の反射ハイライト
       if (isMirror) {
         const isH2Mirror = resolved.preset === 'h2_mirror_green';
         const deepAccent = isH2Mirror ? '#008f4c' : accent;
         const brightAccent = isH2Mirror ? '#10b981' : activeAccent;
-        barBg = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
-        barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        barBg = `linear-gradient(115deg, #cbd5e1 0%, #f8fafc 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        barBgActive = `linear-gradient(115deg, #cbd5e1 0%, #f8fafc 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barGlow = isH2Mirror ? 'rgba(16, 185, 129, 0.36)' : hexAlpha(brightAccent, 0.36);
-        slitLeft = 'linear-gradient(90deg, #94a3b8 0%, #e2e8f0 100%)';
-        slitRight = `linear-gradient(90deg, ${deepAccent} 0%, ${brightAccent} 100%)`;
+        glintBg = isH2Mirror
+          ? 'linear-gradient(90deg, transparent 0%, rgba(0, 168, 89, 0.5) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.7) 76%, transparent 100%)'
+          : `linear-gradient(90deg, transparent 0%, ${hexAlpha(brightAccent, 0.5)} 24%, rgba(255, 255, 255, 0.98) 50%, rgba(203, 213, 225, 0.7) 76%, transparent 100%)`;
+        glintShadow = '0 0 6px rgba(255, 255, 255, 0.4)';
       } else if (isLightBase) {
         const isWhiteRacingBlue = resolved.preset === 'white_racing_blue';
         const deepAccent = isWhiteRacingBlue ? '#0b2c7a' : mixHex(accent, '#091533', 0.38);
@@ -937,24 +941,27 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
-        slitLeft = 'linear-gradient(90deg, #94a3b8 0%, #cbd5e1 100%)';
-        slitRight = `linear-gradient(90deg, ${deepAccent} 0%, ${brightAccent} 100%)`;
+        glintBg = isWhiteRacingBlue
+          ? 'linear-gradient(90deg, transparent 0%, rgba(29, 78, 216, 0.45) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(14, 165, 233, 0.55) 76%, transparent 100%)'
+          : `linear-gradient(90deg, transparent 0%, ${hexAlpha(deepAccent, 0.45)} 24%, rgba(255, 255, 255, 0.98) 50%, ${hexAlpha(brightAccent, 0.55)} 76%, transparent 100%)`;
+        glintShadow = isWhiteRacingBlue ? '0 0 6px rgba(30, 86, 217, 0.45)' : `0 0 6px ${hexAlpha(brightAccent, 0.45)}`;
       } else {
         const leftMid = mixHex(primary, '#64748b', 0.28);
         barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.32)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barGlow = hexAlpha(activeAccent, 0.68);
-        slitLeft = `linear-gradient(90deg, ${primary} 0%, ${leftMid} 100%)`;
-        slitRight = `linear-gradient(90deg, ${accent} 0%, ${activeAccent} 100%)`;
+        glintBg = `linear-gradient(90deg, transparent 0%, ${hexAlpha(accent, 0.5)} 24%, rgba(255, 255, 255, 0.96) 50%, rgba(203, 213, 225, 0.65) 76%, transparent 100%)`;
+        glintShadow = `0 0 6px ${hexAlpha(accent, 0.42)}`;
       }
 
       const lightIce = mixHex(accent, '#ffffff', 0.91);
       const isH2Mirror = isMirror && resolved.preset === 'h2_mirror_green';
       const mirrorBorderColor = isH2Mirror ? '#00a859' : activeAccent;
-      const mirrorBg = 'linear-gradient(135deg, #090d12 0%, #2e3846 36%, #0d1218 62%, #1e293b 100%)';
+      const mirrorBg =
+        'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
       const mirrorShadow = isH2Mirror
-        ? '0 4px 14px rgba(0, 168, 89, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-        : `0 4px 14px ${hexAlpha(mirrorBorderColor, 0.35)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+        ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+        : `0 4px 16px ${hexAlpha(mirrorBorderColor, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.48)`;
 
       pillBorderIdle = isMirror ? hexAlpha(mirrorBorderColor, 0.68) : hexAlpha(accent, 0.66);
       pillBgIdle = isLightBase
@@ -1124,8 +1131,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-btn-text': btnText,
       '--v-btn-border': btnBorder,
       '--v-btn-shadow': btnShadow,
-      '--v-slit-left': slitLeft,
-      '--v-slit-right': slitRight,
+      '--v-glint-bg': glintBg,
+      '--v-glint-shadow': glintShadow,
       '--v-bar-bg': barBg,
       '--v-bar-bg-active': barBgActive,
       '--v-bar-glow': barGlow,
@@ -1206,8 +1213,8 @@ export function buildManageCardStyleAttr(bikeOrInput) {
     '--v-btn-text',
     '--v-btn-border',
     '--v-btn-shadow',
-    '--v-slit-left',
-    '--v-slit-right',
+    '--v-glint-bg',
+    '--v-glint-shadow',
     '--v-ui-accent',
     '--v-ui-accent-soft',
     '--v-ui-accent-border',
