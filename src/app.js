@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=50';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=50';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=51';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=51';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=50';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=50';
+} from './services/offlineStore.js?v=51';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=51';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=50';
-import { renderFuelChart } from './ui/chart.js?v=50';
-import { PhotoLightbox } from './ui/lightbox.js?v=50';
-import { ModalManager } from './ui/modals.js?v=50';
+} from './services/supabaseClient.js?v=51';
+import { renderFuelChart } from './ui/chart.js?v=51';
+import { PhotoLightbox } from './ui/lightbox.js?v=51';
+import { ModalManager } from './ui/modals.js?v=51';
 import {
   buildInlinePillStyleAttr,
   computeVehicleThemeTokens,
@@ -26,7 +26,7 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=50';
+} from './utils/bikeKnowledge.js?v=51';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -47,7 +47,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=50';
+} from './utils/currency.js?v=51';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -55,8 +55,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=50';
-import { compressImageFile } from './utils/imageCompressor.js?v=50';
+} from './utils/fuelCalculator.js?v=51';
+import { compressImageFile } from './utils/imageCompressor.js?v=51';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -3284,7 +3284,6 @@ function buildSummaryViewHtml() {
                     }
                     <div style="min-width:0;flex:1;">
                       <h3 class="summary-bike-name">
-                        <span class="bike-pill-dot" style="background:${getSummaryThemeColor(getThemeColorMeta(item.bike))};margin-right:5px;vertical-align:middle;"></span>
                         ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
                       </h3>
                       <div class="log-meta-strip" style="margin-top:3px;">
