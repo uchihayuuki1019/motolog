@@ -596,7 +596,8 @@ button {
 }
 
 .bike-hero-banner .bike-hero-period {
-  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.72);
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
 .bike-hero-memo {
@@ -657,9 +658,10 @@ button {
   inset: 0;
   background: linear-gradient(
     to top,
-    rgba(2, 6, 23, 0.92) 0%,
-    rgba(15, 23, 42, 0.52) 48%,
-    rgba(15, 23, 42, 0.14) 100%
+    rgba(15, 23, 42, 0.88) 0%,
+    rgba(15, 23, 42, 0.55) 48%,
+    rgba(15, 23, 42, 0.12) 78%,
+    transparent 100%
   );
   pointer-events: none;
 }
@@ -674,11 +676,11 @@ button {
 }
 
 .hero-action-chip {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.72);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  color: #f8fafc;
+  color: #ffffff;
   border-radius: 999px;
   padding: 5px 10px;
   font-size: 11.5px;
@@ -691,12 +693,41 @@ button {
   padding: 56px 16px 15px;
 }
 
-.bike-hero-banner .bike-hero-name {
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+.bike-hero-banner .bike-hero-name,
+.bike-hero-banner .bike-hero-odo-val {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
-.bike-hero-banner .bike-hero-odo-val {
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+.bike-hero-banner .bike-hero-maker,
+.bike-hero-banner .bike-hero-odo-label,
+.bike-hero-banner .bike-hero-odo-val small,
+.bike-hero-banner .bike-hero-memo {
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.bike-hero-banner .hero-badge,
+.bike-hero-banner .hero-badge.is-shared,
+.bike-hero-banner .rental-memory-tag {
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.bike-hero-banner .rental-memory-strip {
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.bike-hero-banner .rental-memory-grid,
+.bike-hero-banner .rental-memory-shop {
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
 /* ヒーロー下部ナンバープレートバッジ */
@@ -2506,11 +2537,13 @@ button {
   position: absolute;
   right: 8px;
   bottom: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: #ffffff;
-  border-radius: 7px;
-  padding: 3px 8px;
+  border-radius: 999px;
+  padding: 3px 9px;
   font-size: 11px;
   font-weight: 700;
 }
@@ -4342,6 +4375,9 @@ input[type="number"] {
   right: 8px;
   bottom: 8px;
   background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
@@ -4450,8 +4486,8 @@ input[type="number"] {
   font-weight: 700;
 }
 
-:root.is-light-hero .trip-hero-vehicle-pill,
-:root.is-light-hero .trip-hero-date-pill {
+:root.is-light-hero .bike-hero-card .trip-hero-vehicle-pill,
+:root.is-light-hero .bike-hero-card .trip-hero-date-pill {
   background: rgba(15, 23, 42, 0.08);
   color: #1e293b;
 }
@@ -4506,7 +4542,7 @@ input[type="number"] {
   text-decoration: none;
 }
 
-:root.is-light-hero .trip-route-link-btn {
+:root.is-light-hero .bike-hero-card .trip-route-link-btn {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-dark);
@@ -6571,31 +6607,22 @@ input[type="number"] {
 .trip-detail-hero-banner .bike-hero-odo-label,
 .trip-detail-hero-banner .bike-hero-memo {
   color: #ffffff;
-  text-shadow: 0 1px 6px rgba(15, 23, 42, 0.45);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.trip-detail-hero-banner .trip-hero-dist-val small {
+  opacity: 0.94;
 }
 
 .trip-detail-hero-banner .trip-hero-vehicle-pill,
 .trip-detail-hero-banner .trip-hero-date-pill,
 .trip-detail-hero-banner .trip-hero-members-badge,
 .trip-detail-hero-banner .trip-route-link-btn {
-  background: rgba(15, 23, 42, 0.48);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   color: #ffffff;
-  backdrop-filter: blur(4px);
-}
-
-.trip-hero-banner-actions {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.trip-hero-banner-actions .hero-zoom-btn {
-  position: static;
 }
 
 .trip-hero-no-cover-top {

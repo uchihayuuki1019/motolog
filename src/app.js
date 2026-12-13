@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=40';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=40';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=41';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=41';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=40';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=40';
+} from './services/offlineStore.js?v=41';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=41';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=40';
-import { renderFuelChart } from './ui/chart.js?v=40';
-import { PhotoLightbox } from './ui/lightbox.js?v=40';
-import { ModalManager } from './ui/modals.js?v=40';
+} from './services/supabaseClient.js?v=41';
+import { renderFuelChart } from './ui/chart.js?v=41';
+import { PhotoLightbox } from './ui/lightbox.js?v=41';
+import { ModalManager } from './ui/modals.js?v=41';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=40';
+} from './utils/bikeKnowledge.js?v=41';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,15 +44,15 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=40';
+} from './utils/currency.js?v=41';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=40';
-import { compressImageFile } from './utils/imageCompressor.js?v=40';
+} from './utils/fuelCalculator.js?v=41';
+import { compressImageFile } from './utils/imageCompressor.js?v=41';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -3869,10 +3869,6 @@ function buildTripDetailViewHtml(trip) {
     <section class="bike-hero-banner trip-detail-hero-banner">
       <img class="bike-hero-banner-img" src="${escapeHtml(tripCoverUrl)}" alt="${escapeHtml(trip.title)}" style="${tripCoverStyle}" />
       <div class="bike-hero-banner-scrim"></div>
-      <div class="trip-hero-banner-actions">
-        <button type="button" class="hero-zoom-btn" data-adjust-trip-cover="${escapeHtml(trip.id)}" aria-label="カバー写真の表示位置を調整">✂️ 調整</button>
-        <button type="button" class="hero-zoom-btn" data-open-trip-cover-lightbox="${escapeHtml(trip.id)}" aria-label="カバー写真を拡大表示">🔍 拡大</button>
-      </div>
       <div class="bike-hero-banner-content">
         ${tripHeroBodyHtml}
       </div>
@@ -4527,10 +4523,10 @@ function buildSettingsViewHtml() {
       </div>
     `;
 
-  const syncAccountCardHtml = `
-    <section class="card settings-group">
+  const accountCardHtml = `
+    <section class="card settings-group" id="settings-account-card">
       <div>
-        <h3 class="settings-title">同期・アカウント</h3>
+        <h3 class="settings-title">アカウント</h3>
         <p class="settings-desc">
           ${
             state.mode === 'supabase'
@@ -4541,6 +4537,15 @@ function buildSettingsViewHtml() {
       </div>
 
       ${profileSectionHtml}
+    </section>
+  `;
+
+  const syncDataActionsCardHtml = `
+    <section class="card settings-group" id="settings-sync-actions-card">
+      <div>
+        <h3 class="settings-title">同期・データ管理</h3>
+        <p class="settings-desc">最新データの同期・キャッシュ更新・バックアップ出力・ログアウトを行えます。</p>
+      </div>
 
       <div class="form-stack">
         <button type="button" class="btn btn-secondary btn-block" id="manual-sync-btn" ${state.isManualSyncing ? 'disabled' : ''}>
@@ -4560,7 +4565,7 @@ function buildSettingsViewHtml() {
   `;
 
   return `
-    ${syncAccountCardHtml}
+    ${accountCardHtml}
 
     <details class="card care-details-card" id="settings-home-currency-details" ${state.settingsHomeCurrencyOpen ? 'open' : ''}>
       <summary class="care-details-summary">
@@ -4697,6 +4702,8 @@ function buildSettingsViewHtml() {
     </details>
       `;
     })()}
+
+    ${syncDataActionsCardHtml}
 
     <section class="card settings-group">
       <h3 class="settings-title">オフライン保存・PWA仕様</h3>
@@ -5033,32 +5040,6 @@ function bindMainEvents() {
       } catch (err) {
         btn.disabled = false;
         showToast(`招待への返答に失敗しました: ${err.message}`, 'error');
-      }
-    });
-  });
-  appRoot.querySelectorAll('[data-adjust-trip-cover]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const trip = state.tripLogs.find((t) => t.id === btn.getAttribute('data-adjust-trip-cover'));
-      if (trip) openTripEditor(trip, { openCropImmediately: true });
-    });
-  });
-  appRoot.querySelectorAll('[data-open-trip-cover-lightbox]').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const trip = state.tripLogs.find(
-        (t) => t.id === btn.getAttribute('data-open-trip-cover-lightbox')
-      );
-      if (!trip) return;
-      const { coverMeta } = splitTripSpotsAndExpenses(trip);
-      if (!coverMeta?.photo_path) return;
-      const resolvedMap = await repo.resolvePhotoUrls([coverMeta.photo_path]);
-      for (const [k, v] of resolvedMap.entries()) {
-        state.photoUrlMap.set(k, v);
-      }
-      const url = getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path);
-      if (url) {
-        lightbox.open([url], 0, `${trip.title}（カバー写真）`);
       }
     });
   });
