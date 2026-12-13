@@ -602,6 +602,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let btnText = '#ffffff';
   let btnBorder = '1px solid transparent';
   let btnShadow = '';
+  let slitLeft = 'none';
+  let slitRight = 'none';
 
   let barBg = '';
   let barBgActive = '';
@@ -856,6 +858,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
       barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
+      slitLeft = 'linear-gradient(180deg, #7c6ef2 0%, #6366f1 100%)';
+      slitRight = 'linear-gradient(180deg, #26aef5 0%, #30c5d8 100%)';
 
       pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
       pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
@@ -912,14 +916,16 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
       }
 
-      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）
+      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）＆ 右下2本エアロスリット色（アンダーバー左右2色を転用）
       if (isMirror) {
         const isH2Mirror = resolved.preset === 'h2_mirror_green';
-        const deepAccent = isH2Mirror ? '#004d28' : mixHex(accent, '#060c09', 0.36);
-        const brightAccent = isH2Mirror ? '#008f4c' : activeAccent;
-        barBg = `linear-gradient(115deg, #0f1419 0%, #334155 34.5%, ${deepAccent} 35.5%, ${brightAccent} 100%)`;
-        barBgActive = `linear-gradient(115deg, #0f1419 0%, #334155 34.5%, ${deepAccent} 35.5%, ${brightAccent} 78%, ${mixHex(brightAccent, '#ffffff', 0.16)} 100%)`;
-        barGlow = hexAlpha(brightAccent, 0.68);
+        const deepAccent = isH2Mirror ? '#005a30' : mixHex(accent, '#060c09', 0.32);
+        const brightAccent = isH2Mirror ? '#00994d' : activeAccent;
+        barBg = `linear-gradient(115deg, #2b3440 0%, #181e26 34.5%, ${deepAccent} 35.5%, ${brightAccent} 100%)`;
+        barBgActive = `linear-gradient(115deg, #2b3440 0%, #181e26 34.5%, ${deepAccent} 35.5%, ${brightAccent} 100%)`;
+        barGlow = isH2Mirror ? 'rgba(0, 153, 77, 0.3)' : hexAlpha(brightAccent, 0.32);
+        slitLeft = 'linear-gradient(180deg, #2b3440 0%, #181e26 100%)';
+        slitRight = `linear-gradient(180deg, ${brightAccent} 0%, ${deepAccent} 100%)`;
       } else if (isLightBase) {
         const isWhiteRacingBlue = resolved.preset === 'white_racing_blue';
         const deepAccent = isWhiteRacingBlue ? '#0b2c7a' : mixHex(accent, '#091533', 0.38);
@@ -928,10 +934,15 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
+        slitLeft = 'linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%)';
+        slitRight = `linear-gradient(180deg, ${brightAccent} 0%, ${deepAccent} 100%)`;
       } else {
-        barBg = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.25)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
+        const leftMid = mixHex(primary, '#64748b', 0.28);
+        barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.32)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barGlow = hexAlpha(activeAccent, 0.68);
+        slitLeft = `linear-gradient(180deg, ${leftMid} 0%, ${primary} 100%)`;
+        slitRight = `linear-gradient(180deg, ${activeAccent} 0%, ${accent} 100%)`;
       }
 
       const lightIce = mixHex(accent, '#ffffff', 0.91);
@@ -1097,6 +1108,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-btn-text': btnText,
       '--v-btn-border': btnBorder,
       '--v-btn-shadow': btnShadow,
+      '--v-slit-left': slitLeft,
+      '--v-slit-right': slitRight,
       '--v-bar-bg': barBg,
       '--v-bar-bg-active': barBgActive,
       '--v-bar-glow': barGlow,
@@ -1177,6 +1190,8 @@ export function buildManageCardStyleAttr(bikeOrInput) {
     '--v-btn-text',
     '--v-btn-border',
     '--v-btn-shadow',
+    '--v-slit-left',
+    '--v-slit-right',
     '--v-ui-accent',
     '--v-ui-accent-soft',
     '--v-ui-accent-border',

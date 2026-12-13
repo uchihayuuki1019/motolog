@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=60';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=60';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=61';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=61';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=60';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=60';
+} from './services/offlineStore.js?v=61';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=61';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=60';
-import { renderFuelChart } from './ui/chart.js?v=60';
-import { PhotoLightbox } from './ui/lightbox.js?v=60';
-import { ModalManager } from './ui/modals.js?v=60';
+} from './services/supabaseClient.js?v=61';
+import { renderFuelChart } from './ui/chart.js?v=61';
+import { PhotoLightbox } from './ui/lightbox.js?v=61';
+import { ModalManager } from './ui/modals.js?v=61';
 import {
   buildInlinePillStyleAttr,
   buildManageCardStyleAttr,
@@ -27,7 +27,7 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=60';
+} from './utils/bikeKnowledge.js?v=61';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -48,7 +48,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=60';
+} from './utils/currency.js?v=61';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -56,8 +56,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=60';
-import { compressImageFile } from './utils/imageCompressor.js?v=60';
+} from './utils/fuelCalculator.js?v=61';
+import { compressImageFile } from './utils/imageCompressor.js?v=61';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -4445,10 +4445,11 @@ function buildManageVehicleCardHtml(bike) {
       ? `${(r.start_date || '').replace(/-/g, '/')} 〜 ${(r.end_date || '').replace(/-/g, '/')}`
       : '';
 
+  const bikeTheme = resolveBikeTheme(bike);
   const manageCardStyleAttr = buildManageCardStyleAttr(bike);
 
   return `
-    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''} ${isSelected ? 'is-selected-card' : ''}" style="${manageCardStyleAttr}">
+    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''} ${isSelected ? 'is-selected-card' : ''}" data-theme-finish="${escapeHtml(bikeTheme.finish)}" style="${manageCardStyleAttr}">
       ${
         coverUrl
           ? `
