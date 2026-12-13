@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=47';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=47';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=48';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=48';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=47';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=47';
+} from './services/offlineStore.js?v=48';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=48';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=47';
-import { renderFuelChart } from './ui/chart.js?v=47';
-import { PhotoLightbox } from './ui/lightbox.js?v=47';
-import { ModalManager } from './ui/modals.js?v=47';
+} from './services/supabaseClient.js?v=48';
+import { renderFuelChart } from './ui/chart.js?v=48';
+import { PhotoLightbox } from './ui/lightbox.js?v=48';
+import { ModalManager } from './ui/modals.js?v=48';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=47';
+} from './utils/bikeKnowledge.js?v=48';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=47';
+} from './utils/currency.js?v=48';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +52,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=47';
-import { compressImageFile } from './utils/imageCompressor.js?v=47';
+} from './utils/fuelCalculator.js?v=48';
+import { compressImageFile } from './utils/imageCompressor.js?v=48';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -124,6 +124,7 @@ const state = {
   summaryOtherConvertTo: null, // null -> 1番目の生活拠点通貨 | 生活拠点通貨コード
   rateEditFromCurrency: null, // 設定画面で編集中の変換元通貨（null時は自動選択）
   rateEditToCurrency: null, // 設定画面で編集中の換算先通貨（null時は第1生活拠点通貨）
+  settingsDisplayOpen: false,
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
   settingsSharingOpen: false,
@@ -175,6 +176,35 @@ function upsertById(list, record) {
   return list;
 }
 
+function lightenHexForDarkBg(hex, factor = 0.36) {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return '#60a5fa';
+  const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  if (lum >= 0.46) return hex;
+  const r = Math.min(255, Math.round(rgb.r + (255 - rgb.r) * factor));
+  const g = Math.min(255, Math.round(rgb.g + (255 - rgb.g) * factor));
+  const b = Math.min(255, Math.round(rgb.b + (255 - rgb.b) * factor));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function renderUiIcon(name, className = 'ui-accent-svg') {
+  const cls = escapeHtml(className);
+  switch (name) {
+    case 'fuel':
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 22V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v17"/><path d="M2 22h14"/><path d="M7 7h4v4H7z"/><path d="M15 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0v-6.5L19.5 7"/></svg>`;
+    case 'wrench':
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`;
+    case 'key':
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`;
+    case 'sparkle':
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg>`;
+    case 'shield':
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+    default:
+      return '';
+  }
+}
+
 /**
  * 車両ごとのテーマカラーをルートCSS変数とPWAステータスバーへ適用
  */
@@ -182,16 +212,32 @@ function applyThemeColor(colorId) {
   const theme = getThemeColorMeta(colorId);
   const rootEl = document.documentElement;
   const root = rootEl.style;
+  const isLightPreset = Boolean(theme.isLightHero);
+
+  // 白系プリセット時は視認性確保のためレーシングブルー(#0057D9)をUI連動アクセントとして使用
+  const uiAccent = isLightPreset ? '#0057d9' : theme.accent;
+  const uiAccentBright = isLightPreset
+    ? '#4d94ff'
+    : theme.accentBright || lightenHexForDarkBg(theme.accent, 0.36);
+  const uiAccentSoft = isLightPreset ? '#eaf2ff' : theme.accentSoft;
+  const uiCardStart = isLightPreset ? '#111827' : theme.heroStart;
+  const uiCardEnd = isLightPreset ? '#1e293b' : theme.heroMid || theme.heroEnd;
+
   root.setProperty('--accent', theme.accent);
   root.setProperty('--accent-dark', theme.accentDark);
   root.setProperty('--accent-soft', theme.accentSoft);
   root.setProperty('--accent-border', theme.accentBorder);
+  root.setProperty('--theme-ui-accent', uiAccent);
+  root.setProperty('--theme-ui-accent-bright', uiAccentBright);
+  root.setProperty('--theme-ui-accent-soft', uiAccentSoft);
+  root.setProperty('--theme-ui-card-start', uiCardStart);
+  root.setProperty('--theme-ui-card-end', uiCardEnd);
   root.setProperty('--bg-hero-start', theme.heroStart);
   root.setProperty('--bg-hero-end', theme.heroEnd);
   root.setProperty('--bg-hero-mid', theme.heroMid);
   root.setProperty('--shadow-fab', `0 8px 24px ${theme.fabShadow}`);
   root.setProperty('--focus-ring', theme.focusRing);
-  rootEl.classList.toggle('is-light-hero', Boolean(theme.isLightHero));
+  rootEl.classList.toggle('is-light-hero', isLightPreset);
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
@@ -1666,23 +1712,24 @@ function isVeryLightHex(hex) {
 function getBikePillThemeConfig(bike) {
   const theme = getThemeColorMeta(bike?.theme_color);
 
-  // H2 ミラーブラック × ディープグリーン（艶のある鏡面黒＋深い緑枠・バー）
+  // H2 ミラーブラック × ディープグリーン（重厚ダークベース＋ダークレーシンググリーン）
   if (theme.id === 'h2_mirror_green') {
     return {
       className: 'is-theme-h2',
       styleAttr: [
-        '--pill-color:#00a859',
-        '--pill-border-idle:rgba(0, 168, 89, 0.62)',
-        '--pill-bg-idle:linear-gradient(135deg, rgba(20, 24, 29, 0.08) 0%, rgba(0, 168, 89, 0.12) 100%)',
-        '--pill-text-idle:#14181d',
-        '--pill-bg-active:linear-gradient(135deg, #14181d 0%, #262d36 100%)',
+        '--pill-color:#006b38',
+        '--pill-border-idle:rgba(0, 107, 56, 0.66)',
+        '--pill-bg-idle:linear-gradient(135deg, rgba(17, 22, 27, 0.08) 0%, rgba(0, 107, 56, 0.11) 100%)',
+        '--pill-text-idle:#11161b',
+        '--pill-bg-active:linear-gradient(135deg, #11161b 0%, #1b222a 100%)',
         '--pill-text-active:#ffffff',
-        '--pill-glow:rgba(0, 168, 89, 0.26)',
-        '--pill-shadow-active:rgba(20, 24, 29, 0.34)',
-        '--pill-bar:#00a859',
-        '--pill-bar-glow:rgba(0, 168, 89, 0.72)',
-        '--pill-bg-underline-active:linear-gradient(135deg, #14181d 0%, #262d36 100%)',
-        '--pill-border-underline-active:#00a859',
+        '--pill-glow:rgba(0, 143, 76, 0.28)',
+        '--pill-shadow-active:rgba(17, 22, 27, 0.42)',
+        '--pill-bar:#006b38',
+        '--pill-bar-active:#008f4c',
+        '--pill-bar-glow:rgba(0, 143, 76, 0.72)',
+        '--pill-bg-underline-active:linear-gradient(135deg, #11161b 0%, #1b222a 100%)',
+        '--pill-border-underline-active:#006b38',
         '--pill-text-underline-active:#ffffff',
       ].join(';'),
     };
@@ -1840,8 +1887,10 @@ function buildGarageViewHtml() {
       const isEntering = isSelected && state.justActivatedPillKey === `garage:${b.id}`;
       return `
       <button type="button" class="bike-pill is-vehicle-pill ${pillTheme.className} ${isSelected ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-select-bike="${escapeHtml(b.id)}" style="${pillTheme.styleAttr}">
-        <span class="bike-pill-label">${escapeHtml(b.name)}</span>
-        <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+        <span class="bike-pill-inner">
+          <span class="bike-pill-label">${escapeHtml(b.name)}</span>
+          <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+        </span>
       </button>
     `;
     })
@@ -1885,6 +1934,9 @@ function buildGarageViewHtml() {
       `
       : '';
 
+  const inlinePlateHtml = !isRental ? plateHtml : '';
+  const belowRentalPlateHtml = isRental ? plateHtml : '';
+
   const heroSectionHtml = coverUrl
     ? `
       <section class="bike-hero-banner" aria-label="選択中の車両カバー">
@@ -1896,10 +1948,11 @@ function buildGarageViewHtml() {
         </div>
         <div class="bike-hero-banner-content">
           <div class="bike-hero-top">
-            <div>
+            <div class="bike-hero-left">
               ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
               <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
               ${heroMetaBadgesHtml}
+              ${inlinePlateHtml}
             </div>
             <div class="bike-hero-odo">
               <span class="bike-hero-odo-label">${heroOdoLabel}</span>
@@ -1908,7 +1961,7 @@ function buildGarageViewHtml() {
             </div>
           </div>
           ${rentalMemoryHtml}
-          ${plateHtml}
+          ${belowRentalPlateHtml}
           ${activeBike.memo ? `<p class="bike-hero-memo">${escapeHtml(activeBike.memo)}</p>` : ''}
         </div>
       </section>
@@ -1916,10 +1969,11 @@ function buildGarageViewHtml() {
     : `
       <section class="bike-hero-card">
         <div class="bike-hero-top">
-          <div>
+          <div class="bike-hero-left">
             ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
             <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
             ${heroMetaBadgesHtml}
+            ${inlinePlateHtml}
           </div>
           <div class="bike-hero-odo">
             <span class="bike-hero-odo-label">${heroOdoLabel}</span>
@@ -1928,7 +1982,7 @@ function buildGarageViewHtml() {
           </div>
         </div>
         ${rentalMemoryHtml}
-        ${plateHtml}
+        ${belowRentalPlateHtml}
         ${activeBike.memo ? `<p class="bike-hero-memo">${escapeHtml(activeBike.memo)}</p>` : ''}
         <div class="bike-hero-footer">
           <button type="button" class="hero-add-photo-btn" data-edit-bike="${escapeHtml(activeBike.id)}">📷 カバー画像を設定</button>
@@ -1939,12 +1993,12 @@ function buildGarageViewHtml() {
   const secondTabHtml = isRental
     ? `
       <button type="button" class="sub-tab-btn ${effectiveTab === 'rental' ? 'is-active' : ''}" data-bike-tab="rental" role="tab" aria-selected="${effectiveTab === 'rental'}">
-        <span>🔑 レンタル情報</span>
+        <span class="sub-tab-label">${renderUiIcon('key', 'sub-tab-icon')}<span>レンタル情報</span></span>
       </button>
     `
     : `
       <button type="button" class="sub-tab-btn ${effectiveTab === 'maintenance' ? 'is-active' : ''}" data-bike-tab="maintenance" role="tab" aria-selected="${effectiveTab === 'maintenance'}">
-        <span>🔧 メンテナンス</span>
+        <span class="sub-tab-label">${renderUiIcon('wrench', 'sub-tab-icon')}<span>メンテナンス</span></span>
         <span class="tab-count">${stats.maintLogsDesc.length}</span>
       </button>
     `;
@@ -1961,7 +2015,7 @@ function buildGarageViewHtml() {
 
     <div class="sub-tabs" role="tablist" aria-label="記録種別タブ">
       <button type="button" class="sub-tab-btn ${effectiveTab === 'fuel' ? 'is-active' : ''}" data-bike-tab="fuel" role="tab" aria-selected="${effectiveTab === 'fuel'}">
-        <span>⛽ 燃費記録</span>
+        <span class="sub-tab-label">${renderUiIcon('fuel', 'sub-tab-icon')}<span>燃費記録</span></span>
         <span class="tab-count">${stats.fuelLogsDesc.length}</span>
       </button>
       ${secondTabHtml}
@@ -3394,12 +3448,12 @@ function buildSummaryViewHtml() {
 
                 <div class="summary-bike-grid">
                   <div>
-                    <span class="kpi-label">⛽ 燃料代 (${item.fuelCount}件)</span>
+                    <span class="kpi-label summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon')}<span>燃料代 (${item.fuelCount}件)</span></span>
                     <strong>${formatSummaryMoney(item.fuelConverted)}</strong>
                     ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.fuelOriginal, item.originalCurrency)}</span>` : ''}
                   </div>
                   <div>
-                    <span class="kpi-label">${isRentalMode ? '🔑 レンタル基本料金' : `🔧 純粋な維持費 (${item.pureMaintCount}件)`}</span>
+                    <span class="kpi-label summary-label-with-icon">${isRentalMode ? `${renderUiIcon('key', 'summary-accent-icon')}<span>レンタル基本料金</span>` : `${renderUiIcon('wrench', 'summary-accent-icon')}<span>純粋な維持費 (${item.pureMaintCount}件)</span>`}</span>
                     <strong>${formatSummaryMoney(isRentalMode ? item.secondaryConverted : item.pureMaintConverted)}</strong>
                     ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(isRentalMode ? item.secondaryOriginal : item.pureMaintOriginal, item.originalCurrency)}</span>` : ''}
                   </div>
@@ -3410,7 +3464,7 @@ function buildSummaryViewHtml() {
                   <div class="summary-bike-custom-row">
                     <div class="summary-bike-custom-left">
                       <span class="summary-custom-dot"></span>
-                      <span>✨ カスタム・パーツ費 (${item.customCount}件)</span>
+                      <span class="summary-label-with-icon">${renderUiIcon('sparkle', 'summary-accent-icon')}<span>カスタム・パーツ費 (${item.customCount}件)</span></span>
                     </div>
                     <div class="summary-bike-custom-right">
                       <strong>${formatSummaryMoney(item.customConverted)}</strong>
@@ -3450,11 +3504,11 @@ function buildSummaryViewHtml() {
           ? `
         <div class="summary-split">
           <div class="summary-split-item">
-            <span>⛽ 累計燃料代</span>
+            <span class="summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon is-hero-icon')}<span>累計燃料代</span></span>
             <strong>${formatSummaryMoney(summary.totalFuelConverted)}</strong>
           </div>
           <div class="summary-split-item">
-            <span>🔑 累計レンタル基本料金</span>
+            <span class="summary-label-with-icon">${renderUiIcon('key', 'summary-accent-icon is-hero-icon')}<span>累計レンタル基本料金</span></span>
             <strong>${formatSummaryMoney(summary.totalSecondaryConverted)}</strong>
           </div>
         </div>
@@ -3462,19 +3516,19 @@ function buildSummaryViewHtml() {
           : `
         <div class="summary-split is-2x2">
           <div class="summary-split-item">
-            <span>⛽ 累計燃料代</span>
+            <span class="summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon is-hero-icon')}<span>累計燃料代</span></span>
             <strong>${formatSummaryMoney(summary.totalFuelConverted)}</strong>
           </div>
           <div class="summary-split-item">
-            <span>🔧 維持費（整備・消耗品）</span>
+            <span class="summary-label-with-icon">${renderUiIcon('wrench', 'summary-accent-icon is-hero-icon')}<span>維持費（整備・消耗品）</span></span>
             <strong>${formatSummaryMoney(summary.totalPureMaintConverted)}</strong>
           </div>
           <div class="summary-split-item is-custom">
-            <span>✨ カスタム・パーツ費</span>
+            <span class="summary-label-with-icon">${renderUiIcon('sparkle', 'summary-accent-icon is-hero-icon')}<span>カスタム・パーツ費</span></span>
             <strong>${formatSummaryMoney(summary.totalCustomConverted)}</strong>
           </div>
           <div class="summary-split-item is-running">
-            <span>🛡️ 純粋な維持費計（燃料＋整備）</span>
+            <span class="summary-label-with-icon">${renderUiIcon('shield', 'summary-accent-icon is-hero-icon')}<span>純粋な維持費計（燃料＋整備）</span></span>
             <strong>${formatSummaryMoney(summary.totalRunningConverted)}</strong>
           </div>
         </div>
@@ -4270,8 +4324,10 @@ function buildTripsViewHtml() {
       const isEntering = isSelected && state.justActivatedPillKey === `trips:${b.id}`;
       return `
         <button type="button" class="bike-pill is-vehicle-pill ${pillTheme.className} ${isSelected ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-trip-filter="${escapeHtml(b.id)}" style="${pillTheme.styleAttr}">
-          <span class="bike-pill-label">${escapeHtml(b.name)} (${cnt})</span>
-          <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+          <span class="bike-pill-inner">
+            <span class="bike-pill-label">${escapeHtml(b.name)} (${cnt})</span>
+            <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+          </span>
         </button>
       `;
     }),
@@ -4439,12 +4495,17 @@ function buildManageVehicleCardHtml(bike) {
               <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)};margin-right:5px;vertical-align:middle;"></span>
               ${escapeHtml(bike.name)}
             </h3>
+            ${
+              isBikeShared(bike) || bike.displacement_cc || bike.default_fuel_type
+                ? `
             <div class="log-meta-strip" style="margin-top:4px;">
               ${isBikeShared(bike) ? '<span class="log-tag is-shared-tag">👥 共有中</span>' : ''}
-              <span class="log-tag ${curr.code === 'JPY' ? 'is-baseline' : 'is-partial'}">${curr.flag} ${curr.shortLabel}</span>
               ${bike.displacement_cc ? `<span>${formatNumber(bike.displacement_cc)} cc</span>` : ''}
               ${bike.default_fuel_type ? `<span>⛽ ${escapeHtml(bike.default_fuel_type)}</span>` : ''}
             </div>
+            `
+                : ''
+            }
           </div>
           <div class="bike-manage-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
@@ -4804,11 +4865,12 @@ function buildSettingsViewHtml() {
   `;
 
   const pillStyle = state.vehiclePillStyle === 'underline' ? 'underline' : 'border-bg';
+  const pillStyleLabel = pillStyle === 'underline' ? 'アンダーバー' : '枠線・背景';
   const activePreviewId = state.settingsPreviewActiveId === 'hayabusa' ? 'hayabusa' : 'ninja_h2';
   const pillPreviewItems = [
     {
       id: 'ninja_h2',
-      name: 'ninja H2',
+      name: 'Ninja H2',
       pillTheme: getBikePillThemeConfig({ theme_color: 'h2_mirror_green' }),
       active: activePreviewId === 'ninja_h2',
     },
@@ -4821,38 +4883,45 @@ function buildSettingsViewHtml() {
   ];
 
   const displaySettingsCardHtml = `
-    <section class="card settings-group" id="settings-display-card">
-      <div>
-        <h3 class="settings-title">表示設定</h3>
-      </div>
-
-      <div class="field">
-        <label>車両タブのデザイン</label>
-        <div class="pill-style-segment" role="radiogroup" aria-label="車両タブのデザイン">
-          <button type="button" class="pill-style-seg-btn ${pillStyle === 'border-bg' ? 'is-active' : ''}" data-vehicle-pill-style="border-bg" role="radio" aria-checked="${pillStyle === 'border-bg'}">
-            枠線・背景
-          </button>
-          <button type="button" class="pill-style-seg-btn ${pillStyle === 'underline' ? 'is-active' : ''}" data-vehicle-pill-style="underline" role="radio" aria-checked="${pillStyle === 'underline'}">
-            アンダーバー
-          </button>
+    <details class="card care-details-card" id="settings-display-details" ${state.settingsDisplayOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">表示設定</h3>
         </div>
-        <div class="pill-style-preview-row" aria-label="車両タブの凡例プレビュー">
-          ${pillPreviewItems
-            .map((item) => {
-              const isEntering =
-                item.active && state.justActivatedPillKey === `preview:${item.id}`;
-              return `
-            <button type="button" class="bike-pill is-vehicle-pill ${item.pillTheme.className} ${item.active ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-pill-preview-pick="${item.id}" style="${item.pillTheme.styleAttr}">
-              <span class="bike-pill-label">${escapeHtml(item.name)}</span>
-              <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+        <span class="field-hint">${escapeHtml(pillStyleLabel)}</span>
+      </summary>
+      <div class="care-details-content">
+        <div class="field">
+          <label>車両タブのデザイン</label>
+          <div class="pill-style-segment" role="radiogroup" aria-label="車両タブのデザイン">
+            <button type="button" class="pill-style-seg-btn ${pillStyle === 'border-bg' ? 'is-active' : ''}" data-vehicle-pill-style="border-bg" role="radio" aria-checked="${pillStyle === 'border-bg'}">
+              枠線・背景
             </button>
-          `;
-            })
-            .join('')}
+            <button type="button" class="pill-style-seg-btn ${pillStyle === 'underline' ? 'is-active' : ''}" data-vehicle-pill-style="underline" role="radio" aria-checked="${pillStyle === 'underline'}">
+              アンダーバー
+            </button>
+          </div>
+          <div class="pill-style-preview-row" aria-label="車両タブの凡例プレビュー">
+            ${pillPreviewItems
+              .map((item) => {
+                const isEntering =
+                  item.active && state.justActivatedPillKey === `preview:${item.id}`;
+                return `
+              <button type="button" class="bike-pill is-vehicle-pill ${item.pillTheme.className} ${item.active ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-pill-preview-pick="${item.id}" style="${item.pillTheme.styleAttr}">
+                <span class="bike-pill-inner">
+                  <span class="bike-pill-label">${escapeHtml(item.name)}</span>
+                  <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+                </span>
+              </button>
+            `;
+              })
+              .join('')}
+          </div>
+          <span class="field-hint">凡例をタップすると選択時の表示とアニメーションを試せます</span>
         </div>
-        <span class="field-hint">凡例をタップすると選択時の表示とアニメーションを試せます</span>
       </div>
-    </section>
+    </details>
   `;
 
   return `
@@ -5950,6 +6019,10 @@ function bindMainEvents() {
   });
 
   // 設定画面：折りたたみ状態記憶（設定操作中の再描画で勝手に閉じないようにする）
+  const settingsDisplayDetails = document.getElementById('settings-display-details');
+  settingsDisplayDetails?.addEventListener('toggle', () => {
+    state.settingsDisplayOpen = settingsDisplayDetails.open;
+  });
   const settingsHomeDetails = document.getElementById('settings-home-currency-details');
   settingsHomeDetails?.addEventListener('toggle', () => {
     state.settingsHomeCurrencyOpen = settingsHomeDetails.open;

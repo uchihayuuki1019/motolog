@@ -7,7 +7,7 @@ import {
   getManufacturerPresets,
   getThemeColorMeta,
   getTrackerMatchingCategories,
-} from '../utils/bikeKnowledge.js?v=47';
+} from '../utils/bikeKnowledge.js?v=48';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -26,7 +26,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=47';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=48';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {

@@ -1,5 +1,5 @@
 import { APP_CONFIG } from '../../config.js';
-import { getThemeColorMeta } from '../utils/bikeKnowledge.js?v=47';
+import { getThemeColorMeta } from '../utils/bikeKnowledge.js?v=48';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
