@@ -423,9 +423,9 @@ button {
 .bike-switcher-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 4px 2px 6px;
   scrollbar-width: none;
 }
 
@@ -438,22 +438,18 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 38px;
   padding: 7px 14px;
   border-radius: 999px;
   border: 1.5px solid #cbd5e1;
   background: #ffffff;
-  color: #475569;
+  color: #334155;
   font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.bike-pill.is-preview {
-  pointer-events: none;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.22s ease, transform 0.15s ease;
 }
 
 .bike-pill-label {
@@ -461,75 +457,131 @@ button {
   line-height: 1.2;
 }
 
-.bike-pill-bar {
+.bike-pill-bar-track {
   display: none;
 }
 
 /* 非車両ピル（「すべて」「レンタル」）の選択時 */
 .bike-pill.is-active {
-  background: #f1f5f9;
-  border: 2px solid #334155;
-  padding: 6.5px 13.5px;
+  background: #eef2f6;
+  border: 2.5px solid #334155;
+  padding: 6px 13px;
   color: #0f172a;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 0 0 3px rgba(51, 65, 85, 0.15), 0 4px 10px rgba(15, 23, 42, 0.12);
 }
 
-/* パターンA「枠線・背景（デフォルト）」：車両テーマカラー連動 */
+/* パターンA「枠線・背景（デフォルト）」：主張感強化版 */
 .bike-pill.is-vehicle-pill {
-  background: #ffffff;
+  min-width: 64px;
+  background: var(--pill-bg-idle, #f8fafc);
   border: 1.5px solid var(--pill-border-idle, #cbd5e1);
-  color: #334155;
+  color: var(--pill-text-idle, #1e293b);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .bike-pill.is-vehicle-pill.is-active {
   background: var(--pill-bg-active, #f1f5f9);
-  border: 2px solid var(--pill-color, #64748b);
-  padding: 6.5px 13.5px;
+  border: 2.5px solid var(--pill-color, #475569);
+  padding: 6px 13px;
   color: var(--pill-text-active, #0f172a);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 0 0 3px var(--pill-glow, rgba(100, 116, 139, 0.2)), 0 4px 12px var(--pill-shadow-active, rgba(15, 23, 42, 0.16));
 }
 
-/* パターンB「アンダーバー」 */
+.bike-pill.is-vehicle-pill.is-theme-h2.is-active {
+  box-shadow: 0 0 0 3px rgba(0, 168, 89, 0.26), 0 4px 12px rgba(20, 24, 29, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.bike-pill.is-vehicle-pill.is-theme-white-blue {
+  box-shadow: 0 1px 4px rgba(0, 87, 217, 0.12), inset 0 1px 0 #ffffff;
+}
+
+.bike-pill.is-vehicle-pill.is-theme-white-blue.is-active {
+  box-shadow: 0 0 0 3px rgba(0, 87, 217, 0.2), 0 4px 12px rgba(0, 87, 217, 0.26), inset 0 1px 0 #ffffff;
+}
+
+/* パターンB「アンダーバー」：強化コントラスト＋左端起点の滑らか伸縮アニメーション */
 :root[data-pill-style="underline"] .bike-pill {
-  min-height: 38px;
+  min-height: 40px;
   padding: 7px 14px;
-  border: 1px solid #e2e8f0;
+  border: 1.5px solid #cbd5e1;
   background: #ffffff;
-  color: #64748b;
+  color: #475569;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-active {
-  background: #ffffff;
+  background: #f8fafc;
   border: 1.5px solid #0f172a;
-  padding: 6.5px 13.5px;
+  padding: 7px 14px;
   color: #0f172a;
-  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill {
   flex-direction: column;
-  gap: 3px;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  min-width: 68px;
   padding: 6px 14px 5px;
-  border: 1px solid #e2e8f0;
+  border: 1.5px solid #cbd5e1;
   background: #ffffff;
-  color: #475569;
+  color: #334155;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-white-blue {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
+  border-color: #93c5fd;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-h2 {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  border-color: #94a3b8;
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-active {
-  background: #ffffff;
-  border: 1.5px solid #0f172a;
-  padding: 5.5px 13.5px 4.5px;
-  color: #0f172a;
-  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.1);
+  background: var(--pill-bg-underline-active, #f8fafc);
+  border: 1.5px solid var(--pill-border-underline-active, #0f172a);
+  padding: 6px 14px 5px;
+  color: var(--pill-text-underline-active, #0f172a);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16), 0 0 0 2px var(--pill-glow, rgba(15, 23, 42, 0.08));
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-h2.is-active {
+  box-shadow: 0 4px 12px rgba(20, 24, 29, 0.34), 0 0 0 2px rgba(0, 168, 89, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-white-blue.is-active {
+  box-shadow: 0 3px 10px rgba(0, 87, 217, 0.22), 0 0 0 2px rgba(0, 87, 217, 0.15), inset 0 1px 0 #ffffff;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-label {
+  text-align: center;
+  line-height: 1.15;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-bar-track {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 3.5px;
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-bar {
   display: block;
-  width: 18px;
-  height: 3px;
+  width: 14px;
+  height: 3.5px;
   border-radius: 999px;
-  background: var(--pill-bar, #64748b);
-  flex-shrink: 0;
+  background-color: var(--pill-bar, #64748b);
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease, box-shadow 260ms ease;
+  will-change: width;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-active:not(.is-bar-entering) .bike-pill-bar {
+  width: 80%;
+  box-shadow: 0 0 8px var(--pill-bar-glow, rgba(100, 116, 139, 0.55));
 }
 
 .bike-pill-curr {
@@ -3688,8 +3740,8 @@ input[type="number"] {
 
 .color-swatch-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 9px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
 }
 
 .color-swatch-btn {
@@ -6705,10 +6757,10 @@ input[type="number"] {
 .pill-style-preview-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   overflow-x: auto;
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 12px 12px;
   border-radius: 12px;
   background: #f8fafc;
   border: 1px dashed var(--border-subtle);

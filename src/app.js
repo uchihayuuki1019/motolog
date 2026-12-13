@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=46';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=46';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=47';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=47';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=46';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=46';
+} from './services/offlineStore.js?v=47';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=47';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=46';
-import { renderFuelChart } from './ui/chart.js?v=46';
-import { PhotoLightbox } from './ui/lightbox.js?v=46';
-import { ModalManager } from './ui/modals.js?v=46';
+} from './services/supabaseClient.js?v=47';
+import { renderFuelChart } from './ui/chart.js?v=47';
+import { PhotoLightbox } from './ui/lightbox.js?v=47';
+import { ModalManager } from './ui/modals.js?v=47';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=46';
+} from './utils/bikeKnowledge.js?v=47';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=46';
+} from './utils/currency.js?v=47';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +52,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=46';
-import { compressImageFile } from './utils/imageCompressor.js?v=46';
+} from './utils/fuelCalculator.js?v=47';
+import { compressImageFile } from './utils/imageCompressor.js?v=47';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -128,6 +128,8 @@ const state = {
   settingsRateOpen: false,
   settingsSharingOpen: false,
   vehiclePillStyle: loadVehiclePillStyle(),
+  justActivatedPillKey: null,
+  settingsPreviewActiveId: 'ninja_h2',
   isEditingProfile: false,
   profileDraftNickname: null,
   profileDraftAvatar: null, // { blob, dataUrl, ... } | null
@@ -1639,6 +1641,11 @@ function getThemeDotBackground(theme) {
   return theme.swatch || theme.accent;
 }
 
+function getSummaryThemeColor(theme) {
+  if (theme?.summaryColor) return theme.summaryColor;
+  return getThemeDotBackground(theme);
+}
+
 function parseHexRgb(hex) {
   const raw = String(hex || '').trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]{6}$/.test(raw)) return null;
@@ -1656,40 +1663,112 @@ function isVeryLightHex(hex) {
   return lum >= 0.82;
 }
 
-function getBikePillStyleAttr(bike) {
+function getBikePillThemeConfig(bike) {
   const theme = getThemeColorMeta(bike?.theme_color);
+
+  // H2 ミラーブラック × ディープグリーン（艶のある鏡面黒＋深い緑枠・バー）
+  if (theme.id === 'h2_mirror_green') {
+    return {
+      className: 'is-theme-h2',
+      styleAttr: [
+        '--pill-color:#00a859',
+        '--pill-border-idle:rgba(0, 168, 89, 0.62)',
+        '--pill-bg-idle:linear-gradient(135deg, rgba(20, 24, 29, 0.08) 0%, rgba(0, 168, 89, 0.12) 100%)',
+        '--pill-text-idle:#14181d',
+        '--pill-bg-active:linear-gradient(135deg, #14181d 0%, #262d36 100%)',
+        '--pill-text-active:#ffffff',
+        '--pill-glow:rgba(0, 168, 89, 0.26)',
+        '--pill-shadow-active:rgba(20, 24, 29, 0.34)',
+        '--pill-bar:#00a859',
+        '--pill-bar-glow:rgba(0, 168, 89, 0.72)',
+        '--pill-bg-underline-active:linear-gradient(135deg, #14181d 0%, #262d36 100%)',
+        '--pill-border-underline-active:#00a859',
+        '--pill-text-underline-active:#ffffff',
+      ].join(';'),
+    };
+  }
+
+  // パールホワイト × レーシングブルー（立体パールベース＋鮮やかな青枠・アイスブルーハイライト）
+  if (theme.id === 'white_racing_blue') {
+    return {
+      className: 'is-theme-white-blue',
+      styleAttr: [
+        '--pill-color:#0057d9',
+        '--pill-border-idle:rgba(0, 87, 217, 0.62)',
+        '--pill-bg-idle:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
+        '--pill-text-idle:#0042a8',
+        '--pill-bg-active:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
+        '--pill-text-active:#003da0',
+        '--pill-glow:rgba(0, 87, 217, 0.2)',
+        '--pill-shadow-active:rgba(0, 87, 217, 0.24)',
+        '--pill-bar:#0057d9',
+        '--pill-bar-glow:rgba(0, 87, 217, 0.62)',
+        '--pill-bg-underline-active:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
+        '--pill-border-underline-active:#0057d9',
+        '--pill-text-underline-active:#003da0',
+      ].join(';'),
+    };
+  }
+
   // 白系・極めて薄い色は視認性確保のためライトグレー / スレートグレー系に自動補正
   const isWhiteLike =
     theme.id === 'pearl_white' ||
     (!theme.swatchEnd && isVeryLightHex(theme.swatch || theme.accent));
 
   if (isWhiteLike) {
-    return [
-      '--pill-color:#64748b',
-      '--pill-border-idle:#cbd5e1',
-      '--pill-bg-active:#f1f5f9',
-      '--pill-text-active:#0f172a',
-      '--pill-bar:#64748b',
-    ].join(';');
+    return {
+      className: 'is-theme-pearl-white',
+      styleAttr: [
+        '--pill-color:#475569',
+        '--pill-border-idle:#94a3b8',
+        '--pill-bg-idle:#f8fafc',
+        '--pill-text-idle:#334155',
+        '--pill-bg-active:linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%)',
+        '--pill-text-active:#0f172a',
+        '--pill-glow:rgba(100, 116, 139, 0.22)',
+        '--pill-shadow-active:rgba(15, 23, 42, 0.16)',
+        '--pill-bar:#475569',
+        '--pill-bar-glow:rgba(71, 85, 105, 0.5)',
+        '--pill-bg-underline-active:#f8fafc',
+        '--pill-border-underline-active:#334155',
+        '--pill-text-underline-active:#0f172a',
+      ].join(';'),
+    };
   }
 
   const baseHex = theme.accent || theme.swatch || '#64748b';
   const rgb = parseHexRgb(baseHex);
   const idleBorder = rgb
-    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.36)`
+    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.56)`
     : theme.accentBorder || '#cbd5e1';
-  const activeBg = rgb
-    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.09)`
-    : theme.accentSoft || '#f1f5f9';
+  const idleBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)` : theme.accentSoft || '#f8fafc';
+  const activeBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.19)` : theme.accentSoft || '#f1f5f9';
   const activeText = theme.accentDark || baseHex;
+  const glow = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22)` : 'rgba(100, 116, 139, 0.2)';
+  const shadowActive = rgb
+    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22)`
+    : 'rgba(15, 23, 42, 0.14)';
+  const barGlow = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.6)` : 'rgba(100, 116, 139, 0.5)';
+  const underlineActiveBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.08)` : '#f8fafc';
 
-  return [
-    `--pill-color:${baseHex}`,
-    `--pill-border-idle:${idleBorder}`,
-    `--pill-bg-active:${activeBg}`,
-    `--pill-text-active:${activeText}`,
-    `--pill-bar:${baseHex}`,
-  ].join(';');
+  return {
+    className: '',
+    styleAttr: [
+      `--pill-color:${baseHex}`,
+      `--pill-border-idle:${idleBorder}`,
+      `--pill-bg-idle:${idleBg}`,
+      '--pill-text-idle:#1e293b',
+      `--pill-bg-active:${activeBg}`,
+      `--pill-text-active:${activeText}`,
+      `--pill-glow:${glow}`,
+      `--pill-shadow-active:${shadowActive}`,
+      `--pill-bar:${baseHex}`,
+      `--pill-bar-glow:${barGlow}`,
+      `--pill-bg-underline-active:${underlineActiveBg}`,
+      '--pill-border-underline-active:#0f172a',
+      '--pill-text-underline-active:#0f172a',
+    ].join(';'),
+  };
 }
 
 function getOrderedVehiclesForPills(bikes = []) {
@@ -1755,14 +1834,17 @@ function buildGarageViewHtml() {
         : state.activeBikeTab;
 
   const pillsHtml = tabVehicles
-    .map(
-      (b) => `
-      <button type="button" class="bike-pill is-vehicle-pill ${b.id === activeBike.id ? 'is-active' : ''}" data-select-bike="${escapeHtml(b.id)}" style="${getBikePillStyleAttr(b)}">
+    .map((b) => {
+      const isSelected = b.id === activeBike.id;
+      const pillTheme = getBikePillThemeConfig(b);
+      const isEntering = isSelected && state.justActivatedPillKey === `garage:${b.id}`;
+      return `
+      <button type="button" class="bike-pill is-vehicle-pill ${pillTheme.className} ${isSelected ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-select-bike="${escapeHtml(b.id)}" style="${pillTheme.styleAttr}">
         <span class="bike-pill-label">${escapeHtml(b.name)}</span>
-        <span class="bike-pill-bar" aria-hidden="true"></span>
+        <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
       </button>
-    `
-    )
+    `;
+    })
     .join('');
 
   const makerLineText = [activeBike.manufacturer, activeBike.model_year_code]
@@ -3293,7 +3375,7 @@ function buildSummaryViewHtml() {
                     }
                     <div style="min-width:0;flex:1;">
                       <h3 class="summary-bike-name">
-                        <span class="bike-pill-dot" style="background:${getThemeDotBackground(getThemeColorMeta(item.bike.theme_color))};margin-right:5px;vertical-align:middle;"></span>
+                        <span class="bike-pill-dot" style="background:${getSummaryThemeColor(getThemeColorMeta(item.bike.theme_color))};margin-right:5px;vertical-align:middle;"></span>
                         ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
                       </h3>
                       <div class="log-meta-strip" style="margin-top:3px;">
@@ -4183,10 +4265,13 @@ function buildTripsViewHtml() {
     `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all"><span class="bike-pill-label">🗺️ すべて (${visibleTrips.length})</span></button>`,
     ...ownedVehiclesOrdered.map((b) => {
       const cnt = tripCountByBike.get(b.id) || 0;
+      const isSelected = filterBikeId === b.id;
+      const pillTheme = getBikePillThemeConfig(b);
+      const isEntering = isSelected && state.justActivatedPillKey === `trips:${b.id}`;
       return `
-        <button type="button" class="bike-pill is-vehicle-pill ${filterBikeId === b.id ? 'is-active' : ''}" data-trip-filter="${escapeHtml(b.id)}" style="${getBikePillStyleAttr(b)}">
+        <button type="button" class="bike-pill is-vehicle-pill ${pillTheme.className} ${isSelected ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-trip-filter="${escapeHtml(b.id)}" style="${pillTheme.styleAttr}">
           <span class="bike-pill-label">${escapeHtml(b.name)} (${cnt})</span>
-          <span class="bike-pill-bar" aria-hidden="true"></span>
+          <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
         </button>
       `;
     }),
@@ -4719,31 +4804,21 @@ function buildSettingsViewHtml() {
   `;
 
   const pillStyle = state.vehiclePillStyle === 'underline' ? 'underline' : 'border-bg';
-  const previewVehicles = getOrderedVehiclesForPills(getGarageBikes()).slice(0, 3);
-  const pillPreviewItems =
-    previewVehicles.length > 0
-      ? previewVehicles.map((b, idx) => ({
-          name: b.name,
-          styleAttr: getBikePillStyleAttr(b),
-          active: idx === 0,
-        }))
-      : [
-          {
-            name: 'YZF-R15',
-            styleAttr: getBikePillStyleAttr({ theme_color: 'r15_matte_pink' }),
-            active: true,
-          },
-          {
-            name: 'G6',
-            styleAttr: getBikePillStyleAttr({ theme_color: 'yamaha_blue' }),
-            active: false,
-          },
-          {
-            name: 'ヴェゼル',
-            styleAttr: getBikePillStyleAttr({ theme_color: 'pearl_white' }),
-            active: false,
-          },
-        ];
+  const activePreviewId = state.settingsPreviewActiveId === 'hayabusa' ? 'hayabusa' : 'ninja_h2';
+  const pillPreviewItems = [
+    {
+      id: 'ninja_h2',
+      name: 'ninja H2',
+      pillTheme: getBikePillThemeConfig({ theme_color: 'h2_mirror_green' }),
+      active: activePreviewId === 'ninja_h2',
+    },
+    {
+      id: 'hayabusa',
+      name: '隼',
+      pillTheme: getBikePillThemeConfig({ theme_color: 'white_racing_blue' }),
+      active: activePreviewId === 'hayabusa',
+    },
+  ];
 
   const displaySettingsCardHtml = `
     <section class="card settings-group" id="settings-display-card">
@@ -4761,18 +4836,21 @@ function buildSettingsViewHtml() {
             アンダーバー
           </button>
         </div>
-        <div class="pill-style-preview-row" aria-label="車両タブのプレビュー">
+        <div class="pill-style-preview-row" aria-label="車両タブの凡例プレビュー">
           ${pillPreviewItems
-            .map(
-              (item) => `
-            <span class="bike-pill is-vehicle-pill is-preview ${item.active ? 'is-active' : ''}" style="${item.styleAttr}">
+            .map((item) => {
+              const isEntering =
+                item.active && state.justActivatedPillKey === `preview:${item.id}`;
+              return `
+            <button type="button" class="bike-pill is-vehicle-pill ${item.pillTheme.className} ${item.active ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-pill-preview-pick="${item.id}" style="${item.pillTheme.styleAttr}">
               <span class="bike-pill-label">${escapeHtml(item.name)}</span>
-              <span class="bike-pill-bar" aria-hidden="true"></span>
-            </span>
-          `
-            )
+              <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+            </button>
+          `;
+            })
             .join('')}
         </div>
+        <span class="field-hint">凡例をタップすると選択時の表示とアニメーションを試せます</span>
       </div>
     </section>
   `;
@@ -5032,7 +5110,9 @@ function bindMainEvents() {
   // 車両切替ピル
   appRoot.querySelectorAll('[data-select-bike]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeBikeId = btn.getAttribute('data-select-bike');
+      const nextBikeId = btn.getAttribute('data-select-bike');
+      state.activeBikeId = nextBikeId;
+      state.justActivatedPillKey = nextBikeId ? `garage:${nextBikeId}` : null;
       const picked = state.bikes.find((b) => b.id === state.activeBikeId);
       if (picked) {
         state.garageOwnershipTab = picked.ownership_type === 'rental' ? 'rental' : 'owned';
@@ -5166,7 +5246,10 @@ function bindMainEvents() {
   });
   appRoot.querySelectorAll('[data-trip-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.tripFilterBikeId = btn.getAttribute('data-trip-filter') || 'all';
+      const nextFilter = btn.getAttribute('data-trip-filter') || 'all';
+      state.tripFilterBikeId = nextFilter;
+      state.justActivatedPillKey =
+        nextFilter !== 'all' && nextFilter !== '__rental__' ? `trips:${nextFilter}` : null;
       render();
     });
   });
@@ -5825,6 +5908,17 @@ function bindMainEvents() {
     });
   });
 
+  // パターンB アンダーバーの左端起点アニメーション発火（DOM再描画後の1フレーム後に幅80%へ遷移）
+  const enteringPills = appRoot.querySelectorAll('.bike-pill.is-bar-entering');
+  if (enteringPills.length > 0) {
+    state.justActivatedPillKey = null;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        enteringPills.forEach((el) => el.classList.remove('is-bar-entering'));
+      });
+    });
+  }
+
   // 設定画面：表示設定（車両タブのデザイン切替・即時反映＆localStorage保存）
   appRoot.querySelectorAll('[data-vehicle-pill-style]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -5832,12 +5926,26 @@ function bindMainEvents() {
         btn.getAttribute('data-vehicle-pill-style') === 'underline' ? 'underline' : 'border-bg';
       if (state.vehiclePillStyle === nextStyle) return;
       state.vehiclePillStyle = applyVehiclePillStyle(nextStyle);
+      state.justActivatedPillKey =
+        nextStyle === 'underline' ? `preview:${state.settingsPreviewActiveId || 'ninja_h2'}` : null;
       try {
         localStorage.setItem(VEHICLE_PILL_STYLE_KEY, state.vehiclePillStyle);
       } catch {
         // ignore storage quota errors
       }
       render();
+    });
+  });
+
+  // 設定画面：凡例プレビュー（「ninja H2」「隼」）タップで選択状態とアニメーションをその場で切替
+  appRoot.querySelectorAll('[data-pill-preview-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pickId = btn.getAttribute('data-pill-preview-pick') === 'hayabusa' ? 'hayabusa' : 'ninja_h2';
+      state.settingsPreviewActiveId = pickId;
+      appRoot.querySelectorAll('[data-pill-preview-pick]').forEach((el) => {
+        el.classList.remove('is-bar-entering');
+        el.classList.toggle('is-active', el.getAttribute('data-pill-preview-pick') === pickId);
+      });
     });
   });
 
