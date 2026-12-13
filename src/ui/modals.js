@@ -16,7 +16,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=59';
+} from '../utils/bikeKnowledge.js?v=60';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -35,7 +35,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=59';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=60';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -1597,7 +1597,7 @@ export class ModalManager {
                   <span class="theme-preview-card-maker">${escapeHtml(finishLabel)}</span>
                   <strong class="theme-preview-card-name">${escapeHtml(previewTitle)}</strong>
                 </div>
-                <span class="theme-preview-action-btn" data-theme-finish="${escapeHtml(resolved.finish)}" style="--v-btn-stripe-bg:${cssVars['--v-btn-stripe-bg']};background:${cssVars['--v-btn-bg']};color:${cssVars['--v-btn-text']};border:${cssVars['--v-btn-border']};box-shadow:${cssVars['--v-btn-shadow']};">
+                <span class="theme-preview-action-btn" style="background:${cssVars['--v-btn-bg']};color:${cssVars['--v-btn-text']};border:${cssVars['--v-btn-border']};box-shadow:${cssVars['--v-btn-shadow']};">
                   ＋ 給油を記録
                 </span>
               </div>
