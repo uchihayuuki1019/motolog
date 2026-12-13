@@ -153,12 +153,12 @@ export const BIKE_THEME_COLORS = [
     id: 'yamaha_blue',
     category: 'maker',
     name: 'ヤマハブルー',
-    primary: '#1d4ed8',
-    accent: '#3b82f6',
-    finish: 'gloss',
-    swatch: '#1d4ed8',
-    swatchEnd: '#1e3a8a',
-    summaryColor: '#1d4ed8',
+    primary: '#0b2c7a',
+    accent: '#1e56d9',
+    finish: 'metallic',
+    swatch: '#1e56d9',
+    swatchEnd: '#09205e',
+    summaryColor: '#0b2c7a',
   },
   {
     id: 'kawasaki_lime',
@@ -480,14 +480,11 @@ export function resolveBikeTheme(bikeOrInput) {
   if (presetObj) {
     return {
       preset: presetObj.id,
-      primary: hasExplicitHex ? normalizeThemeHex(rawPrimary) : presetObj.primary,
-      accent:
-        rawAccent && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(rawAccent).trim())
-          ? normalizeThemeHex(rawAccent)
-          : presetObj.accent,
+      primary: presetObj.primary,
+      accent: presetObj.accent,
       accentHighlight: presetObj.accentHighlight || presetObj.accent,
       darkEnd: presetObj.darkEnd || null,
-      finish: rawFinish ? normalizeThemeFinish(rawFinish, presetObj.finish) : presetObj.finish,
+      finish: presetObj.finish,
       name: presetObj.name,
       isCustom: false,
       legacyId: presetObj.id,
@@ -564,6 +561,16 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     return mixHex(hex, '#1e293b', 0.48);
   };
 
+  // 車両管理カードの白背景上で「メーカー名 • 年式」をくっきり読める色へ自動補正
+  const readableMakerOnWhite = (hex) => {
+    const chroma = getChroma(hex);
+    const y = getYiq(hex);
+    if (chroma < 20 && y >= 170) return '#475569';
+    if (y > 185) return mixHex(hex, '#3b2004', 0.48);
+    if (y > 140) return mixHex(hex, '#0f172a', 0.34);
+    return hex;
+  };
+
   const isLightHero =
     finish === 'pearl'
       ? primaryYiq >= 180
@@ -602,6 +609,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let uiAccentDark = '';
   let uiAccentSoft = '';
   let uiAccentBorder = '';
+  let headerLine = '';
+  let cardMakerColor = '';
+  let cardDividerLine = '';
   let heroStart = '';
   let heroEnd = '';
   let heroMid = '';
@@ -652,6 +662,15 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
     uiAccentSoft = accentChroma >= 35 ? mixHex(accent, '#ffffff', 0.9) : '#f1f5f9';
     uiAccentBorder = silverBorder;
+    headerLine =
+      accentChroma >= 35
+        ? `linear-gradient(90deg, #e2e8f0 0%, ${accent} 55%, #f8fafc 100%)`
+        : 'linear-gradient(90deg, #94a3b8 0%, #e2e8f0 48%, #ffffff 76%, #94a3b8 100%)';
+    cardMakerColor = accentChroma >= 35 ? readableMakerOnWhite(accent) : '#475569';
+    cardDividerLine =
+      accentChroma >= 35
+        ? `linear-gradient(90deg, #cbd5e1 0%, ${accent} 58%, #e2e8f0 100%)`
+        : 'linear-gradient(90deg, #94a3b8 0%, #cbd5e1 38%, #f8fafc 70%, #94a3b8 100%)';
     heroStart = isLightHero ? '#ffffff' : mixHex(primary, '#0f172a', 0.7);
     heroEnd = isLightHero ? '#f1f5f9' : mixHex(primary, '#0f172a', 0.55);
     heroMid = isLightHero ? '#e2e8f0' : mixHex(primary, '#0f172a', 0.42);
@@ -659,50 +678,99 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     cardEnd = '#1e293b';
     summaryColor = accentChroma >= 35 ? accent : '#94a3b8';
   } else if (finish === 'metallic') {
-    // メタリック質感：斜め45度のメタリックハイライトグラデーション
-    const darkTone = mixHex(primary, '#0b0f17', 0.34);
-    const sheenTone = mixHex(primary, '#ffffff', 0.3);
-    const deepTone = mixHex(primary, '#0b0f17', 0.2);
+    // メタリック質感：斜め方向の深いメタリックハイライトグラデーション
+    const isYamahaBlue = resolved.preset === 'yamaha_blue';
+    const darkTone = isYamahaBlue ? '#09205e' : mixHex(primary, '#0b0f17', 0.34);
+    const sheenTone = isYamahaBlue ? '#1e56d9' : mixHex(primary, '#ffffff', 0.3);
+    const deepTone = isYamahaBlue ? '#07194a' : mixHex(primary, '#0b0f17', 0.2);
 
-    btnBg = `linear-gradient(135deg, ${darkTone} 0%, ${primary} 36%, ${sheenTone} 52%, ${primary} 70%, ${deepTone} 100%)`;
-    btnText = primaryYiq >= 165 ? '#111827' : '#ffffff';
-    btnBorder =
-      primaryYiq >= 165
-        ? '1.5px solid #111827'
-        : `1px solid ${hexAlpha(sheenTone, 0.42)}`;
-    btnShadow = `0 8px 22px ${hexAlpha(primary, 0.38)}, inset 0 1px 0 ${hexAlpha('#ffffff', 0.34)}`;
+    if (isYamahaBlue) {
+      // ディープパープリッシュブルーメタリック専用チューニング
+      btnBg = 'linear-gradient(135deg, #09205e 0%, #0f399b 52%, #1d56d8 100%)';
+      btnText = '#ffffff';
+      btnBorder = '1px solid #07194a';
+      btnShadow = '0 6px 16px rgba(11, 44, 122, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28)';
 
-    barBg = `linear-gradient(135deg, ${darkTone} 0%, ${sheenTone} 48%, ${primary} 100%)`;
-    barBgActive = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#ffffff', 0.42)} 50%, ${accent} 100%)`;
-    barGlow = hexAlpha(primary, 0.66);
+      barBg = 'linear-gradient(135deg, #09205e 0%, #0f399b 44%, #3b76f6 74%, #1e56d9 100%)';
+      barBgActive = 'linear-gradient(135deg, #09205e 0%, #1e56d9 48%, #6ea0ff 76%, #0f399b 100%)';
+      barGlow = 'rgba(30, 86, 217, 0.62)';
 
-    pillBorderIdle = hexAlpha(primary, 0.6);
-    pillBgIdle = `linear-gradient(135deg, ${hexAlpha(darkTone, 0.08)} 0%, ${hexAlpha(primary, 0.13)} 100%)`;
-    pillTextIdle = '#1e293b';
-    pillBorder = primary;
-    pillBg = `linear-gradient(135deg, ${hexAlpha(primary, 0.14)} 0%, ${hexAlpha(sheenTone, 0.26)} 52%, ${hexAlpha(primary, 0.2)} 100%)`;
-    pillText = readableOnWhite(mixHex(primary, '#0f172a', 0.22));
-    pillShadow = `0 0 0 3px ${hexAlpha(primary, 0.24)}, 0 4px 12px ${hexAlpha(primary, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`;
+      pillBorderIdle = 'rgba(15, 57, 155, 0.56)';
+      pillBgIdle = 'linear-gradient(135deg, rgba(9, 32, 94, 0.06) 0%, rgba(30, 86, 217, 0.12) 100%)';
+      pillTextIdle = '#1e293b';
+      pillBorder = '#0b2c7a';
+      pillBg =
+        'linear-gradient(135deg, rgba(9, 32, 94, 0.12) 0%, rgba(30, 86, 217, 0.24) 55%, rgba(15, 57, 155, 0.16) 100%)';
+      pillText = '#09205e';
+      pillShadow =
+        '0 0 0 3px rgba(30, 86, 217, 0.2), 0 4px 12px rgba(11, 44, 122, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.5)';
 
-    pillUBg = `linear-gradient(135deg, #ffffff 0%, ${hexAlpha(primary, 0.1)} 100%)`;
-    pillUBorder = darkTone;
-    pillUText = '#0f172a';
-    pillUShadow = `0 3px 10px ${hexAlpha(primary, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
+      pillUBg = 'linear-gradient(135deg, #ffffff 0%, rgba(30, 86, 217, 0.1) 100%)';
+      pillUBorder = '#0b2c7a';
+      pillUText = '#0f172a';
+      pillUShadow = '0 3px 10px rgba(11, 44, 122, 0.2), 0 0 0 2px rgba(30, 86, 217, 0.14)';
 
-    cardAccent = primary;
-    cardAccentBright = brightenForDark(accentChroma >= 20 ? accent : primary);
-    graphStroke = readableOnWhite(primary);
-    graphFill = primary;
-    uiAccent = readableOnWhite(primary);
-    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
-    uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
-    uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
-    heroStart = mixHex(primary, '#0b0f17', 0.72);
-    heroEnd = mixHex(primary, '#0b0f17', 0.58);
-    heroMid = mixHex(primary, '#0b0f17', 0.46);
-    cardStart = heroStart;
-    cardEnd = heroMid;
-    summaryColor = resolved.summaryColor || primary;
+      cardAccent = '#1e56d9';
+      cardAccentBright = '#60a5fa';
+      graphStroke = '#0f399b';
+      graphFill = '#1e56d9';
+      uiAccent = '#0f399b';
+      uiAccentDark = '#09205e';
+      uiAccentSoft = '#edf3ff';
+      uiAccentBorder = '#b7cdfa';
+      headerLine = 'linear-gradient(90deg, #09205e 0%, #1e56d9 52%, #60a5fa 80%, #0f399b 100%)';
+      cardMakerColor = '#0f399b';
+      cardDividerLine = 'linear-gradient(90deg, #09205e 0%, #0f399b 46%, #3b76f6 78%, #1d56d8 100%)';
+      heroStart = '#091533';
+      heroEnd = '#0d2254';
+      heroMid = '#102d73';
+      cardStart = '#091533';
+      cardEnd = '#0f2863';
+      summaryColor = '#0b2c7a';
+    } else {
+      btnBg = `linear-gradient(135deg, ${darkTone} 0%, ${primary} 36%, ${sheenTone} 52%, ${primary} 70%, ${deepTone} 100%)`;
+      btnText = primaryYiq >= 165 ? '#111827' : '#ffffff';
+      btnBorder =
+        primaryYiq >= 165
+          ? '1.5px solid #111827'
+          : `1px solid ${hexAlpha(sheenTone, 0.42)}`;
+      btnShadow = `0 8px 22px ${hexAlpha(primary, 0.38)}, inset 0 1px 0 ${hexAlpha('#ffffff', 0.34)}`;
+
+      barBg = `linear-gradient(135deg, ${darkTone} 0%, ${sheenTone} 48%, ${primary} 100%)`;
+      barBgActive = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#ffffff', 0.42)} 50%, ${accent} 100%)`;
+      barGlow = hexAlpha(primary, 0.66);
+
+      pillBorderIdle = hexAlpha(primary, 0.6);
+      pillBgIdle = `linear-gradient(135deg, ${hexAlpha(darkTone, 0.08)} 0%, ${hexAlpha(primary, 0.13)} 100%)`;
+      pillTextIdle = '#1e293b';
+      pillBorder = primary;
+      pillBg = `linear-gradient(135deg, ${hexAlpha(primary, 0.14)} 0%, ${hexAlpha(sheenTone, 0.26)} 52%, ${hexAlpha(primary, 0.2)} 100%)`;
+      pillText = readableOnWhite(mixHex(primary, '#0f172a', 0.22));
+      pillShadow = `0 0 0 3px ${hexAlpha(primary, 0.24)}, 0 4px 12px ${hexAlpha(primary, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`;
+
+      pillUBg = `linear-gradient(135deg, #ffffff 0%, ${hexAlpha(primary, 0.1)} 100%)`;
+      pillUBorder = darkTone;
+      pillUText = '#0f172a';
+      pillUShadow = `0 3px 10px ${hexAlpha(primary, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
+
+      cardAccent = primary;
+      cardAccentBright = brightenForDark(accentChroma >= 20 ? accent : primary);
+      graphStroke = readableOnWhite(primary);
+      graphFill = primary;
+      uiAccent = readableOnWhite(primary);
+      uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+      uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
+      uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
+      headerLine = `linear-gradient(90deg, ${darkTone} 0%, ${primary} 38%, ${sheenTone} 70%, ${accent} 100%)`;
+      cardMakerColor = readableMakerOnWhite(primary);
+      cardDividerLine = `linear-gradient(90deg, ${darkTone} 0%, ${primary} 40%, ${sheenTone} 72%, ${deepTone} 100%)`;
+      heroStart = mixHex(primary, '#0b0f17', 0.72);
+      heroEnd = mixHex(primary, '#0b0f17', 0.58);
+      heroMid = mixHex(primary, '#0b0f17', 0.46);
+      cardStart = heroStart;
+      cardEnd = heroMid;
+      summaryColor = resolved.summaryColor || primary;
+    }
   } else if (finish === 'twotone' || finish === 'mirror') {
     // ツートン / ミラー質感：アンダーバーは左35%メイン×右65%アクセント、ボタンはベース背景＋アクセント枠＆光彩
     const isMirror = finish === 'mirror';
@@ -766,6 +834,15 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
     uiAccentSoft = mixHex(accent, '#ffffff', 0.91);
     uiAccentBorder = mixHex(accent, '#ffffff', 0.6);
+    headerLine = isMirror
+      ? `linear-gradient(90deg, ${mixHex(baseDarkEnd, '#475569', 0.35)} 0%, ${accent} 32%, ${activeAccent} 78%, ${accent} 100%)`
+      : `linear-gradient(90deg, ${isLightBase ? '#f8fafc' : primary} 0%, ${isLightBase ? '#e2e8f0' : primary} 35%, ${accent} 35%, ${accent} 100%)`;
+    cardMakerColor = readableMakerOnWhite(accent);
+    cardDividerLine = isMirror
+      ? `linear-gradient(90deg, ${primary} 0%, ${baseDarkEnd} 34%, ${accent} 62%, ${activeAccent} 100%)`
+      : isLightBase
+        ? `linear-gradient(90deg, #e2e8f0 0%, #cbd5e1 26%, ${accent} 56%, ${mixHex(accent, '#0f172a', 0.16)} 100%)`
+        : `linear-gradient(90deg, ${primary} 0%, ${primary} 36%, ${accent} 64%, ${accent} 100%)`;
 
     if (isLightBase) {
       heroStart = '#ffffff';
@@ -816,6 +893,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     uiAccentDark = mixHex(uiAccent, '#0f172a', 0.2);
     uiAccentSoft = mixHex(primary, '#ffffff', 0.91);
     uiAccentBorder = mixHex(primary, '#ffffff', 0.65);
+    headerLine = primaryYiq < 70 ? mixHex(primary, '#94a3b8', 0.36) : primary;
+    cardMakerColor = readableMakerOnWhite(primary);
+    cardDividerLine = primary;
     heroStart = mixHex(primary, '#0f172a', 0.36);
     heroEnd = mixHex(primary, '#0f172a', 0.24);
     heroMid = mixHex(primary, '#0f172a', 0.16);
@@ -862,6 +942,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     uiAccentDark = mixHex(uiAccent, '#0f172a', 0.2);
     uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
     uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
+    headerLine = primaryYiq < 55 ? mixHex(primary, '#94a3b8', 0.32) : primary;
+    cardMakerColor = readableMakerOnWhite(primary);
+    cardDividerLine = `linear-gradient(90deg, ${primary} 0%, ${mixHex(primary, accent, 0.35)} 100%)`;
 
     heroStart = mixHex(primary, '#0b0f17', 0.78);
     heroEnd = mixHex(primary, '#0b0f17', 0.66);
@@ -903,6 +986,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-ui-accent': uiAccent,
       '--v-ui-accent-soft': uiAccentSoft,
       '--v-ui-accent-border': uiAccentBorder,
+      '--v-header-line': headerLine,
+      '--card-maker-color': cardMakerColor,
+      '--card-divider-line': cardDividerLine,
       // 既存 CSS とのシームレス互換変数
       '--accent': uiAccent,
       '--accent-dark': uiAccentDark,
@@ -942,6 +1028,25 @@ export function buildInlinePillStyleAttr(bikeOrInput) {
     '--v-bar-bg',
     '--v-bar-bg-active',
     '--v-bar-glow',
+  ];
+  return keys.map((k) => `${k}:${cssVars[k]}`).join(';');
+}
+
+/**
+ * 車両管理ページの車両カード単体へ適用する個別カラー＆質感 CSS 変数文字列を生成
+ */
+export function buildManageCardStyleAttr(bikeOrInput) {
+  const { cssVars } = computeVehicleThemeTokens(bikeOrInput);
+  const keys = [
+    '--card-maker-color',
+    '--card-divider-line',
+    '--v-btn-bg',
+    '--v-btn-text',
+    '--v-btn-border',
+    '--v-btn-shadow',
+    '--v-ui-accent',
+    '--v-ui-accent-soft',
+    '--v-ui-accent-border',
   ];
   return keys.map((k) => `${k}:${cssVars[k]}`).join(';');
 }

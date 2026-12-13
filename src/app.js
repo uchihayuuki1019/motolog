@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=53';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=53';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=54';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=54';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=53';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=53';
+} from './services/offlineStore.js?v=54';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=54';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,19 +14,20 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=53';
-import { renderFuelChart } from './ui/chart.js?v=53';
-import { PhotoLightbox } from './ui/lightbox.js?v=53';
-import { ModalManager } from './ui/modals.js?v=53';
+} from './services/supabaseClient.js?v=54';
+import { renderFuelChart } from './ui/chart.js?v=54';
+import { PhotoLightbox } from './ui/lightbox.js?v=54';
+import { ModalManager } from './ui/modals.js?v=54';
 import {
   buildInlinePillStyleAttr,
+  buildManageCardStyleAttr,
   computeVehicleThemeTokens,
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=53';
+} from './utils/bikeKnowledge.js?v=54';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -47,7 +48,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=53';
+} from './utils/currency.js?v=54';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -55,8 +56,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=53';
-import { compressImageFile } from './utils/imageCompressor.js?v=53';
+} from './utils/fuelCalculator.js?v=54';
+import { compressImageFile } from './utils/imageCompressor.js?v=54';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -215,7 +216,7 @@ function applyThemeColor(bikeOrThemeInput) {
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', tokens.cssVars['--bg-hero-start']);
+    metaTheme.setAttribute('content', '#0f172a');
   }
 }
 
@@ -4444,8 +4445,10 @@ function buildManageVehicleCardHtml(bike) {
       ? `${(r.start_date || '').replace(/-/g, '/')} 〜 ${(r.end_date || '').replace(/-/g, '/')}`
       : '';
 
+  const manageCardStyleAttr = buildManageCardStyleAttr(bike);
+
   return `
-    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''}">
+    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''} ${isSelected ? 'is-selected-card' : ''}" style="${manageCardStyleAttr}">
       ${
         coverUrl
           ? `
@@ -4456,12 +4459,14 @@ function buildManageVehicleCardHtml(bike) {
       `
           : ''
       }
+      <div class="bike-manage-accent-bar" aria-hidden="true"></div>
       <div class="bike-manage-body">
         <div class="bike-manage-head">
           <div>
             ${bikeSubHeader ? `<div class="card-maker-label">${escapeHtml(bikeSubHeader)}</div>` : ''}
-            <h3 class="summary-bike-name">
-              ${escapeHtml(bike.name)}
+            <h3 class="summary-bike-name bike-manage-name-row">
+              <span>${escapeHtml(bike.name)}</span>
+              ${isSelected ? '<span class="bike-manage-selected-badge">選択中</span>' : ''}
             </h3>
             ${
               isBikeShared(bike) || bike.displacement_cc || bike.default_fuel_type
@@ -4478,8 +4483,8 @@ function buildManageVehicleCardHtml(bike) {
           <div class="bike-manage-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
             <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
-            <button type="button" class="btn ${isSelected ? 'btn-dark' : 'btn-primary'} btn-sm" data-open-bike="${escapeHtml(bike.id)}">
-              ${isSelected ? '選択中' : '選択'}
+            <button type="button" class="btn bike-manage-select-btn btn-sm ${isSelected ? 'is-selected' : ''}" data-open-bike="${escapeHtml(bike.id)}" aria-pressed="${isSelected ? 'true' : 'false'}">
+              選択
             </button>
           </div>
         </div>
