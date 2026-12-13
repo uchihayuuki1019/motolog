@@ -613,11 +613,12 @@ export function calculateOverallSummary(
 
 /**
  * trip_logs.spots JSONB 配列から以下を綺麗に分離する
- * - spots: 立ち寄りスポット
+ * - spots: 立ち寄りスポット・写真投稿（スポット名なしの写真のみ投稿も許可）
  * - expenses: 逐一記録された高速・駐車場代明細 (entry_type === 'expense')
  * - linkedFuels: 旅期間外の既存給油ログ連携 (entry_type === 'linked_fuel')
  * - tripOnlyFuels: 給油履歴に反映しない旅専用給油ログ (entry_type === 'trip_fuel')
  * - costOverrides: 上部タップで直接入力された合計金額の優先上書き (entry_type === 'cost_override')
+ * - distanceMeta: ODO未記録時に直接入力された総走行距離 (entry_type === 'distance_meta')
  */
 export function splitTripSpotsAndExpenses(trip) {
   let raw = trip?.spots;
@@ -635,12 +636,25 @@ export function splitTripSpotsAndExpenses(trip) {
   const seenLinkedIds = new Set();
   const tripOnlyFuels = [];
   const overrideByType = new Map();
+  let distanceMeta = null;
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'cost_override') {
+    if (item.entry_type === 'distance_meta') {
+      const distRaw = item.distance_km;
+      if (distRaw !== '' && distRaw != null && Number.isFinite(Number(distRaw))) {
+        distanceMeta = {
+          id: String(item.id || 'trip-distance-meta'),
+          entry_type: 'distance_meta',
+          distance_km: Math.max(0, Number(distRaw)),
+        };
+      }
+    } else if (item.entry_type === 'cost_override') {
       const cType =
-        item.cost_type === 'fuel' || item.cost_type === 'parking' || item.cost_type === 'toll'
+        item.cost_type === 'fuel' ||
+        item.cost_type === 'parking' ||
+        item.cost_type === 'toll' ||
+        item.cost_type === 'rental'
           ? item.cost_type
           : '';
       if (cType && item.amount !== '' && item.amount != null && Number.isFinite(Number(item.amount))) {
@@ -661,6 +675,9 @@ export function splitTripSpotsAndExpenses(trip) {
         date: String(item.date || trip?.start_date || '').trim(),
         label: String(item.label || '').trim(),
         amount,
+        author_id: String(item.author_id || '').trim(),
+        author_name: String(item.author_name || '').trim(),
+        created_at: String(item.created_at || '').trim(),
       });
     } else if (item.entry_type === 'linked_fuel') {
       const fid = String(item.fuel_log_id || '').trim();
@@ -688,14 +705,24 @@ export function splitTripSpotsAndExpenses(trip) {
         is_full_tank: item.is_full_tank !== false,
         fuel_type: String(item.fuel_type || '').trim(),
         memo: String(item.memo || '').trim(),
+        author_id: String(item.author_id || '').trim(),
+        author_name: String(item.author_name || '').trim(),
       });
-    } else if (String(item.place_name || '').trim()) {
-      spots.push({
-        id: String(item.id || ''),
-        place_name: String(item.place_name || '').trim(),
-        memo: String(item.memo || '').trim(),
-        photo_path: String(item.photo_path || '').trim(),
-      });
+    } else {
+      const place_name = String(item.place_name || '').trim();
+      const memo = String(item.memo || '').trim();
+      const photo_path = String(item.photo_path || '').trim();
+      if (place_name || memo || photo_path) {
+        spots.push({
+          id: String(item.id || ''),
+          place_name,
+          memo,
+          photo_path,
+          author_id: String(item.author_id || '').trim(),
+          author_name: String(item.author_name || '').trim(),
+          created_at: String(item.created_at || '').trim(),
+        });
+      }
     }
   }
 
@@ -704,6 +731,7 @@ export function splitTripSpotsAndExpenses(trip) {
     fuel: overrideByType.has('fuel') ? overrideByType.get('fuel').amount : null,
     toll: overrideByType.has('toll') ? overrideByType.get('toll').amount : null,
     parking: overrideByType.has('parking') ? overrideByType.get('parking').amount : null,
+    rental: overrideByType.has('rental') ? overrideByType.get('rental').amount : null,
   };
 
   return {
@@ -714,6 +742,8 @@ export function splitTripSpotsAndExpenses(trip) {
     tripOnlyFuels,
     costOverrides,
     costOverrideMap,
+    distanceMeta,
+    manualDistance: distanceMeta ? distanceMeta.distance_km : null,
   };
 }
 
@@ -733,7 +763,19 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     if (diff >= 0) days = diff + 1;
   }
 
-  // 出発・帰宅 ODO からの総走行距離
+  const {
+    spots,
+    expenses,
+    linkedFuels,
+    linkedFuelIds,
+    tripOnlyFuels,
+    costOverrides,
+    costOverrideMap,
+    distanceMeta,
+    manualDistance,
+  } = splitTripSpotsAndExpenses(trip);
+
+  // 出発・帰宅 ODO からの総走行距離（ODO未入力時は直接入力の走行距離を採用）
   const startOdo =
     trip?.start_odo !== '' && trip?.start_odo != null && Number.isFinite(Number(trip.start_odo))
       ? Number(trip.start_odo)
@@ -742,11 +784,18 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     trip?.end_odo !== '' && trip?.end_odo != null && Number.isFinite(Number(trip.end_odo))
       ? Number(trip.end_odo)
       : null;
-  const tripDistance =
+  const odoDistance =
     startOdo != null && endOdo != null && endOdo >= startOdo ? endOdo - startOdo : null;
+  let tripDistance = null;
+  let distanceMode = 'none';
+  if (odoDistance != null) {
+    tripDistance = odoDistance;
+    distanceMode = 'odo';
+  } else if (manualDistance != null && manualDistance >= 0) {
+    tripDistance = manualDistance;
+    distanceMode = 'manual';
+  }
 
-  const { spots, expenses, linkedFuels, linkedFuelIds, tripOnlyFuels, costOverrides, costOverrideMap } =
-    splitTripSpotsAndExpenses(trip);
   const linkedFuelIdSet = new Set(linkedFuelIds);
 
   // 期間中の給油ログ自動抽出 ＋ 期間外の手動連携給油ログ統合
@@ -856,7 +905,23 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     : parkingExpenses.length > 0
       ? parkingFromItems
       : Math.max(0, Number(trip?.parking_cost) || 0);
-  const tripTotalCost = tripFuelCost + tollCost + parkingCost;
+
+  // レンタル車両の場合はレンタル基本料金も旅の総費用に含める（上書き可）
+  const isRentalBike = bike?.ownership_type === 'rental';
+  const rawBaseRental = bike?.rental_info?.base_fee;
+  const baseRentalFee =
+    isRentalBike && rawBaseRental !== '' && rawBaseRental != null && Number.isFinite(Number(rawBaseRental))
+      ? Math.max(0, Number(rawBaseRental))
+      : 0;
+  const hasRentalOverride = costOverrideMap.rental != null;
+  const rentalOverrideAmount = hasRentalOverride ? costOverrideMap.rental : null;
+  const rentalFee = isRentalBike
+    ? hasRentalOverride
+      ? rentalOverrideAmount
+      : baseRentalFee
+    : 0;
+
+  const tripTotalCost = tripFuelCost + tollCost + parkingCost + rentalFee;
   const costPerKm =
     tripDistance != null && tripDistance > 0 && tripTotalCost > 0
       ? tripTotalCost / tripDistance
@@ -869,6 +934,9 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     startOdo,
     endOdo,
     tripDistance,
+    distanceMode,
+    distanceMeta,
+    manualDistance,
     tripFuelLogs,
     tripFuelCount,
     tripFuelLiters,
@@ -890,6 +958,11 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     hasParkingOverride,
     tollOverrideAmount,
     parkingOverrideAmount,
+    isRentalBike,
+    baseRentalFee,
+    hasRentalOverride,
+    rentalOverrideAmount,
+    rentalFee,
     costOverrides,
     costOverrideMap,
     tollItemCount: tollExpenses.length,

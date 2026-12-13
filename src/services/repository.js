@@ -768,12 +768,26 @@ function normalizeTripSpots(list) {
   const result = [];
   const seenLinkedFuelIds = new Set();
   const costOverrideByType = new Map();
+  let distanceMeta = null;
   for (const item of src) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'cost_override') {
-      const cType = item.cost_type === 'fuel' || item.cost_type === 'parking' || item.cost_type === 'toll'
-        ? item.cost_type
-        : '';
+    if (item.entry_type === 'distance_meta') {
+      const distRaw = item.distance_km;
+      if (distRaw !== '' && distRaw != null && Number.isFinite(Number(distRaw))) {
+        distanceMeta = {
+          id: String(item.id || 'trip-distance-meta'),
+          entry_type: 'distance_meta',
+          distance_km: Math.max(0, Number(distRaw)),
+        };
+      }
+    } else if (item.entry_type === 'cost_override') {
+      const cType =
+        item.cost_type === 'fuel' ||
+        item.cost_type === 'parking' ||
+        item.cost_type === 'toll' ||
+        item.cost_type === 'rental'
+          ? item.cost_type
+          : '';
       if (cType && item.amount !== '' && item.amount != null && Number.isFinite(Number(item.amount))) {
         costOverrideByType.set(cType, {
           id: String(item.id || `cost-override-${cType}`),
@@ -786,14 +800,21 @@ function normalizeTripSpots(list) {
       const amount = Math.max(0, Number(item.amount) || 0);
       const expense_type = item.expense_type === 'parking' ? 'parking' : 'toll';
       const dateRaw = String(item.date || '').trim();
-      result.push({
+      const entry = {
         id: String(item.id || generateId()),
         entry_type: 'expense',
         expense_type,
         date: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '',
         label: String(item.label || '').trim(),
         amount,
-      });
+      };
+      const authorId = String(item.author_id || '').trim();
+      const authorName = String(item.author_name || '').trim();
+      const createdAt = String(item.created_at || '').trim();
+      if (authorId) entry.author_id = authorId;
+      if (authorName) entry.author_name = authorName;
+      if (createdAt) entry.created_at = createdAt;
+      result.push(entry);
     } else if (item.entry_type === 'linked_fuel') {
       const fid = String(item.fuel_log_id || '').trim();
       if (fid && !seenLinkedFuelIds.has(fid)) {
@@ -811,7 +832,7 @@ function normalizeTripSpots(list) {
         odoRaw !== '' && odoRaw != null && Number.isFinite(Number(odoRaw))
           ? Math.max(0, Number(odoRaw))
           : null;
-      result.push({
+      const entry = {
         id: String(item.id || generateId()),
         entry_type: 'trip_fuel',
         recorded_at: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : dateRaw.slice(0, 10),
@@ -821,21 +842,38 @@ function normalizeTripSpots(list) {
         is_full_tank: item.is_full_tank !== false,
         fuel_type: String(item.fuel_type || '').trim(),
         memo: String(item.memo || '').trim(),
-      });
+      };
+      const authorId = String(item.author_id || '').trim();
+      const authorName = String(item.author_name || '').trim();
+      if (authorId) entry.author_id = authorId;
+      if (authorName) entry.author_name = authorName;
+      result.push(entry);
     } else {
       const place_name = String(item.place_name || '').trim();
-      if (place_name.length > 0) {
-        result.push({
+      const memo = String(item.memo || '').trim();
+      const photo_path = String(item.photo_path || '').trim();
+      if (place_name.length > 0 || memo.length > 0 || photo_path.length > 0) {
+        const entry = {
           id: String(item.id || generateId()),
           place_name,
-          memo: String(item.memo || '').trim(),
-          photo_path: String(item.photo_path || '').trim(),
-        });
+          memo,
+          photo_path,
+        };
+        const authorId = String(item.author_id || '').trim();
+        const authorName = String(item.author_name || '').trim();
+        const createdAt = String(item.created_at || '').trim();
+        if (authorId) entry.author_id = authorId;
+        if (authorName) entry.author_name = authorName;
+        if (createdAt) entry.created_at = createdAt;
+        result.push(entry);
       }
     }
   }
   for (const ov of costOverrideByType.values()) {
     result.push(ov);
+  }
+  if (distanceMeta) {
+    result.push(distanceMeta);
   }
   return result;
 }
@@ -928,6 +966,32 @@ function isMissingSharingTableError(error) {
   const code = String(error?.code || '');
   return (
     /bike_members|bike_invites|create_bike_invite|join_bike_by_invite_code/i.test(msg) &&
+    (code === '42P01' ||
+      code === '42883' ||
+      code === 'PGRST202' ||
+      code === 'PGRST205' ||
+      /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+function isMissingProfilesTableError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /profiles/i.test(msg) &&
+    (code === '42P01' ||
+      code === '42883' ||
+      code === 'PGRST202' ||
+      code === 'PGRST205' ||
+      /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+function isMissingTripSharingTableError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /trip_members|trip_invites|create_trip_invite|join_trip_by_invite_code/i.test(msg) &&
     (code === '42P01' ||
       code === '42883' ||
       code === 'PGRST202' ||
@@ -1057,15 +1121,28 @@ export class MotoRepository {
         maintenanceLogs: db.maintenance_logs || [],
         tripLogs: db.trip_logs || [],
         bikeMembers: db.bike_members || [],
+        profiles: db.profiles || [],
+        tripMembers: db.trip_members || [],
         tripTableMissing: false,
         sharingTableMissing: false,
+        profilesTableMissing: false,
+        tripSharingTableMissing: false,
       };
     }
 
     const client = await getSupabaseClient();
     const userId = this.user.id;
 
-    const [settingsRes, bikesResInitial, fuelRes, maintRes, tripRes, membersRes] = await Promise.all([
+    const [
+      settingsRes,
+      bikesResInitial,
+      fuelRes,
+      maintRes,
+      tripRes,
+      membersRes,
+      profilesRes,
+      tripMembersRes,
+    ] = await Promise.all([
       client.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
       client
         .from('bikes')
@@ -1076,6 +1153,8 @@ export class MotoRepository {
       client.from('maintenance_logs').select('*').order('recorded_at', { ascending: false }),
       client.from('trip_logs').select('*').order('start_date', { ascending: false }),
       client.from('bike_members').select('*').order('created_at', { ascending: true }),
+      client.from('profiles').select('*'),
+      client.from('trip_members').select('*').order('created_at', { ascending: true }),
     ]);
 
     let bikesRes = bikesResInitial;
@@ -1115,6 +1194,32 @@ export class MotoRepository {
       bikeMembers = membersRes.data || [];
     }
 
+    // profiles テーブル作成 SQL 未実行時の安全フォールバック
+    let profiles = [];
+    let profilesTableMissing = false;
+    if (profilesRes.error) {
+      if (isMissingProfilesTableError(profilesRes.error)) {
+        profilesTableMissing = true;
+      } else {
+        throw profilesRes.error;
+      }
+    } else {
+      profiles = profilesRes.data || [];
+    }
+
+    // trip_members テーブル作成 SQL 未実行時の安全フォールバック
+    let tripMembers = [];
+    let tripSharingTableMissing = false;
+    if (tripMembersRes.error) {
+      if (isMissingTripSharingTableError(tripMembersRes.error)) {
+        tripSharingTableMissing = true;
+      } else {
+        throw tripMembersRes.error;
+      }
+    } else {
+      tripMembers = tripMembersRes.data || [];
+    }
+
     const cached = loadCachedSettings();
     const settings = settingsRes.data
       ? {
@@ -1134,8 +1239,12 @@ export class MotoRepository {
       maintenanceLogs: maintRes.data || [],
       tripLogs,
       bikeMembers,
+      profiles,
+      tripMembers,
       tripTableMissing,
       sharingTableMissing,
+      profilesTableMissing,
+      tripSharingTableMissing,
     };
   }
 
@@ -2276,6 +2385,249 @@ export class MotoRepository {
     return data;
   }
 
+  // --- User Profiles (ニックネーム＆プロフィール写真) ---
+  async uploadUserAvatar(compressedPhoto) {
+    if (!compressedPhoto) return '';
+    if (!this.isSupabase()) {
+      return compressedPhoto.dataUrl;
+    }
+    const client = await getSupabaseClient();
+    const path = `avatars/${this.user.id}/${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}.jpg`;
+
+    const { error } = await client.storage
+      .from(APP_CONFIG.STORAGE_BUCKET)
+      .upload(path, compressedPhoto.blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (error) {
+      throw new Error(`プロフィール写真のアップロードに失敗しました: ${error.message}`);
+    }
+    return path;
+  }
+
+  async saveUserProfile({
+    nickname = '',
+    newCompressedAvatar = null,
+    removeAvatar = false,
+    existingAvatarUrl = '',
+  } = {}) {
+    const cleanNickname = String(nickname || '').trim().slice(0, 40);
+    let nextAvatarUrl = String(existingAvatarUrl || '').trim();
+    let uploadedAvatarPath = '';
+    let shouldDeleteOldAvatar = false;
+
+    if (newCompressedAvatar) {
+      uploadedAvatarPath = await this.uploadUserAvatar(newCompressedAvatar);
+      nextAvatarUrl = uploadedAvatarPath;
+      if (existingAvatarUrl) shouldDeleteOldAvatar = true;
+    } else if (removeAvatar) {
+      nextAvatarUrl = '';
+      if (existingAvatarUrl) shouldDeleteOldAvatar = true;
+    }
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.profiles)) db.profiles = [];
+      const userId = 'demo-user';
+      const nowIso = new Date().toISOString();
+      const idx = db.profiles.findIndex((p) => String(p.id) === userId);
+      const record = {
+        id: userId,
+        nickname: cleanNickname,
+        avatar_url: nextAvatarUrl,
+        email: 'demo@motolog.local',
+        created_at: idx >= 0 ? db.profiles[idx].created_at : nowIso,
+        updated_at: nowIso,
+      };
+      if (idx >= 0) db.profiles[idx] = record;
+      else db.profiles.push(record);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('profiles');
+      return record;
+    }
+
+    const client = await getSupabaseClient();
+    const payload = {
+      id: this.user.id,
+      nickname: cleanNickname,
+      avatar_url: nextAvatarUrl,
+      email: String(this.user.email || '').trim(),
+    };
+
+    const { data, error } = await client
+      .from('profiles')
+      .upsert(payload, { onConflict: 'id' })
+      .select()
+      .single();
+
+    if (error) {
+      if (uploadedAvatarPath && !uploadedAvatarPath.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedAvatarPath]);
+      }
+      if (isMissingProfilesTableError(error)) {
+        throw new Error(
+          'プロフィール機能のデータベース設定が未適用です。Supabase の SQL Editor で add_profiles_and_trip_sharing.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+
+    if (
+      shouldDeleteOldAvatar &&
+      existingAvatarUrl &&
+      !existingAvatarUrl.startsWith('data:') &&
+      !existingAvatarUrl.startsWith('http')
+    ) {
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingAvatarUrl]);
+    }
+    return data;
+  }
+
+  // --- Trip Sharing (旅・ツーリング招待コード＆共同編集メンバー管理) ---
+  async getTripSharingInfo(tripId, isOwner = true) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const members = (db.trip_members || []).filter((m) => String(m.trip_id) === String(tripId));
+      const invite = isOwner
+        ? (db.trip_invites || []).find((inv) => String(inv.trip_id) === String(tripId)) || null
+        : null;
+      return { members, invite, missingTable: false };
+    }
+
+    const client = await getSupabaseClient();
+    const [membersRes, inviteRes] = await Promise.all([
+      client
+        .from('trip_members')
+        .select('*')
+        .eq('trip_id', tripId)
+        .order('created_at', { ascending: true }),
+      isOwner
+        ? client.from('trip_invites').select('*').eq('trip_id', tripId).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+
+    if (
+      (membersRes.error && isMissingTripSharingTableError(membersRes.error)) ||
+      (inviteRes.error && isMissingTripSharingTableError(inviteRes.error))
+    ) {
+      return { members: [], invite: null, missingTable: true };
+    }
+    if (membersRes.error) throw membersRes.error;
+    if (inviteRes.error) throw inviteRes.error;
+
+    return {
+      members: membersRes.data || [],
+      invite: inviteRes.data || null,
+      missingTable: false,
+    };
+  }
+
+  async createTripInvite(tripId, expiresHours = 168) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_invites)) db.trip_invites = [];
+      const code = generateInviteCode6();
+      const expiresAt = new Date(Date.now() + expiresHours * 3600 * 1000).toISOString();
+      const next = {
+        id: generateId(),
+        trip_id: tripId,
+        created_by: 'demo-user',
+        code,
+        expires_at: expiresAt,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.trip_invites = [
+        ...db.trip_invites.filter((inv) => String(inv.trip_id) !== String(tripId)),
+        next,
+      ];
+      writeDemoDb(db);
+      return next;
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('create_trip_invite', {
+      p_trip_id: tripId,
+      p_expires_hours: expiresHours,
+    });
+    if (error) {
+      if (isMissingTripSharingTableError(error)) {
+        throw new Error(
+          '旅の共有機能のデータベース設定が未適用です。Supabase の SQL Editor で add_profiles_and_trip_sharing.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  async revokeTripInvite(tripId) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.trip_invites = (db.trip_invites || []).filter((inv) => String(inv.trip_id) !== String(tripId));
+      writeDemoDb(db);
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const { error } = await client.from('trip_invites').delete().eq('trip_id', tripId);
+    if (error) throw error;
+  }
+
+  async removeTripMember(memberRowId) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.trip_members = (db.trip_members || []).filter((m) => String(m.id) !== String(memberRowId));
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_members');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const { error } = await client.from('trip_members').delete().eq('id', memberRowId);
+    if (error) throw error;
+  }
+
+  async joinTripByInviteCode(rawCode) {
+    const normalized = String(rawCode || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (normalized.length !== 6) {
+      throw new Error('6桁の英数字招待コードを入力してください');
+    }
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const inv = (db.trip_invites || []).find((i) => i.code === normalized);
+      if (!inv) {
+        throw new Error(
+          'ローカルデモでは他ユーザーとの旅の共有はできません。Supabase ログイン後に招待コードを入力してください。'
+        );
+      }
+      const trip = (db.trip_logs || []).find((t) => t.id === inv.trip_id);
+      return { status: 'already_owner', trip_id: inv.trip_id, trip_title: trip?.title || '旅の記録' };
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('join_trip_by_invite_code', {
+      p_code: normalized,
+    });
+    if (error) {
+      if (isMissingTripSharingTableError(error)) {
+        throw new Error(
+          '旅の共有機能のデータベース設定が未適用です。Supabase の SQL Editor で add_profiles_and_trip_sharing.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
+
   /**
    * リアルタイム購読（Supabase Realtime または デモ用 BroadcastChannel）
    */
@@ -2317,8 +2669,16 @@ export class MotoRepository {
       }
     );
 
-    // 車両・給油・整備・旅・共有メンバーは RLS により「自分＋共有車両」のみ安全に配信される
-    const sharedTables = ['bikes', 'fuel_logs', 'maintenance_logs', 'trip_logs', 'bike_members'];
+    // 車両・給油・整備・旅・共有メンバー・プロフィールは RLS により安全に配信される
+    const sharedTables = [
+      'bikes',
+      'fuel_logs',
+      'maintenance_logs',
+      'trip_logs',
+      'bike_members',
+      'trip_members',
+      'profiles',
+    ];
     for (const table of sharedTables) {
       channel.on(
         'postgres_changes',

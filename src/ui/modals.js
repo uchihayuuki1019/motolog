@@ -24,8 +24,28 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=37';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=38';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
+
+function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
+  const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
+  const avatarUrl = String(profile?.avatarUrl || '').trim();
+  const initial = String(profile?.initial || name.slice(0, 1) || '?').toUpperCase();
+  if (avatarUrl) {
+    return `<span class="user-avatar ${sizeClass}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" /></span>`;
+  }
+  return `<span class="user-avatar ${sizeClass} is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
+}
+
+function fallbackDisplayFromEmail(email, userId = '') {
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail.includes('@')) {
+    const local = cleanEmail.split('@')[0].trim();
+    if (local) return local;
+  }
+  if (cleanEmail) return cleanEmail;
+  return userId ? `ユーザー (${String(userId).slice(0, 6)})` : 'メンバー';
+}
 
 /**
  * ボトムシート型モーダルマネージャー
@@ -3494,6 +3514,7 @@ export class ModalManager {
     bikes = [],
     defaultBikeId = '',
     trip = null,
+    isOwner = true,
     getOdoCandidates = null,
     onSave,
     onDelete,
@@ -3512,23 +3533,35 @@ export class ModalManager {
     const initialEndDate = isEdit
       ? trip?.end_date || ''
       : initialRental?.end_date || '';
+    const existingTripMeta = trip ? splitTripSpotsAndExpenses(trip) : null;
+    const existingManualDistance = existingTripMeta?.manualDistance ?? null;
+    let distanceMode =
+      isEdit &&
+      existingManualDistance != null &&
+      trip?.start_odo == null &&
+      trip?.end_odo == null
+        ? 'manual'
+        : 'odo';
+    const initialManualDistance =
+      existingManualDistance != null
+        ? existingManualDistance
+        : trip?.start_odo != null &&
+            trip?.end_odo != null &&
+            Number(trip.end_odo) >= Number(trip.start_odo)
+          ? Number((Number(trip.end_odo) - Number(trip.start_odo)).toFixed(1))
+          : '';
     let isSubmitting = false;
 
     const vehicleOptionsHtml = bikes
-      .map((b) => {
-        const icon = b.ownership_type === 'rental' ? '🔑 ' : b.vehicle_type === 'car' ? '🚗 ' : '🏍️ ';
-        const makerPrefix =
-          b.manufacturer && !b.name.toLowerCase().startsWith(b.manufacturer.toLowerCase())
-            ? `${b.manufacturer} `
-            : '';
-        const currLabel = getCurrencyMeta(b.currency).symbol;
-        return `<option value="${escapeHtml(b.id)}" ${b.id === initialBikeId ? 'selected' : ''}>${icon}${escapeHtml(makerPrefix + b.name)}（${currLabel}）</option>`;
-      })
+      .map(
+        (b) =>
+          `<option value="${escapeHtml(b.id)}" ${b.id === initialBikeId ? 'selected' : ''}>${escapeHtml(b.name)}</option>`
+      )
       .join('');
 
     this._openShell({
       title: isEdit ? '旅・お出かけ記録を編集' : '新しい旅・お出かけを記録',
-      subtitle: 'タイトルと開始日だけで作成OK（ODOは空欄でも登録可）。高速・駐車代は詳細ページで記録できます',
+      subtitle: '高速・駐車代や思い出の写真は詳細ページで記録・共有できます',
       bodyHtml: `
         <form id="trip-form" class="form-stack">
           <div class="field">
@@ -3552,52 +3585,71 @@ export class ModalManager {
                 value="${escapeHtml(initialStartDate)}" />
             </div>
             <div class="field">
-              <label for="trip-end-date">
-                終了日
-                <span class="field-hint">任意・未定可</span>
-              </label>
+              <label for="trip-end-date">終了日</label>
               <input id="trip-end-date" name="end_date" type="date"
                 value="${escapeHtml(initialEndDate)}" />
             </div>
           </div>
 
           <div class="form-section-box">
-            <div class="form-section-title">🛣️ 走行距離（任意・日付からODO自動プリセット＆ワンタップ選択）</div>
+            <div class="form-section-title">🛣️ 走行距離</div>
 
-            <div class="field">
-              <label for="trip-start-odo">
-                出発時 ODO (km)
-                <span class="field-hint" id="trip-start-odo-hint">任意・忘れた場合は空欄OK</span>
+            <div class="segment-group" role="radiogroup" aria-label="走行距離の入力方式" style="margin-bottom:10px;">
+              <label class="segment-option">
+                <input type="radio" name="distance_mode" value="odo" ${distanceMode === 'odo' ? 'checked' : ''} />
+                <span>ODOで入力</span>
               </label>
-              <input id="trip-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
-                placeholder="未入力でも保存できます"
-                value="${trip?.start_odo ?? ''}" />
-              <div class="quick-chip-row is-compact" id="trip-start-odo-chips"></div>
+              <label class="segment-option">
+                <input type="radio" name="distance_mode" value="manual" ${distanceMode === 'manual' ? 'checked' : ''} />
+                <span>走行距離で入力</span>
+              </label>
             </div>
 
-            <div class="field">
-              <label for="trip-end-odo">
-                帰宅時 ODO (km)
-                <span class="field-hint" id="trip-end-odo-hint">任意・帰宅後に追記OK</span>
-              </label>
-              <input id="trip-end-odo" name="end_odo" type="number" inputmode="decimal" min="0" step="0.1"
-                placeholder="帰宅後に追記できます"
-                value="${trip?.end_odo ?? ''}" />
-              <div class="quick-chip-row is-compact" id="trip-end-odo-chips"></div>
+            <div id="trip-distance-odo-panel" class="form-stack" ${distanceMode === 'odo' ? '' : 'hidden'}>
+              <div class="field">
+                <label for="trip-start-odo">
+                  出発時 ODO (km)
+                  <span class="field-hint" id="trip-start-odo-hint"></span>
+                </label>
+                <input id="trip-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                  placeholder="例: 12450"
+                  value="${trip?.start_odo ?? ''}" />
+                <div class="quick-chip-row is-compact" id="trip-start-odo-chips"></div>
+              </div>
+
+              <div class="field">
+                <label for="trip-end-odo">
+                  帰宅時 ODO (km)
+                  <span class="field-hint" id="trip-end-odo-hint"></span>
+                </label>
+                <input id="trip-end-odo" name="end_odo" type="number" inputmode="decimal" min="0" step="0.1"
+                  placeholder="例: 12680"
+                  value="${trip?.end_odo ?? ''}" />
+                <div class="quick-chip-row is-compact" id="trip-end-odo-chips"></div>
+              </div>
+
+              <div class="live-preview-box" id="trip-distance-preview" hidden></div>
             </div>
 
-            <div class="live-preview-box" id="trip-distance-preview" hidden></div>
+            <div id="trip-distance-manual-panel" class="form-stack" ${distanceMode === 'manual' ? '' : 'hidden'}>
+              <div class="field">
+                <label for="trip-manual-distance">総走行距離 (km)</label>
+                <input id="trip-manual-distance" name="manual_distance" type="number" inputmode="decimal" min="0" step="0.1"
+                  placeholder="例: 230.5"
+                  value="${initialManualDistance}" />
+              </div>
+            </div>
           </div>
 
           <div class="field">
-            <label for="trip-route-url">Google マップ等のルート URL（任意）</label>
+            <label for="trip-route-url">Google マップ等のルート URL</label>
             <input id="trip-route-url" name="route_url" type="url" maxlength="500"
               placeholder="https://maps.app.goo.gl/..."
               value="${escapeHtml(trip?.route_url || '')}" />
           </div>
 
           <div class="field">
-            <label for="trip-memo">旅の総括メモ（任意）</label>
+            <label for="trip-memo">旅の総括メモ</label>
             <textarea id="trip-memo" name="memo" rows="3" maxlength="500"
               placeholder="走ったルート・天候・路面状況・おいしかったお店など">${escapeHtml(trip?.memo || '')}</textarea>
           </div>
@@ -3605,7 +3657,7 @@ export class ModalManager {
           <div class="form-error" id="trip-form-error" hidden></div>
 
           <div class="form-actions">
-            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="trip-delete-btn">削除</button>` : ''}
+            ${isEdit && isOwner ? `<button type="button" class="btn btn-danger-ghost" id="trip-delete-btn">削除</button>` : ''}
             <button type="submit" class="btn btn-primary btn-grow" id="trip-submit-btn">
               ${isEdit ? '変更を保存' : '旅を記録する'}
             </button>
@@ -3619,6 +3671,9 @@ export class ModalManager {
         const endDateEl = root.querySelector('#trip-end-date');
         const startOdoEl = root.querySelector('#trip-start-odo');
         const endOdoEl = root.querySelector('#trip-end-odo');
+        const manualDistEl = root.querySelector('#trip-manual-distance');
+        const odoPanelEl = root.querySelector('#trip-distance-odo-panel');
+        const manualPanelEl = root.querySelector('#trip-distance-manual-panel');
         const startHintEl = root.querySelector('#trip-start-odo-hint');
         const endHintEl = root.querySelector('#trip-end-odo-hint');
         const startChipsBox = root.querySelector('#trip-start-odo-chips');
@@ -3630,6 +3685,25 @@ export class ModalManager {
         let userEditedStartOdo = isEdit && trip?.start_odo != null;
         let userEditedEndOdo = isEdit && trip?.end_odo != null;
         let userEditedDates = isEdit;
+
+        const syncDistanceModePanels = () => {
+          if (odoPanelEl) odoPanelEl.hidden = distanceMode !== 'odo';
+          if (manualPanelEl) manualPanelEl.hidden = distanceMode !== 'manual';
+          if (distanceMode === 'manual' && manualDistEl && !manualDistEl.value) {
+            const s = startOdoEl.value !== '' ? Number(startOdoEl.value) : null;
+            const e = endOdoEl.value !== '' ? Number(endOdoEl.value) : null;
+            if (s != null && e != null && Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+              manualDistEl.value = String(Number((e - s).toFixed(1)));
+            }
+          }
+        };
+
+        form.querySelectorAll('input[name="distance_mode"]').forEach((radio) => {
+          radio.addEventListener('change', () => {
+            distanceMode = radio.value === 'manual' ? 'manual' : 'odo';
+            syncDistanceModePanels();
+          });
+        });
 
         const updateDistancePreview = () => {
           const s = startOdoEl.value !== '' ? Number(startOdoEl.value) : null;
@@ -3677,7 +3751,7 @@ export class ModalManager {
               startHintEl.textContent = `自動: ${startRes.suggestedReason}`;
             }
           } else if (startHintEl && !startOdoEl.value) {
-            startHintEl.textContent = '任意・忘れた場合は空欄OK';
+            startHintEl.textContent = '';
           }
 
           const endQueryDate = endDateEl.value || startDateEl.value;
@@ -3688,8 +3762,6 @@ export class ModalManager {
             hasExactDateMatch: false,
           };
 
-          // 帰宅時ODOは「終了日が入力されている」かつ「同日一致（返却ODOや同日給油等）または出発ODOより大きい候補がある」ときだけ自動プリセット
-          // → 旅の出発時（終了日空欄）には無理に埋めず、後からまとめて入力時＆帰宅後に終了日を入れた時だけ自動セット！
           const startNum = startOdoEl.value !== '' ? Number(startOdoEl.value) : null;
           const canAutoFillEnd =
             allowAutoEnd &&
@@ -3705,7 +3777,7 @@ export class ModalManager {
               endHintEl.textContent = `自動: ${endRes.suggestedReason}`;
             }
           } else if (endHintEl && !endOdoEl.value) {
-            endHintEl.textContent = '任意・帰宅後に追記OK';
+            endHintEl.textContent = '';
           }
 
           renderOdoChipRow(startChipsBox, startRes.chips, startOdoEl.value, (val) => {
@@ -3750,14 +3822,17 @@ export class ModalManager {
 
         startOdoEl.addEventListener('input', () => {
           userEditedStartOdo = true;
+          if (startHintEl) startHintEl.textContent = '';
           refreshTripOdoCandidates();
         });
         endOdoEl.addEventListener('input', () => {
           userEditedEndOdo = true;
+          if (endHintEl) endHintEl.textContent = '';
           refreshTripOdoCandidates();
         });
 
-        refreshTripOdoCandidates({ allowAutoStart: !isEdit, allowAutoEnd: !isEdit });
+        syncDistanceModePanels();
+        refreshTripOdoCandidates({ allowAutoStart: !isEdit && distanceMode === 'odo', allowAutoEnd: !isEdit && distanceMode === 'odo' });
 
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -3766,10 +3841,6 @@ export class ModalManager {
           const fd = new FormData(form);
           const startDate = String(fd.get('start_date') || '').trim();
           const endDate = String(fd.get('end_date') || '').trim();
-          const startOdoRaw = fd.get('start_odo');
-          const endOdoRaw = fd.get('end_odo');
-          const startOdo = startOdoRaw !== '' && startOdoRaw != null ? Number(startOdoRaw) : null;
-          const endOdo = endOdoRaw !== '' && endOdoRaw != null ? Number(endOdoRaw) : null;
           const routeUrl = String(fd.get('route_url') || '').trim();
 
           if (!String(fd.get('title') || '').trim()) {
@@ -3782,21 +3853,8 @@ export class ModalManager {
             errEl.hidden = false;
             return;
           }
-          if (startOdo != null && (!Number.isFinite(startOdo) || startOdo < 0)) {
-            errEl.textContent = '出発時 ODO は 0 以上の数値を入力してください。';
-            errEl.hidden = false;
-            return;
-          }
           if (startDate && endDate && endDate < startDate) {
             errEl.textContent = '終了日は開始日以降の日付を指定してください。';
-            errEl.hidden = false;
-            return;
-          }
-          if (endOdo != null && (!Number.isFinite(endOdo) || endOdo < 0 || (startOdo != null && endOdo < startOdo))) {
-            errEl.textContent =
-              startOdo != null
-                ? '帰宅時 ODO は出発時 ODO 以上の値を入力してください。'
-                : '帰宅時 ODO は 0 以上の数値を入力してください。';
             errEl.hidden = false;
             return;
           }
@@ -3804,6 +3862,52 @@ export class ModalManager {
             errEl.textContent = 'ルート URL は http:// または https:// で始まるURLを入力してください。';
             errEl.hidden = false;
             return;
+          }
+
+          let startOdo = null;
+          let endOdo = null;
+          const existingNonDistanceSpots = (Array.isArray(trip?.spots) ? trip.spots : []).filter(
+            (item) => item?.entry_type !== 'distance_meta'
+          );
+          let nextSpots = [...existingNonDistanceSpots];
+
+          if (distanceMode === 'manual') {
+            const manualRaw = String(fd.get('manual_distance') || '').trim();
+            if (manualRaw !== '') {
+              const manualVal = Number(manualRaw);
+              if (!Number.isFinite(manualVal) || manualVal < 0) {
+                errEl.textContent = '総走行距離は 0 以上の数値を入力してください。';
+                errEl.hidden = false;
+                return;
+              }
+              nextSpots.push({
+                id: 'trip-distance-meta',
+                entry_type: 'distance_meta',
+                distance_km: manualVal,
+              });
+            }
+          } else {
+            const startOdoRaw = fd.get('start_odo');
+            const endOdoRaw = fd.get('end_odo');
+            startOdo = startOdoRaw !== '' && startOdoRaw != null ? Number(startOdoRaw) : null;
+            endOdo = endOdoRaw !== '' && endOdoRaw != null ? Number(endOdoRaw) : null;
+
+            if (startOdo != null && (!Number.isFinite(startOdo) || startOdo < 0)) {
+              errEl.textContent = '出発時 ODO は 0 以上の数値を入力してください。';
+              errEl.hidden = false;
+              return;
+            }
+            if (
+              endOdo != null &&
+              (!Number.isFinite(endOdo) || endOdo < 0 || (startOdo != null && endOdo < startOdo))
+            ) {
+              errEl.textContent =
+                startOdo != null
+                  ? '帰宅時 ODO は出発時 ODO 以上の値を入力してください。'
+                  : '帰宅時 ODO は 0 以上の数値を入力してください。';
+              errEl.hidden = false;
+              return;
+            }
           }
 
           const payload = {
@@ -3814,11 +3918,10 @@ export class ModalManager {
             start_odo: startOdo,
             end_odo: endOdo,
             route_url: routeUrl,
-            // 高速・駐車場代は詳細ページで逐一記録するため既存値を保持
             toll_cost: Number(trip?.toll_cost) || 0,
             parking_cost: Number(trip?.parking_cost) || 0,
             memo: String(fd.get('memo') || '').trim(),
-            spots: Array.isArray(trip?.spots) ? trip.spots : [],
+            spots: nextSpots,
           };
 
           isSubmitting = true;
@@ -3856,7 +3959,7 @@ export class ModalManager {
   }
 
   /**
-   * 旅の「高速・有料」「駐車場代」合計金額を直接入力・編集するモーダル
+   * 旅の「ガソリン代」「高速・有料」「駐車場代」「レンタル料金」合計金額を直接入力・編集するモーダル
    */
   openTripCostTotalModal({
     trip,
@@ -3871,14 +3974,34 @@ export class ModalManager {
   }) {
     const isFuel = expenseType === 'fuel';
     const isParking = expenseType === 'parking';
+    const isRental = expenseType === 'rental';
     const curr = CURRENCIES[bike?.currency] || CURRENCIES.JPY;
-    const icon = isFuel ? '⛽' : isParking ? '🅿️' : '🛣️';
-    const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
-    const sampleVal = isFuel ? curr.sampleFuel : isParking ? curr.sampleParking : curr.sampleToll;
+    const icon = isFuel ? '⛽' : isRental ? '🔑' : isParking ? '🅿️' : '🛣️';
+    const label = isFuel ? 'ガソリン代' : isRental ? 'レンタル料金' : isParking ? '駐車場代' : '高速・有料道路';
+    const sampleVal = isFuel
+      ? curr.sampleFuel
+      : isRental
+        ? curr.sampleMaint || curr.sampleFuel
+        : isParking
+          ? curr.sampleParking
+          : curr.sampleToll;
     let isSubmitting = false;
 
     let hintBoxHtml = '';
-    if (isFuel) {
+    if (isRental) {
+      hintBoxHtml =
+        autoTotal > 0
+          ? `
+            <div class="auth-hint-box" style="margin:0;">
+              車両のレンタル基本料金は <strong>${formatCurrency(Math.round(autoTotal), curr.code)}</strong> です。ここで金額を入力すると、この旅の集計だけ上書きできます。
+            </div>
+          `
+          : `
+            <div class="auth-hint-box" style="margin:0;">
+              この旅にかかったレンタル料金を入力すると、総費用と1人あたり目安へ自動合算されます。
+            </div>
+          `;
+    } else if (isFuel) {
       hintBoxHtml =
         itemCount > 0 || autoTotal > 0
           ? `
@@ -3901,15 +4024,17 @@ export class ModalManager {
 
     const inputInitialVal = isOverridden
       ? currentTotal
-      : !isFuel && itemCount === 0 && currentTotal > 0
+      : !isFuel && !isRental && itemCount === 0 && currentTotal > 0
         ? currentTotal
         : '';
 
     this._openShell({
-      title: `${icon} ${label}の合計金額を${isFuel ? '入力' : '編集'}`,
-      subtitle: isFuel
-        ? `${trip.title}（ODO不要・金額だけで記録できます）`
-        : `${trip.title}（下の個別記録を残したまま合計金額を優先設定）`,
+      title: `${icon} ${label}の合計金額を${isFuel || isRental ? '入力' : '編集'}`,
+      subtitle: isRental
+        ? `${trip.title}（この旅のレンタル料金を総費用へ反映）`
+        : isFuel
+          ? `${trip.title}（ODO不要・金額だけで記録できます）`
+          : `${trip.title}（下の個別記録を残したまま合計金額を優先設定）`,
       bodyHtml: `
         <form id="trip-cost-total-form" class="form-stack">
           ${hintBoxHtml}
@@ -3923,11 +4048,13 @@ export class ModalManager {
             </div>
             <span class="field-hint">
               ${
-                isFuel
-                  ? '空欄で保存すると手入力を解除し、給油ログの自動集計に戻します'
-                  : itemCount > 0
-                    ? '空欄で保存すると手入力を解除し、下の個別入力の合算に戻します'
-                    : `0 または空欄で保存すると ${escapeHtml(label)} 合計を 0 にリセットします`
+                isRental
+                  ? '空欄で保存すると上書きを解除し、車両のレンタル基本料金に戻します'
+                  : isFuel
+                    ? '空欄で保存すると手入力を解除し、給油ログの自動集計に戻します'
+                    : itemCount > 0
+                      ? '空欄で保存すると手入力を解除し、下の個別入力の合算に戻します'
+                      : `0 または空欄で保存すると ${escapeHtml(label)} 合計を 0 にリセットします`
               }
             </span>
           </div>
@@ -3937,7 +4064,7 @@ export class ModalManager {
           <div class="form-actions">
             ${
               isOverridden && typeof onClearOverride === 'function'
-                ? `<button type="button" class="btn btn-secondary" id="trip-cost-clear-override">${isFuel ? '自動集計に戻す' : '個別合算に戻す'}</button>`
+                ? `<button type="button" class="btn btn-secondary" id="trip-cost-clear-override">${isRental ? '基本料金に戻す' : isFuel ? '自動集計に戻す' : '個別合算に戻す'}</button>`
                 : ''
             }
             <button type="submit" class="btn btn-primary btn-grow" id="trip-cost-total-submit">合計金額を保存</button>
@@ -4357,42 +4484,33 @@ export class ModalManager {
   }
 
   /**
-   * 旅の立ち寄りスポット（場所名・メモ・写真1枚）追加・編集モーダル
+   * 旅のタイムライン（写真・立ち寄りスポット）投稿・編集モーダル
+   * - スポット名・メモは完全任意（写真だけの投稿にも対応）
+   * - 新規投稿時は複数写真の一括選択＆順次圧縮アップロードに対応
    */
   openTripSpotModal({ trip, spot = null, existingPhotoUrl = '', onSave, onDelete }) {
     const isEdit = Boolean(spot);
     const initialPhotoPath = spot?.photo_path || '';
     let hasExistingPhoto = Boolean(initialPhotoPath);
     let removeExistingPhoto = false;
-    let newCompressedPhoto = null;
+    let newCompressedPhotos = [];
     let isCompressing = false;
     let isSubmitting = false;
 
     this._openShell({
-      title: isEdit ? '立ち寄りスポットを編集' : '立ち寄りスポットを追加',
-      subtitle: `${trip.title}（写真は長辺${APP_CONFIG.IMAGE_MAX_DIMENSION}px以下に自動圧縮）`,
+      title: isEdit ? 'タイムライン投稿を編集' : '写真・スポットを投稿',
+      subtitle: isEdit
+        ? `${trip.title}（スポット名・メモは空欄でも保存できます）`
+        : `${trip.title}（写真だけの投稿・複数枚の一括追加もOK）`,
       bodyHtml: `
         <form id="trip-spot-form" class="form-stack">
           <div class="field">
-            <label for="spot-place-name">場所名・スポット名 <span class="req">*</span></label>
-            <input id="spot-place-name" name="place_name" type="text" required maxlength="80"
-              placeholder="例: 大観山スカイラウンジ / 道の駅 伊東マリンタウン"
-              value="${escapeHtml(spot?.place_name || '')}" />
-          </div>
-
-          <div class="field">
-            <label for="spot-memo">スポットメモ（任意）</label>
-            <textarea id="spot-memo" name="memo" rows="3" maxlength="300"
-              placeholder="景色・グルメ・駐車場の広さ・思い出など">${escapeHtml(spot?.memo || '')}</textarea>
-          </div>
-
-          <div class="field">
-            <label>写真（1枚・任意）</label>
+            <label>写真${isEdit ? '（差し替え可）' : '（複数枚まとめて選択OK）'}</label>
             <div id="spot-photo-preview"></div>
             <div class="photo-picker-row">
               <label class="photo-picker-btn" for="spot-photo-library">
-                <span>🖼️ 写真を選択</span>
-                <input id="spot-photo-library" type="file" accept="image/*" hidden />
+                <span>🖼️ ${isEdit ? '写真を選択' : '写真を選択（複数可）'}</span>
+                <input id="spot-photo-library" type="file" accept="image/*" ${isEdit ? '' : 'multiple'} hidden />
               </label>
               <label class="photo-picker-btn" for="spot-photo-camera">
                 <span>📷 カメラで撮影</span>
@@ -4402,12 +4520,25 @@ export class ModalManager {
             <div class="compression-status" id="spot-compress-status" hidden></div>
           </div>
 
+          <div class="field">
+            <label for="spot-place-name">場所名・スポット名（任意）</label>
+            <input id="spot-place-name" name="place_name" type="text" maxlength="80"
+              placeholder="例: 大観山スカイラウンジ（空欄でも投稿できます）"
+              value="${escapeHtml(spot?.place_name || '')}" />
+          </div>
+
+          <div class="field">
+            <label for="spot-memo">メモ・コメント（任意）</label>
+            <textarea id="spot-memo" name="memo" rows="3" maxlength="300"
+              placeholder="景色・グルメ・思い出など（空欄でもOK）">${escapeHtml(spot?.memo || '')}</textarea>
+          </div>
+
           <div class="form-error" id="spot-form-error" hidden></div>
 
           <div class="form-actions">
             ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="spot-delete-btn">削除</button>` : ''}
             <button type="submit" class="btn btn-primary btn-grow" id="spot-submit-btn">
-              ${isEdit ? 'スポットを更新' : 'スポットを追加'}
+              ${isEdit ? '変更を保存' : 'タイムラインに投稿'}
             </button>
           </div>
         </form>
@@ -4422,62 +4553,134 @@ export class ModalManager {
         const submitBtn = root.querySelector('#spot-submit-btn');
 
         const renderPreview = () => {
-          const activeUrl = newCompressedPhoto
-            ? newCompressedPhoto.dataUrl
-            : hasExistingPhoto && !removeExistingPhoto
-              ? existingPhotoUrl || (initialPhotoPath.startsWith('data:') ? initialPhotoPath : '')
-              : '';
+          if (isEdit) {
+            const firstNew = newCompressedPhotos[0] || null;
+            const activeUrl = firstNew
+              ? firstNew.dataUrl
+              : hasExistingPhoto && !removeExistingPhoto
+                ? existingPhotoUrl || (initialPhotoPath.startsWith('data:') ? initialPhotoPath : '')
+                : '';
 
-          if (!activeUrl && !(hasExistingPhoto && !removeExistingPhoto)) {
+            if (!activeUrl && !(hasExistingPhoto && !removeExistingPhoto)) {
+              previewSlot.innerHTML = '';
+              return;
+            }
+
+            previewSlot.innerHTML = `
+              <div class="spot-photo-preview-card">
+                ${activeUrl ? `<img src="${escapeHtml(activeUrl)}" alt="写真プレビュー" />` : '<div class="cover-preview-empty">読み込み中...</div>'}
+                <div class="photo-preview-meta">
+                  ${
+                    firstNew
+                      ? `<span class="photo-badge is-compressed">${firstNew.width}×${firstNew.height}</span><span class="photo-size-info">${formatBytes(firstNew.originalSize)} → <strong>${formatBytes(firstNew.compressedSize)}</strong></span>`
+                      : `<span class="photo-badge">保存済み写真</span>`
+                  }
+                </div>
+                <button type="button" class="photo-remove-btn" id="spot-remove-photo-btn" aria-label="写真を外す">✕</button>
+              </div>
+            `;
+
+            previewSlot.querySelector('#spot-remove-photo-btn')?.addEventListener('click', () => {
+              if (newCompressedPhotos.length > 0) {
+                newCompressedPhotos = [];
+                statusEl.hidden = true;
+              } else if (hasExistingPhoto) {
+                removeExistingPhoto = true;
+                hasExistingPhoto = false;
+              }
+              renderPreview();
+            });
+            return;
+          }
+
+          // 新規投稿：複数写真プレビュー
+          if (newCompressedPhotos.length === 0) {
             previewSlot.innerHTML = '';
             return;
           }
 
-          previewSlot.innerHTML = `
-            <div class="spot-photo-preview-card">
-              ${activeUrl ? `<img src="${escapeHtml(activeUrl)}" alt="スポット写真プレビュー" />` : '<div class="cover-preview-empty">読み込み中...</div>'}
-              <div class="photo-preview-meta">
-                ${
-                  newCompressedPhoto
-                    ? `<span class="photo-badge is-compressed">${newCompressedPhoto.width}×${newCompressedPhoto.height}</span><span class="photo-size-info">${formatBytes(newCompressedPhoto.originalSize)} → <strong>${formatBytes(newCompressedPhoto.compressedSize)}</strong></span>`
-                    : `<span class="photo-badge">保存済み写真</span>`
-                }
+          if (newCompressedPhotos.length === 1) {
+            const p = newCompressedPhotos[0];
+            previewSlot.innerHTML = `
+              <div class="spot-photo-preview-card">
+                <img src="${escapeHtml(p.dataUrl)}" alt="写真プレビュー" />
+                <div class="photo-preview-meta">
+                  <span class="photo-badge is-compressed">${p.width}×${p.height}</span>
+                  <span class="photo-size-info">${formatBytes(p.originalSize)} → <strong>${formatBytes(p.compressedSize)}</strong></span>
+                </div>
+                <button type="button" class="photo-remove-btn" data-remove-new-photo="0" aria-label="写真を外す">✕</button>
               </div>
-              <button type="button" class="photo-remove-btn" id="spot-remove-photo-btn" aria-label="写真を外す">✕</button>
-            </div>
-          `;
+            `;
+          } else {
+            previewSlot.innerHTML = `
+              <div class="spot-multi-preview-grid">
+                ${newCompressedPhotos
+                  .map(
+                    (p, idx) => `
+                  <div class="spot-multi-preview-item">
+                    <img src="${escapeHtml(p.dataUrl)}" alt="選択写真 ${idx + 1}" />
+                    <button type="button" class="photo-remove-btn is-mini" data-remove-new-photo="${idx}" aria-label="この写真を外す">✕</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+              <div class="spot-multi-preview-hint">${newCompressedPhotos.length}枚の写真をまとめてタイムライン＆アルバムに追加します</div>
+            `;
+          }
 
-          previewSlot.querySelector('#spot-remove-photo-btn')?.addEventListener('click', () => {
-            if (newCompressedPhoto) {
-              newCompressedPhoto = null;
-              statusEl.hidden = true;
-            } else if (hasExistingPhoto) {
-              removeExistingPhoto = true;
-              hasExistingPhoto = false;
-            }
-            renderPreview();
+          previewSlot.querySelectorAll('[data-remove-new-photo]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const idx = Number(btn.getAttribute('data-remove-new-photo'));
+              if (Number.isInteger(idx) && idx >= 0) {
+                newCompressedPhotos.splice(idx, 1);
+                if (newCompressedPhotos.length === 0) statusEl.hidden = true;
+                renderPreview();
+              }
+            });
           });
         };
 
         const handleSelect = async (fileList) => {
-          const file = fileList && fileList[0];
-          if (!file) return;
+          const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+          if (files.length === 0) return;
+
+          const targetFiles = isEdit ? [files[0]] : files.slice(0, 12);
           isCompressing = true;
           submitBtn.disabled = true;
           errEl.hidden = true;
           statusEl.hidden = false;
           statusEl.className = 'compression-status is-working';
-          statusEl.textContent = 'スポット写真を圧縮しています...';
 
           try {
-            const compressed = await compressImageFile(file, {
-              maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
-              quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
-            });
-            newCompressedPhoto = compressed;
-            removeExistingPhoto = false;
+            const compressedList = [];
+            for (let i = 0; i < targetFiles.length; i += 1) {
+              statusEl.textContent =
+                targetFiles.length > 1
+                  ? `写真を圧縮しています... (${i + 1}/${targetFiles.length}枚)`
+                  : '写真を圧縮しています...';
+              const compressed = await compressImageFile(targetFiles[i], {
+                maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+                quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+              });
+              compressedList.push(compressed);
+            }
+
+            if (isEdit) {
+              newCompressedPhotos = compressedList.slice(0, 1);
+              removeExistingPhoto = false;
+            } else {
+              newCompressedPhotos = [...newCompressedPhotos, ...compressedList].slice(0, 12);
+            }
+
+            const totalOrig = newCompressedPhotos.reduce((s, p) => s + (p.originalSize || 0), 0);
+            const totalComp = newCompressedPhotos.reduce((s, p) => s + (p.compressedSize || 0), 0);
+            const pct = totalOrig > 0 ? Math.max(0, Math.round((1 - totalComp / totalOrig) * 100)) : 0;
             statusEl.className = 'compression-status is-done';
-            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
+            statusEl.innerHTML =
+              newCompressedPhotos.length > 1
+                ? `<strong>${newCompressedPhotos.length}枚の圧縮完了:</strong> ${formatBytes(totalOrig)} → <strong>${formatBytes(totalComp)}</strong> (-${pct}%)`
+                : `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${newCompressedPhotos[0].originalWidth}×${newCompressedPhotos[0].originalHeight} (${formatBytes(newCompressedPhotos[0].originalSize)}) → ${newCompressedPhotos[0].width}×${newCompressedPhotos[0].height} (${formatBytes(newCompressedPhotos[0].compressedSize)}, -${newCompressedPhotos[0].reductionPercent}%)`;
           } catch (err) {
             statusEl.hidden = true;
             errEl.textContent = err.message || '写真の圧縮に失敗しました。';
@@ -4502,20 +4705,29 @@ export class ModalManager {
           const fd = new FormData(form);
           const place_name = String(fd.get('place_name') || '').trim();
           const memo = String(fd.get('memo') || '').trim();
-          if (!place_name) {
-            errEl.textContent = '場所名・スポット名を入力してください。';
+          const hasAnyPhoto =
+            newCompressedPhotos.length > 0 || (isEdit && hasExistingPhoto && !removeExistingPhoto);
+
+          if (!place_name && !memo && !hasAnyPhoto) {
+            errEl.textContent = '写真・スポット名・メモのいずれかを1つ以上入力してください。';
             errEl.hidden = false;
             return;
           }
 
           isSubmitting = true;
           submitBtn.disabled = true;
-          submitBtn.textContent = newCompressedPhoto ? '写真アップロード＆保存中...' : '保存中...';
+          submitBtn.textContent =
+            newCompressedPhotos.length > 1
+              ? `${newCompressedPhotos.length}枚をアップロード＆投稿中...`
+              : newCompressedPhotos.length === 1
+                ? '写真アップロード＆保存中...'
+                : '保存中...';
           try {
             await onSave(
               { id: spot?.id || '', place_name, memo },
               {
-                newCompressedPhoto,
+                newCompressedPhotos,
+                newCompressedPhoto: newCompressedPhotos[0] || null,
                 removeExistingPhoto,
                 existingPhotoPath: initialPhotoPath,
               }
@@ -4526,14 +4738,15 @@ export class ModalManager {
             errEl.textContent = err.message || '保存に失敗しました。';
             errEl.hidden = false;
             submitBtn.disabled = false;
-            submitBtn.textContent = isEdit ? 'スポットを更新' : 'スポットを追加';
+            submitBtn.textContent = isEdit ? '変更を保存' : 'タイムラインに投稿';
           }
         });
 
         const delBtn = root.querySelector('#spot-delete-btn');
         if (delBtn && onDelete) {
           delBtn.addEventListener('click', async () => {
-            if (!confirm(`スポット「${spot.place_name}」を削除しますか？`)) return;
+            const label = spot.place_name ? `スポット「${spot.place_name}」` : 'この写真・投稿';
+            if (!confirm(`${label}を削除しますか？`)) return;
             delBtn.disabled = true;
             try {
               await onDelete(spot);
@@ -4986,6 +5199,7 @@ export class ModalManager {
     initialInvite = null,
     sharingTableMissing = false,
     isDemoMode = false,
+    resolveMemberProfile = null,
     onCreateInvite,
     onRevokeInvite,
     onRemoveMember,
@@ -5081,14 +5295,23 @@ export class ModalManager {
                   ${members
                     .map((m) => {
                       const isSelf = String(m.user_id) === String(currentUserId);
-                      const label =
-                        (m.member_email || '').trim() || `ユーザー (${String(m.user_id || '').slice(0, 8)}…)`;
+                      const profile = resolveMemberProfile
+                        ? resolveMemberProfile(m.user_id, m.member_email)
+                        : {
+                            displayName: fallbackDisplayFromEmail(m.member_email, m.user_id),
+                            avatarUrl: '',
+                            initial: fallbackDisplayFromEmail(m.member_email, m.user_id).slice(0, 1),
+                          };
+                      const label = profile.displayName;
                       const joinedDate = m.created_at ? toDateInputValue(m.created_at).replace(/-/g, '/') : '';
                       return `
                         <div class="share-member-row">
-                          <div class="share-member-info">
-                            <span class="share-member-name">${escapeHtml(label)}${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
-                            <span class="share-member-meta">編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}</span>
+                          <div class="share-member-identity">
+                            ${renderModalAvatarHtml(profile, 'is-sm')}
+                            <div class="share-member-info">
+                              <span class="share-member-name">${escapeHtml(label)}${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
+                              <span class="share-member-meta">編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}</span>
+                            </div>
                           </div>
                           ${
                             isOwner
@@ -5298,6 +5521,357 @@ export class ModalManager {
             errEl.hidden = false;
             submitBtn.disabled = false;
             submitBtn.textContent = '車両を追加する';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 旅・ツーリング共有（招待コード発行＆参加メンバー管理）モーダル
+   */
+  openTripShareModal({
+    trip,
+    isOwner = true,
+    currentUserId = '',
+    initialMembers = [],
+    initialInvite = null,
+    tripSharingTableMissing = false,
+    isDemoMode = false,
+    resolveMemberProfile = null,
+    onCreateInvite,
+    onRevokeInvite,
+    onRemoveMember,
+    onLeaveShare,
+  }) {
+    let members = Array.isArray(initialMembers) ? [...initialMembers] : [];
+    let invite = initialInvite || null;
+    let isBusy = false;
+
+    const formatExpiry = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+
+    const isInviteExpired = (inv) => {
+      if (!inv?.expires_at) return true;
+      return new Date(inv.expires_at).getTime() <= Date.now();
+    };
+
+    const getProfile = (uid, email = '') =>
+      resolveMemberProfile
+        ? resolveMemberProfile(uid, email)
+        : {
+            displayName: fallbackDisplayFromEmail(email, uid),
+            avatarUrl: '',
+            initial: fallbackDisplayFromEmail(email, uid).slice(0, 1),
+          };
+
+    this._openShell({
+      title: isOwner ? `👥 「${trip.title}」にメンバーを招待` : `👥 「${trip.title}」の参加メンバー`,
+      subtitle: isOwner
+        ? '招待コードで仲間と旅の写真・タイムライン・高速/駐車代を共同編集'
+        : '招待されて参加中の旅ログです（写真投稿・費用の追加と編集が可能）',
+      bodyHtml: `<div id="trip-share-root" class="form-stack"></div>`,
+      onMount: (root) => {
+        const container = root.querySelector('#trip-share-root');
+
+        const renderContent = (statusMsg = '', statusType = 'info') => {
+          const validInvite = invite && !isInviteExpired(invite) ? invite : null;
+          const selfMemberRow = !isOwner
+            ? members.find((m) => String(m.user_id) === String(currentUserId))
+            : null;
+          const ownerProfile = getProfile(trip.user_id, '');
+          const isOwnerSelf = String(trip.user_id) === String(currentUserId);
+
+          const noticeHtml = tripSharingTableMissing
+            ? `
+              <div class="auth-notice" style="margin:0;">
+                <strong>旅の共有機能のデータベース設定が未適用です</strong>
+                <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行すると、旅への招待コード発行と共同編集が有効になります。</span>
+              </div>
+            `
+            : isDemoMode
+              ? `
+              <div class="auth-hint-box" style="margin:0;">
+                現在はローカルデモモードです。他ユーザーとのリアルタイム共同編集には Supabase アカウントでログインしてください（コード発行UIはお試しいただけます）。
+              </div>
+            `
+              : '';
+
+          const inviteSectionHtml = isOwner
+            ? `
+              <div class="form-section-box">
+                <div class="form-section-title">🔑 旅の招待コード（6桁英数字・7日間有効）</div>
+                <p class="settings-desc" style="margin-top:4px;">
+                  コードを仲間に送り、相手の「旅・お出かけ」タブの「招待コードで参加」から入力してもらうと、この旅の写真投稿や費用記録を一緒に編集できます。
+                </p>
+                ${
+                  validInvite
+                    ? `
+                  <div class="share-code-box">
+                    <div class="share-code-value">${escapeHtml(validInvite.code)}</div>
+                    <div class="share-code-expiry">有効期限：${escapeHtml(formatExpiry(validInvite.expires_at))} まで</div>
+                    <div class="share-code-actions">
+                      <button type="button" class="btn btn-primary btn-sm" id="trip-share-copy-btn">📋 コピー</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="trip-share-regen-btn">🔄 再発行</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="trip-share-revoke-btn">無効化</button>
+                    </div>
+                  </div>
+                `
+                    : `
+                  <button type="button" class="btn btn-primary btn-block" id="trip-share-create-btn" style="margin-top:8px;" ${tripSharingTableMissing ? 'disabled' : ''}>
+                    ＋ 6桁の旅招待コードを発行する
+                  </button>
+                `
+                }
+              </div>
+            `
+            : `
+              <div class="auth-hint-box" style="margin:0;">
+                <strong>旅の共同編集メンバーとして参加中</strong><br />
+                タイムラインへの写真投稿・アルバム閲覧・高速代や駐車場代の記録と編集が全員にリアルタイム同期されます（旅自体の削除は作成者のみ可能）。
+              </div>
+            `;
+
+          const totalMemberCount = 1 + members.length;
+          const membersListHtml = `
+            <div class="share-members-list">
+              <div class="share-member-row">
+                <div class="share-member-identity">
+                  ${renderModalAvatarHtml(ownerProfile, 'is-sm')}
+                  <div class="share-member-info">
+                    <span class="share-member-name">${escapeHtml(ownerProfile.displayName)} <span class="log-tag is-full">作成者</span>${isOwnerSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
+                    <span class="share-member-meta">オーナー・全権限</span>
+                  </div>
+                </div>
+              </div>
+              ${members
+                .map((m) => {
+                  const isSelf = String(m.user_id) === String(currentUserId);
+                  const profile = getProfile(m.user_id, m.member_email);
+                  const label = profile.displayName;
+                  const joinedDate = m.created_at ? toDateInputValue(m.created_at).replace(/-/g, '/') : '';
+                  return `
+                    <div class="share-member-row">
+                      <div class="share-member-identity">
+                        ${renderModalAvatarHtml(profile, 'is-sm')}
+                        <div class="share-member-info">
+                          <span class="share-member-name">${escapeHtml(label)}${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
+                          <span class="share-member-meta">共同編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}</span>
+                        </div>
+                      </div>
+                      ${
+                        isOwner
+                          ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-remove-trip-member="${escapeHtml(m.id)}" data-member-label="${escapeHtml(label)}">外す</button>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `;
+
+          container.innerHTML = `
+            ${noticeHtml}
+            ${inviteSectionHtml}
+            <div class="form-section-box">
+              <div class="form-section-title" style="margin-bottom:8px;">👥 参加メンバー (${totalMemberCount}人)</div>
+              ${membersListHtml}
+            </div>
+            ${statusMsg ? `<div class="${statusType === 'error' ? 'form-error' : 'auth-hint-box'}" style="margin:0;">${escapeHtml(statusMsg)}</div>` : ''}
+            <div class="form-actions">
+              ${
+                !isOwner && selfMemberRow && typeof onLeaveShare === 'function'
+                  ? `<button type="button" class="btn btn-danger-ghost" id="trip-share-leave-btn">この旅から抜ける</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-secondary btn-grow" id="trip-share-close-btn">閉じる</button>
+            </div>
+          `;
+
+          container.querySelector('#trip-share-close-btn')?.addEventListener('click', () => this.close());
+
+          const runInviteCreate = async (isRegen = false) => {
+            if (isBusy || !onCreateInvite) return;
+            isBusy = true;
+            try {
+              invite = await onCreateInvite(trip.id);
+              isBusy = false;
+              renderContent(
+                isRegen ? '新しい旅の招待コードを再発行しました。' : '旅の招待コードを発行しました！仲間にシェアしてください。',
+                'info'
+              );
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '招待コードの発行に失敗しました。', 'error');
+            }
+          };
+
+          container.querySelector('#trip-share-create-btn')?.addEventListener('click', () => runInviteCreate(false));
+          container.querySelector('#trip-share-regen-btn')?.addEventListener('click', () => runInviteCreate(true));
+
+          container.querySelector('#trip-share-copy-btn')?.addEventListener('click', async () => {
+            if (!validInvite?.code) return;
+            try {
+              await navigator.clipboard.writeText(validInvite.code);
+              renderContent(`旅の招待コード「${validInvite.code}」をコピーしました！`, 'info');
+            } catch {
+              renderContent(`旅の招待コード：${validInvite.code}`, 'info');
+            }
+          });
+
+          container.querySelector('#trip-share-revoke-btn')?.addEventListener('click', async () => {
+            if (isBusy || !onRevokeInvite) return;
+            if (!confirm('現在の招待コードを無効化しますか？（すでに参加済みのメンバーは継続して編集できます）')) return;
+            isBusy = true;
+            try {
+              await onRevokeInvite(trip.id);
+              invite = null;
+              isBusy = false;
+              renderContent('招待コードを無効化しました。', 'info');
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '無効化に失敗しました。', 'error');
+            }
+          });
+
+          container.querySelectorAll('[data-remove-trip-member]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (isBusy || !onRemoveMember) return;
+              const rowId = btn.getAttribute('data-remove-trip-member');
+              const label = btn.getAttribute('data-member-label') || 'このメンバー';
+              if (!confirm(`${label} をこの旅の参加メンバーから外しますか？`)) return;
+              isBusy = true;
+              try {
+                await onRemoveMember(rowId);
+                members = members.filter((m) => String(m.id) !== String(rowId));
+                isBusy = false;
+                renderContent(`${label} を参加メンバーから外しました。`, 'info');
+              } catch (err) {
+                isBusy = false;
+                renderContent(err.message || '削除に失敗しました。', 'error');
+              }
+            });
+          });
+
+          container.querySelector('#trip-share-leave-btn')?.addEventListener('click', async () => {
+            if (isBusy || !selfMemberRow || !onLeaveShare) return;
+            if (!confirm(`「${trip.title}」の共有から抜けますか？`)) return;
+            isBusy = true;
+            try {
+              await onLeaveShare(selfMemberRow.id);
+              this.close();
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '退出に失敗しました。', 'error');
+            }
+          });
+        };
+
+        renderContent();
+      },
+    });
+  }
+
+  /**
+   * 招待コードで旅・ツーリングへ参加するモーダル
+   */
+  openJoinSharedTripModal({ tripSharingTableMissing = false, isDemoMode = false, onJoin }) {
+    let isSubmitting = false;
+
+    this._openShell({
+      title: '👥 招待コードで旅に参加',
+      subtitle: '作成者から受け取った6桁の英数字コードを入力してください',
+      bodyHtml: `
+        <form id="join-shared-trip-form" class="form-stack">
+          ${
+            tripSharingTableMissing
+              ? `
+            <div class="auth-notice" style="margin:0;">
+              <strong>旅の共有機能のデータベース設定が未適用です</strong>
+              <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行してください。</span>
+            </div>
+          `
+              : isDemoMode
+                ? `
+            <div class="auth-hint-box" style="margin:0;">
+              他ユーザーとの旅の共有を利用するには、設定画面から Supabase アカウントでログインしてください。
+            </div>
+          `
+                : `
+            <div class="auth-hint-box" style="margin:0;">
+              参加すると、この旅のタイムラインへの写真投稿や高速代・駐車代の追加・編集をメンバー全員とリアルタイム同期できます。
+            </div>
+          `
+          }
+
+          <div class="field">
+            <label for="join-trip-invite-code">6桁の招待コード <span class="req">*</span></label>
+            <input id="join-trip-invite-code" name="invite_code" type="text" required
+              class="share-code-input"
+              maxlength="10"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              placeholder="例: T8K4P9" />
+            <span class="field-hint">大文字・小文字は自動で統一されます</span>
+          </div>
+
+          <div class="form-error" id="join-shared-trip-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" data-modal-close>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-grow" id="join-shared-trip-submit" ${tripSharingTableMissing ? 'disabled' : ''}>この旅に参加する</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#join-shared-trip-form');
+        const input = root.querySelector('#join-trip-invite-code');
+        const errEl = root.querySelector('#join-shared-trip-error');
+        const submitBtn = root.querySelector('#join-shared-trip-submit');
+
+        root.querySelectorAll('#join-shared-trip-form [data-modal-close]').forEach((btn) => {
+          btn.addEventListener('click', () => this.close());
+        });
+
+        input?.addEventListener('input', () => {
+          const cleaned = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+          if (input.value !== cleaned) {
+            input.value = cleaned;
+          }
+        });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+
+          const code = String(input?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (code.length !== 6) {
+            errEl.textContent = '6桁の英数字コードを入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '参加処理中...';
+
+          try {
+            await onJoin(code);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '旅への参加に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'この旅に参加する';
           }
         });
       },

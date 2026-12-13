@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=37';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=37';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=37';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=38';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=38';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=38';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=37';
-import { ModalManager } from './ui/modals.js?v=37';
+import { PhotoLightbox } from './ui/lightbox.js?v=38';
+import { ModalManager } from './ui/modals.js?v=38';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=37';
+} from './utils/bikeKnowledge.js?v=38';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,15 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=37';
+} from './utils/currency.js?v=38';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=37';
+} from './utils/fuelCalculator.js?v=38';
+import { compressImageFile } from './utils/imageCompressor.js';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -65,8 +66,12 @@ const state = {
   maintenanceLogs: [],
   tripLogs: [],
   bikeMembers: [],
+  profiles: [],
+  tripMembers: [],
   tripTableMissing: false,
   sharingTableMissing: false,
+  profilesTableMissing: false,
+  tripSharingTableMissing: false,
   photoUrlMap: new Map(),
 
   activeNav: 'garage', // 'garage' | 'summary' | 'trips' | 'bikes' | 'settings'
@@ -75,6 +80,8 @@ const state = {
   garageOwnershipTab: 'owned', // 'owned' | 'rental'
   tripFilterBikeId: 'all', // 'all' | bike.id
   activeTripId: null,
+  activeTripDetailTab: 'memories', // 'memories' | 'cost'
+  tripAlbumExpandedIds: new Set(),
   tripExpensesExpandedIds: new Set(),
   bikesManageTab: 'owned', // 'owned' | 'rental'
   summaryOwnershipTab: 'owned', // 'owned' | 'rental'
@@ -85,6 +92,11 @@ const state = {
   rateEditToCurrency: null, // 設定画面で編集中の換算先通貨（null時は第1生活拠点通貨）
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
+  settingsSharingOpen: false,
+  profileDraftNickname: null,
+  profileDraftAvatar: null, // { blob, dataUrl, ... } | null
+  profileDraftRemoveAvatar: false,
+  isSavingProfile: false,
   openDetailsBikeId: null,
   customTrackersOpen: false,
   careTipsOpen: false,
@@ -186,9 +198,23 @@ function getVehicleGroupOrder(ownershipTab) {
   return raw === 'car_first' ? 'car_first' : 'bike_first';
 }
 
+function isOwnedOrSharedBike(bike) {
+  if (!bike) return false;
+  if (state.mode !== 'supabase' || !state.user?.id) return true;
+  const myId = String(state.user.id);
+  if (String(bike.user_id) === myId) return true;
+  return (state.bikeMembers || []).some(
+    (m) => String(m.bike_id) === String(bike.id) && String(m.user_id) === myId
+  );
+}
+
+function getGarageBikes() {
+  return (state.bikes || []).filter(isOwnedOrSharedBike);
+}
+
 function getVehicleGroupsByOwnership(ownershipTab) {
   const isRental = ownershipTab === 'rental';
-  const filtered = state.bikes.filter((b) =>
+  const filtered = getGarageBikes().filter((b) =>
     isRental ? b.ownership_type === 'rental' : b.ownership_type !== 'rental'
   );
   const motos = filtered.filter((b) => b.vehicle_type !== 'car').sort(compareBikesInGroup);
@@ -205,7 +231,7 @@ function getVehiclesByOwnership(ownershipTab) {
 function getNextSortOrderForGroup(ownershipType, vehicleType, excludeBikeId = null) {
   const isRental = ownershipType === 'rental';
   const isCar = vehicleType === 'car';
-  const peers = state.bikes.filter((b) => {
+  const peers = getGarageBikes().filter((b) => {
     if (excludeBikeId && b.id === excludeBikeId) return false;
     const bRental = b.ownership_type === 'rental';
     const bCar = b.vehicle_type === 'car';
@@ -233,6 +259,105 @@ function getBikeMembersForBike(bikeId) {
 function isBikeShared(bike) {
   if (!bike) return false;
   return !isBikeOwner(bike) || getBikeMembersForBike(bike.id).length > 0;
+}
+
+function isTripOwner(trip) {
+  if (!trip) return false;
+  if (state.mode !== 'supabase' || !state.user?.id) return true;
+  return String(trip.user_id) === String(state.user.id);
+}
+
+function getTripMembersForTrip(tripId) {
+  if (!tripId) return [];
+  return (state.tripMembers || []).filter((m) => String(m.trip_id) === String(tripId));
+}
+
+function getTripParticipants(trip) {
+  if (!trip) return [];
+  const list = [];
+  const seen = new Set();
+  const ownerId = String(trip.user_id || '').trim();
+  if (ownerId) {
+    seen.add(ownerId);
+    list.push({
+      user_id: ownerId,
+      isOwner: true,
+      email:
+        state.user?.id && String(state.user.id) === ownerId ? String(state.user.email || '') : '',
+    });
+  }
+  for (const m of getTripMembersForTrip(trip.id)) {
+    const uid = String(m.user_id || '').trim();
+    if (!uid || seen.has(uid)) continue;
+    seen.add(uid);
+    list.push({
+      user_id: uid,
+      isOwner: false,
+      email: String(m.member_email || '').trim(),
+      rowId: m.id,
+      created_at: m.created_at,
+    });
+  }
+  if (list.length === 0) {
+    list.push({
+      user_id: String(state.user?.id || 'local'),
+      isOwner: true,
+      email: String(state.user?.email || ''),
+    });
+  }
+  return list;
+}
+
+function getProfileDisplay(userId, fallbackEmail = '', fallbackName = '') {
+  const uid = String(userId || '').trim();
+  const prof = uid ? (state.profiles || []).find((p) => String(p.id) === uid) : null;
+  const nickname = String(prof?.nickname || '').trim();
+  const selfEmail =
+    uid && state.user?.id && String(state.user.id) === uid ? String(state.user.email || '').trim() : '';
+  const email = String(prof?.email || fallbackEmail || selfEmail || '').trim();
+  const emailPrefix = email.includes('@') ? email.split('@')[0].trim() : email;
+  const cleanFallbackName = String(fallbackName || '').trim();
+  const displayName =
+    nickname ||
+    cleanFallbackName ||
+    emailPrefix ||
+    (uid ? `ユーザー (${uid.slice(0, 6)})` : 'メンバー');
+  const rawAvatarPath = String(prof?.avatar_url || '').trim();
+  const avatarUrl = rawAvatarPath ? getResolvedPhotoUrl(rawAvatarPath) : '';
+  const initial = (displayName.slice(0, 1) || '?').toUpperCase();
+  return {
+    userId: uid,
+    nickname,
+    displayName,
+    email,
+    rawAvatarPath,
+    avatarUrl,
+    initial,
+    hasNickname: Boolean(nickname),
+  };
+}
+
+function buildUserAvatarHtml(profile, size = 'sm') {
+  const name = String(profile?.displayName || 'ユーザー');
+  const avatarUrl = String(profile?.avatarUrl || '');
+  const initial = String(profile?.initial || name.slice(0, 1) || '?').toUpperCase();
+  if (avatarUrl) {
+    return `<span class="user-avatar is-${size}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" loading="lazy" /></span>`;
+  }
+  return `<span class="user-avatar is-${size} is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
+}
+
+function buildAuthorMetaHtml(authorId, fallbackAuthorName = '', fallbackOwnerId = '') {
+  const uid = String(authorId || fallbackOwnerId || '').trim();
+  const fbName = String(fallbackAuthorName || '').trim();
+  if (!uid && !fbName) return '';
+  const prof = getProfileDisplay(uid, '', fbName);
+  return `
+    <span class="trip-author-meta" title="投稿者: ${escapeHtml(prof.displayName)}">
+      ${buildUserAvatarHtml(prof, 'xs')}
+      <span class="trip-author-name">${escapeHtml(prof.displayName)}</span>
+    </span>
+  `;
 }
 
 function showToast(message, type = 'info') {
@@ -264,7 +389,12 @@ async function hydratePhotoUrls() {
       .map((s) => s?.photo_path)
       .filter((p) => typeof p === 'string' && p.length > 0);
   });
-  const allPaths = [...new Set([...bikePhotoPaths, ...maintPhotoPaths, ...tripSpotPhotoPaths])];
+  const profileAvatarPaths = (state.profiles || [])
+    .map((p) => p?.avatar_url)
+    .filter((p) => typeof p === 'string' && p.length > 0);
+  const allPaths = [
+    ...new Set([...bikePhotoPaths, ...maintPhotoPaths, ...tripSpotPhotoPaths, ...profileAvatarPaths]),
+  ];
   if (allPaths.length === 0) return;
   const resolved = await repo.resolvePhotoUrls(allPaths);
   for (const [k, v] of resolved.entries()) {
@@ -291,13 +421,14 @@ function getBikeCoverUrl(bike) {
 }
 
 function ensureActiveBikeSelected() {
-  if (state.bikes.length === 0) {
+  const garageBikes = getGarageBikes();
+  if (garageBikes.length === 0) {
     state.activeBikeId = null;
     return;
   }
-  let active = state.bikes.find((b) => b.id === state.activeBikeId);
+  let active = garageBikes.find((b) => b.id === state.activeBikeId);
   if (!active) {
-    active = state.bikes[0];
+    active = garageBikes[0];
     state.activeBikeId = active.id;
     localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
   }
@@ -313,8 +444,12 @@ async function refreshAllData({ silent = false } = {}) {
     state.maintenanceLogs = dedupeById(data.maintenanceLogs);
     state.tripLogs = dedupeById(data.tripLogs || []);
     state.bikeMembers = dedupeById(data.bikeMembers || []);
+    state.profiles = dedupeById(data.profiles || []);
+    state.tripMembers = dedupeById(data.tripMembers || []);
     state.tripTableMissing = Boolean(data.tripTableMissing);
     state.sharingTableMissing = Boolean(data.sharingTableMissing);
+    state.profilesTableMissing = Boolean(data.profilesTableMissing);
+    state.tripSharingTableMissing = Boolean(data.tripSharingTableMissing);
     state.loadError = null;
     ensureActiveBikeSelected();
     if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
@@ -360,6 +495,32 @@ async function handleRealtimeEvent(evt) {
       ntd_to_jpy_rate: mergedRates.NTD,
       home_currencies: mergedHomes,
     };
+    render();
+    return;
+  }
+
+  if (table === 'profiles') {
+    if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
+      upsertById(state.profiles, newRecord);
+    } else if (eventType === 'DELETE' && oldRecord) {
+      state.profiles = state.profiles.filter((p) => p.id !== oldRecord.id);
+    }
+    await hydratePhotoUrls();
+    render();
+    return;
+  }
+
+  if (table === 'trip_members') {
+    const affectedUid = newRecord?.user_id || oldRecord?.user_id;
+    if (state.user?.id && String(affectedUid) === String(state.user.id)) {
+      await refreshAllData({ silent: true });
+      return;
+    }
+    if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
+      upsertById(state.tripMembers, newRecord);
+    } else if (eventType === 'DELETE' && oldRecord) {
+      state.tripMembers = state.tripMembers.filter((m) => m.id !== oldRecord.id);
+    }
     render();
     return;
   }
@@ -630,12 +791,18 @@ function renderMainApp() {
   if (state.activeNav === 'garage' && Boolean(activeBikeForFab) && effectiveBikeTab !== 'rental') {
     showFab = true;
     fabLabel = effectiveBikeTab === 'fuel' ? '＋ 給油を記録' : '＋ 整備を記録';
-  } else if (state.activeNav === 'trips' && state.bikes.length > 0 && !state.tripTableMissing) {
+  } else if (state.activeNav === 'trips' && !state.tripTableMissing) {
     const viewingTrip = state.activeTripId
       ? state.tripLogs.find((t) => t.id === state.activeTripId)
       : null;
-    showFab = true;
-    fabLabel = viewingTrip ? '＋ スポット追加' : '＋ 旅を記録';
+    if (viewingTrip) {
+      showFab = true;
+      fabLabel =
+        state.activeTripDetailTab === 'cost' ? '＋ 高速・駐車追加' : '＋ 写真・スポット';
+    } else if (getGarageBikes().length > 0) {
+      showFab = true;
+      fabLabel = '＋ 旅を記録';
+    }
   }
 
   const loadErrorHtml = state.loadError
@@ -836,7 +1003,7 @@ function buildGarageViewHtml() {
     </div>
   `;
 
-  if (state.bikes.length === 0) {
+  if (getGarageBikes().length === 0) {
     return `
       ${ownershipTabsHtml}
       <div class="empty-state">
@@ -2189,8 +2356,9 @@ function buildSummaryViewHtml() {
   const ownershipTab = state.summaryOwnershipTab === 'rental' ? 'rental' : 'owned';
   const isRentalMode = ownershipTab === 'rental';
 
-  const ownedBikes = state.bikes.filter((b) => b.ownership_type !== 'rental');
-  const rentalBikes = state.bikes.filter((b) => b.ownership_type === 'rental');
+  const garageBikes = getGarageBikes();
+  const ownedBikes = garageBikes.filter((b) => b.ownership_type !== 'rental');
+  const rentalBikes = garageBikes.filter((b) => b.ownership_type === 'rental');
   const ownedCount = ownedBikes.length;
   const rentalCount = rentalBikes.length;
   const tabBikes = isRentalMode ? rentalBikes : ownedBikes;
@@ -2552,8 +2720,16 @@ function combineTripMeta({
   linkedFuels = [],
   tripOnlyFuels = [],
   costOverrides = [],
+  distanceMeta = null,
 }) {
-  return [...spots, ...expenses, ...linkedFuels, ...tripOnlyFuels, ...costOverrides];
+  return [
+    ...spots,
+    ...expenses,
+    ...linkedFuels,
+    ...tripOnlyFuels,
+    ...costOverrides,
+    ...(distanceMeta ? [distanceMeta] : []),
+  ];
 }
 
 function buildTripDetailViewHtml(trip) {
@@ -2562,12 +2738,170 @@ function buildTripDetailViewHtml(trip) {
   const bikeTheme = getThemeColorMeta(bike?.theme_color);
   const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
   const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
-  const vehicleIcon = '';
   const bikeDisplayName = bike
     ? `${bike.manufacturer ? `${bike.manufacturer} ` : ''}${bike.name}`
     : '削除済み車両';
   const hasValidRouteUrl = Boolean(trip.route_url && /^https?:\/\//i.test(trip.route_url));
+  const ownerFlag = isTripOwner(trip);
+  const participants = getTripParticipants(trip);
+  const memberCount = Math.max(1, participants.length);
+  const perPersonCost = Math.round(stats.tripTotalCost / memberCount);
+  const activeTab = state.activeTripDetailTab === 'cost' ? 'cost' : 'memories';
 
+  const photoSpots = stats.spots.filter((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
+  const isAlbumExpanded = state.tripAlbumExpandedIds.has(trip.id);
+  const albumLimit = 9;
+  const visibleAlbumSpots = isAlbumExpanded ? photoSpots : photoSpots.slice(0, albumLimit);
+
+  // 左タブ：参加者・旅のアルバム・タイムライン（思い出・共有）
+  const participantsChipsHtml = participants
+    .map((p) => {
+      const prof = getProfileDisplay(p.user_id, p.email);
+      const isSelf = state.user?.id && String(p.user_id) === String(state.user.id);
+      return `
+        <div class="trip-member-chip ${p.isOwner ? 'is-owner' : ''}">
+          ${buildUserAvatarHtml(prof, 'sm')}
+          <div class="trip-member-chip-text">
+            <span class="trip-member-chip-name">${escapeHtml(prof.displayName)}</span>
+            ${
+              p.isOwner
+                ? '<span class="trip-member-chip-role">作成者</span>'
+                : isSelf
+                  ? '<span class="trip-member-chip-role">あなた</span>'
+                  : ''
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const participantsCardHtml = `
+    <section class="card trip-members-card">
+      <div class="care-card-header">
+        <h3 class="care-card-title">👥 参加メンバー (${memberCount}人)</h3>
+        <button type="button" class="care-mini-btn" data-action="share-trip">
+          ${ownerFlag ? '＋ 招待 / 管理' : 'メンバー一覧'}
+        </button>
+      </div>
+      <div class="trip-members-row">
+        ${participantsChipsHtml}
+      </div>
+      ${
+        memberCount === 1
+          ? `<p class="trip-members-hint">招待コードで仲間を招待すると、写真・タイムライン・高速/駐車代を一緒に記録でき、1人あたりの割り勘目安も自動計算されます。</p>`
+          : ''
+      }
+    </section>
+  `;
+
+  const albumCardHtml = `
+    <section class="card trip-album-card">
+      <div class="care-card-header">
+        <h3 class="care-card-title">🖼️ 旅のアルバム (${photoSpots.length}枚)</h3>
+        <button type="button" class="care-mini-btn" data-action="add-trip-spot">＋ 写真を追加</button>
+      </div>
+      ${
+        photoSpots.length === 0
+          ? `<p class="care-empty-desc">まだ写真がありません。複数枚まとめて追加して、旅のアルバムを作れます（スポット名なしでもOK）。</p>`
+          : `
+            <div class="trip-album-grid">
+              ${visibleAlbumSpots
+                .map((s) => {
+                  const pUrl = getResolvedPhotoUrl(s.photo_path);
+                  const authorProf = getProfileDisplay(s.author_id || trip.user_id, '', s.author_name);
+                  return `
+                    <button type="button" class="trip-album-tile" data-open-spot-lightbox="${escapeHtml(s.id)}" aria-label="${escapeHtml(s.place_name || '旅の写真')}を拡大">
+                      <img src="${escapeHtml(pUrl)}" alt="${escapeHtml(s.place_name || '旅の写真')}" loading="lazy" />
+                      ${
+                        memberCount > 1
+                          ? `<span class="trip-album-author-badge" title="${escapeHtml(authorProf.displayName)}">${buildUserAvatarHtml(authorProf, 'xs')}</span>`
+                          : ''
+                      }
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+            ${
+              photoSpots.length > albumLimit
+                ? `
+              <button type="button" class="trip-album-toggle-btn" data-toggle-trip-album="${escapeHtml(trip.id)}">
+                ${isAlbumExpanded ? 'アルバムを折りたたむ' : `すべての写真を見る（全 ${photoSpots.length}枚）`}
+              </button>
+            `
+                : ''
+            }
+          `
+      }
+    </section>
+  `;
+
+  const spotsTimelineHtml =
+    stats.spots.length === 0
+      ? `
+        <div class="empty-state" style="padding:20px 14px;">
+          <div class="empty-state-icon">📸</div>
+          <h3>タイムラインがまだありません</h3>
+          <p>立ち寄った場所・グルメ・風景の写真だけを気軽に投稿して、旅の思い出をタイムラインで共有できます。</p>
+          <button type="button" class="btn btn-primary btn-sm" data-action="add-trip-spot">＋ 最初の写真・スポットを投稿</button>
+        </div>
+      `
+      : `
+        <div class="trip-timeline">
+          ${stats.spots
+            .map((spot, idx) => {
+              const photoUrl = getResolvedPhotoUrl(spot.photo_path);
+              const hasPlaceName = Boolean(spot.place_name);
+              const authorHtml = buildAuthorMetaHtml(spot.author_id, spot.author_name, trip.user_id);
+              return `
+                <div class="trip-timeline-item">
+                  <div class="trip-timeline-rail">
+                    <span class="trip-timeline-dot">${idx + 1}</span>
+                    ${idx < stats.spots.length - 1 ? '<span class="trip-timeline-line"></span>' : ''}
+                  </div>
+                  <article class="trip-spot-card ${!hasPlaceName && photoUrl ? 'is-photo-only' : ''}">
+                    <div class="trip-spot-head">
+                      <div class="trip-spot-head-left">
+                        ${hasPlaceName ? `<h4 class="trip-spot-name">${escapeHtml(spot.place_name)}</h4>` : authorHtml}
+                      </div>
+                      <div class="trip-spot-actions">
+                        ${idx > 0 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="-1" aria-label="上へ移動">↑</button>` : ''}
+                        ${idx < stats.spots.length - 1 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="1" aria-label="下へ移動">↓</button>` : ''}
+                        <button type="button" class="care-inline-edit" data-edit-trip-spot="${escapeHtml(spot.id)}">編集</button>
+                      </div>
+                    </div>
+                    ${hasPlaceName && authorHtml ? `<div class="trip-spot-author-row">${authorHtml}</div>` : ''}
+                    ${spot.memo ? `<p class="trip-spot-memo">${escapeHtml(spot.memo)}</p>` : ''}
+                    ${
+                      photoUrl
+                        ? `
+                      <button type="button" class="trip-spot-photo-btn" data-open-spot-lightbox="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.place_name || '旅の写真')}を拡大表示">
+                        <img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(spot.place_name || '旅の写真')}" loading="lazy" />
+                        <span class="photo-thumb-zoom-hint">🔍 拡大</span>
+                      </button>
+                    `
+                        : ''
+                    }
+                  </article>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  const memoriesTabHtml = `
+    ${participantsCardHtml}
+    ${albumCardHtml}
+    <div class="section-header">
+      <h3 class="section-title">📍 タイムライン (${stats.spots.length}件)</h3>
+      <button type="button" class="section-action" data-action="add-trip-spot">＋ 投稿する</button>
+    </div>
+    ${spotsTimelineHtml}
+  `;
+
+  // 右タブ：旅の総費用（全員分・1人あたり目安・レンタル料金含む）・高速/駐車場代・燃費/給油連携
   const linkedFuelRowsHtml =
     stats.tripFuelLogs.length === 0
       ? `
@@ -2625,110 +2959,103 @@ function buildTripDetailViewHtml(trip) {
         </div>
       `;
 
-  const spotsTimelineHtml =
-    stats.spots.length === 0
-      ? `
-        <div class="empty-state" style="padding:20px 14px;">
-          <div class="empty-state-icon">📍</div>
-          <h3>立ち寄りスポットがまだありません</h3>
-          <p>休憩した道の駅・絶景ポイント・ランチのお店などを写真付きタイムラインで残せます。</p>
-          <button type="button" class="btn btn-primary btn-sm" data-action="add-trip-spot">＋ 最初のスポットを追加</button>
+  const expensesSectionHtml = (() => {
+    const tollHeld = stats.hasTollOverride;
+    const parkingHeld = stats.hasParkingOverride;
+    const allExpensesHeld =
+      (stats.expenses.length > 0 &&
+        stats.expenses.every((exp) => (exp.expense_type === 'parking' ? parkingHeld : tollHeld))) ||
+      (stats.expenses.length === 0 && (tollHeld || parkingHeld));
+
+    const heldNames = [];
+    if (tollHeld) heldNames.push('高速・有料');
+    if (parkingHeld) heldNames.push('駐車場代');
+
+    const holdBannerHtml =
+      heldNames.length > 0
+        ? `
+      <div class="trip-hold-banner">
+        <span class="trip-hold-banner-text">⏸ ${escapeHtml(heldNames.join('・'))}は上の合計入力を優先中（下の記録は保留）</span>
+        <div class="trip-hold-banner-actions">
+          ${tollHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="toll">${parkingHeld ? '高速戻す' : '合算に戻す'}</button>` : ''}
+          ${parkingHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="parking">${tollHeld ? '駐車戻す' : '合算に戻す'}</button>` : ''}
         </div>
-      `
-      : `
-        <div class="trip-timeline">
-          ${stats.spots
-            .map((spot, idx) => {
-              const photoUrl = getResolvedPhotoUrl(spot.photo_path);
-              return `
-                <div class="trip-timeline-item">
-                  <div class="trip-timeline-rail">
-                    <span class="trip-timeline-dot">${idx + 1}</span>
-                    ${idx < stats.spots.length - 1 ? '<span class="trip-timeline-line"></span>' : ''}
-                  </div>
-                  <article class="trip-spot-card">
-                    <div class="trip-spot-head">
-                      <h4 class="trip-spot-name">${escapeHtml(spot.place_name)}</h4>
-                      <div class="trip-spot-actions">
-                        ${idx > 0 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="-1" aria-label="上へ移動">↑</button>` : ''}
-                        ${idx < stats.spots.length - 1 ? `<button type="button" class="spot-move-btn" data-move-spot="${idx}" data-move-dir="1" aria-label="下へ移動">↓</button>` : ''}
-                        <button type="button" class="care-inline-edit" data-edit-trip-spot="${escapeHtml(spot.id)}">編集</button>
-                      </div>
-                    </div>
-                    ${spot.memo ? `<p class="trip-spot-memo">${escapeHtml(spot.memo)}</p>` : ''}
-                    ${
-                      photoUrl
-                        ? `
-                      <button type="button" class="trip-spot-photo-btn" data-open-spot-lightbox="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.place_name)}の写真を拡大表示">
-                        <img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(spot.place_name)}" loading="lazy" />
-                        <span class="photo-thumb-zoom-hint">🔍 拡大</span>
-                      </button>
-                    `
-                        : ''
-                    }
-                  </article>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
+      </div>
+    `
+        : '';
+
+    const expenseRowsHtml = stats.expenses
+      .map((exp) => {
+        const isParking = exp.expense_type === 'parking';
+        const isRowHeld = isParking ? parkingHeld : tollHeld;
+        const dateLabel = exp.date ? exp.date.slice(5).replace('-', '/') : '';
+        const expAuthorHtml = buildAuthorMetaHtml(exp.author_id, exp.author_name, trip.user_id);
+        return `
+          <div class="trip-expense-row ${isRowHeld ? 'is-on-hold' : ''}">
+            <div class="trip-expense-left-col">
+              <div class="trip-expense-main">
+                <span class="trip-expense-type-pill ${isParking ? 'is-parking' : 'is-toll'}">${isParking ? '🅿️ 駐車' : '🛣️ 高速'}</span>
+                <span class="trip-expense-label">${escapeHtml(exp.label || (isParking ? '駐車場代' : '高速・有料道路'))}</span>
+                ${isRowHeld ? '<span class="trip-expense-hold-pill">保留</span>' : ''}
+                ${dateLabel ? `<span class="trip-expense-date">${escapeHtml(dateLabel)}</span>` : ''}
+              </div>
+              ${expAuthorHtml ? `<div class="trip-expense-author-row">${expAuthorHtml}</div>` : ''}
+            </div>
+            <div class="trip-expense-right">
+              <strong class="${isRowHeld ? 'is-held-amount' : ''}">${formatCurrency(exp.amount, currency)}</strong>
+              <button type="button" class="care-inline-edit" data-edit-trip-expense="${escapeHtml(exp.id)}">編集</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    let expenseBodyHtml = '';
+    if (stats.expenses.length > 5) {
+      const isExpanded = state.tripExpensesExpandedIds.has(trip.id);
+      const itemsTotal = stats.tollFromItems + stats.parkingFromItems;
+      expenseBodyHtml = `
+        <details class="trip-expenses-collapse" data-trip-expenses-collapse="${escapeHtml(trip.id)}" ${isExpanded ? 'open' : ''}>
+          <summary class="trip-expenses-collapse-summary">
+            <span class="trip-collapse-label">
+              <span class="trip-collapse-caret" aria-hidden="true">▸</span>
+              <span>すべての記録（全 ${stats.expenses.length} 件）</span>
+            </span>
+            <span class="trip-collapse-sum">明細計 ${formatCurrency(itemsTotal, currency)}</span>
+          </summary>
+          <div class="trip-expense-list" style="margin-top:8px;">
+            ${expenseRowsHtml}
+          </div>
+        </details>
       `;
+    } else if (stats.expenses.length > 0) {
+      expenseBodyHtml = `<div class="trip-expense-list">${expenseRowsHtml}</div>`;
+    } else if (stats.tollCost > 0 || stats.parkingCost > 0) {
+      expenseBodyHtml = `<p class="trip-expense-empty">合計金額（高速 ${formatCurrency(stats.tollCost, currency)} / 駐車 ${formatCurrency(stats.parkingCost, currency)}）が反映中。1件ずつ記録したい場合は「＋ 高速」「＋ 駐車」から追加できます。</p>`;
+    } else {
+      expenseBodyHtml = `<p class="trip-expense-empty">ETC・有料道路・コインパーキングを1件ずつ入力できます。合計金額だけ入力したい場合は上の「高速・有料」「駐車場代」をタップしてください。</p>`;
+    }
 
-  return `
-    <div class="fuel-all-header">
-      <div class="fuel-all-header-left">
-        <button type="button" class="fuel-back-btn" data-action="close-trip-detail">← 旅一覧へ</button>
-        <div class="fuel-all-title-wrap">
-          <h3 class="fuel-all-title">旅の記録詳細</h3>
-          <div class="fuel-all-sub">${escapeHtml(periodLabel)}</div>
-        </div>
-      </div>
-      <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
-    </div>
-
-    <section class="bike-hero-card trip-detail-hero">
-      <div class="trip-hero-vehicle-row">
-        <span class="trip-hero-vehicle-pill">
-          <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
-          <span>${vehicleIcon}${escapeHtml(bikeDisplayName)}</span>
-        </span>
-        <span class="trip-hero-date-pill">📅 ${escapeHtml(periodLabel)}</span>
-      </div>
-
-      <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
-
-      <div class="trip-hero-odo-strip">
-        <div>
-          <span class="bike-hero-odo-label">総走行距離</span>
-          <div class="trip-hero-dist-val">
-            ${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} <small>km</small>` : '<small>ODO未設定</small>'}
+    return `
+      <div class="trip-expenses-section ${allExpensesHeld ? 'is-on-hold' : ''}">
+        <div class="trip-expenses-head">
+          <span class="trip-expenses-title">🧾 高速・駐車場代の入力 (${stats.expenses.length}件)</span>
+          <div class="trip-expense-actions">
+            <button type="button" class="care-mini-btn" data-add-trip-expense="toll">＋ 高速</button>
+            <button type="button" class="care-mini-btn" data-add-trip-expense="parking">＋ 駐車</button>
           </div>
         </div>
-        ${
-          stats.startOdo != null || stats.endOdo != null
-            ? `<div class="trip-hero-odo-range">${stats.startOdo != null ? formatNumber(stats.startOdo, 1) : '?'} → ${stats.endOdo != null ? formatNumber(stats.endOdo, 1) : '?'} km</div>`
-            : ''
-        }
+        ${holdBannerHtml}
+        ${expenseBodyHtml}
       </div>
+    `;
+  })();
 
-      ${
-        hasValidRouteUrl
-          ? `
-        <a class="trip-route-link-btn" href="${escapeHtml(trip.route_url)}" target="_blank" rel="noopener noreferrer">
-          <span>🗺️ ルートマップを開く</span>
-          <span>↗</span>
-        </a>
-      `
-          : ''
-      }
-
-      ${trip.memo ? `<p class="bike-hero-memo">${escapeHtml(trip.memo)}</p>` : ''}
-    </section>
-
+  const costTabHtml = `
     <section class="card trip-cost-card">
       <div class="trip-cost-top">
         <div>
-          <div class="kpi-label">この旅の総走行コスト</div>
+          <div class="kpi-label">旅の総費用（全員分${stats.isRentalBike ? '・レンタル込' : ''}）</div>
           <div class="trip-cost-total-val">${formatCurrency(Math.round(stats.tripTotalCost), currency)}</div>
         </div>
         <div class="trip-cost-top-right">
@@ -2736,7 +3063,17 @@ function buildTripDetailViewHtml(trip) {
         </div>
       </div>
 
-      <div class="trip-cost-split">
+      <div class="trip-per-person-strip">
+        <div class="trip-per-person-left">
+          <span class="trip-per-person-label">👥 1人あたり目安（${memberCount}人）</span>
+          <strong class="trip-per-person-val">${formatCurrency(perPersonCost, currency)} <small>/ 人</small></strong>
+        </div>
+        <button type="button" class="care-inline-edit" data-action="share-trip">
+          ${memberCount > 1 ? 'メンバー確認' : '＋ 招待で割り勘'}
+        </button>
+      </div>
+
+      <div class="trip-cost-split ${stats.isRentalBike ? 'is-4col' : ''}">
         <button type="button" class="trip-cost-chip is-actionable ${stats.hasFuelOverride ? 'is-overridden' : ''}" data-edit-trip-cost-total="fuel">
           <span>⛽ ガソリン代</span>
           <strong>${formatCurrency(Math.round(stats.tripFuelCost), currency)}</strong>
@@ -2770,95 +3107,26 @@ function buildTripDetailViewHtml(trip) {
                 : '＋ タップで入力'
           }</small>
         </button>
-      </div>
-
-      ${(() => {
-        const tollHeld = stats.hasTollOverride;
-        const parkingHeld = stats.hasParkingOverride;
-        const allExpensesHeld =
-          (stats.expenses.length > 0 &&
-            stats.expenses.every((exp) => (exp.expense_type === 'parking' ? parkingHeld : tollHeld))) ||
-          (stats.expenses.length === 0 && (tollHeld || parkingHeld));
-
-        const heldNames = [];
-        if (tollHeld) heldNames.push('高速・有料');
-        if (parkingHeld) heldNames.push('駐車場代');
-
-        const holdBannerHtml =
-          heldNames.length > 0
+        ${
+          stats.isRentalBike
             ? `
-          <div class="trip-hold-banner">
-            <span class="trip-hold-banner-text">⏸ ${escapeHtml(heldNames.join('・'))}は上の合計入力を優先中（下の記録は保留）</span>
-            <div class="trip-hold-banner-actions">
-              ${tollHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="toll">${parkingHeld ? '高速戻す' : '合算に戻す'}</button>` : ''}
-              ${parkingHeld ? `<button type="button" class="trip-hold-restore-btn" data-clear-trip-cost-override="parking">${tollHeld ? '駐車戻す' : '合算に戻す'}</button>` : ''}
-            </div>
-          </div>
+          <button type="button" class="trip-cost-chip is-actionable ${stats.hasRentalOverride ? 'is-overridden' : ''}" data-edit-trip-cost-total="rental">
+            <span>🔑 レンタル料金</span>
+            <strong>${formatCurrency(Math.round(stats.rentalFee), currency)}</strong>
+            <small>${
+              stats.hasRentalOverride
+                ? 'この旅用に上書き中'
+                : stats.baseRentalFee > 0
+                  ? '車両の基本料金'
+                  : '＋ タップで入力'
+            }</small>
+          </button>
         `
-            : '';
-
-        const expenseRowsHtml = stats.expenses
-          .map((exp) => {
-            const isParking = exp.expense_type === 'parking';
-            const isRowHeld = isParking ? parkingHeld : tollHeld;
-            const dateLabel = exp.date ? exp.date.slice(5).replace('-', '/') : '';
-            return `
-              <div class="trip-expense-row ${isRowHeld ? 'is-on-hold' : ''}">
-                <div class="trip-expense-main">
-                  <span class="trip-expense-type-pill ${isParking ? 'is-parking' : 'is-toll'}">${isParking ? '🅿️ 駐車' : '🛣️ 高速'}</span>
-                  <span class="trip-expense-label">${escapeHtml(exp.label || (isParking ? '駐車場代' : '高速・有料道路'))}</span>
-                  ${isRowHeld ? '<span class="trip-expense-hold-pill">保留</span>' : ''}
-                  ${dateLabel ? `<span class="trip-expense-date">${escapeHtml(dateLabel)}</span>` : ''}
-                </div>
-                <div class="trip-expense-right">
-                  <strong class="${isRowHeld ? 'is-held-amount' : ''}">${formatCurrency(exp.amount, currency)}</strong>
-                  <button type="button" class="care-inline-edit" data-edit-trip-expense="${escapeHtml(exp.id)}">編集</button>
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-
-        let expenseBodyHtml = '';
-        if (stats.expenses.length > 5) {
-          const isExpanded = state.tripExpensesExpandedIds.has(trip.id);
-          const itemsTotal = stats.tollFromItems + stats.parkingFromItems;
-          expenseBodyHtml = `
-            <details class="trip-expenses-collapse" data-trip-expenses-collapse="${escapeHtml(trip.id)}" ${isExpanded ? 'open' : ''}>
-              <summary class="trip-expenses-collapse-summary">
-                <span class="trip-collapse-label">
-                  <span class="trip-collapse-caret" aria-hidden="true">▸</span>
-                  <span>すべての記録（全 ${stats.expenses.length} 件）</span>
-                </span>
-                <span class="trip-collapse-sum">明細計 ${formatCurrency(itemsTotal, currency)}</span>
-              </summary>
-              <div class="trip-expense-list" style="margin-top:8px;">
-                ${expenseRowsHtml}
-              </div>
-            </details>
-          `;
-        } else if (stats.expenses.length > 0) {
-          expenseBodyHtml = `<div class="trip-expense-list">${expenseRowsHtml}</div>`;
-        } else if (stats.tollCost > 0 || stats.parkingCost > 0) {
-          expenseBodyHtml = `<p class="trip-expense-empty">合計金額（高速 ${formatCurrency(stats.tollCost, currency)} / 駐車 ${formatCurrency(stats.parkingCost, currency)}）が反映中。1件ずつ記録したい場合は「＋ 高速」「＋ 駐車」から追加できます。</p>`;
-        } else {
-          expenseBodyHtml = `<p class="trip-expense-empty">ETC・有料道路・コインパーキングを1件ずつ入力できます。合計金額だけ入力したい場合は上の「高速・有料」「駐車場代」をタップしてください。</p>`;
+            : ''
         }
-
-        return `
-      <div class="trip-expenses-section ${allExpensesHeld ? 'is-on-hold' : ''}">
-        <div class="trip-expenses-head">
-          <span class="trip-expenses-title">🧾 高速・駐車場代の入力 (${stats.expenses.length}件)</span>
-          <div class="trip-expense-actions">
-            <button type="button" class="care-mini-btn" data-add-trip-expense="toll">＋ 高速</button>
-            <button type="button" class="care-mini-btn" data-add-trip-expense="parking">＋ 駐車</button>
-          </div>
-        </div>
-        ${holdBannerHtml}
-        ${expenseBodyHtml}
       </div>
-        `;
-      })()}
+
+      ${expensesSectionHtml}
 
       <div class="trip-fuel-kpi-row">
         <div class="trip-fuel-kpi-item">
@@ -2869,7 +3137,7 @@ function buildTripDetailViewHtml(trip) {
               stats.avgKmPerLiterSource === 'full_tank'
                 ? '満タン給油から算出'
                 : stats.avgKmPerLiterSource === 'odo_estimate'
-                  ? '旅ODO÷給油量（参考値）'
+                  ? '走行距離÷給油量（参考値）'
                   : '給油ログから自動算出'
             }
           </span>
@@ -2918,13 +3186,73 @@ function buildTripDetailViewHtml(trip) {
         </div>
       </details>
     </section>
+  `;
 
-    <div class="section-header">
-      <h3 class="section-title">📍 立ち寄りスポット (${stats.spots.length}件)</h3>
-      <button type="button" class="section-action" data-action="add-trip-spot">＋ スポット追加</button>
+  return `
+    <div class="fuel-all-header">
+      <div class="fuel-all-header-left">
+        <button type="button" class="fuel-back-btn" data-action="close-trip-detail">← 旅一覧へ</button>
+        <div class="fuel-all-title-wrap">
+          <h3 class="fuel-all-title">旅の記録詳細</h3>
+          <div class="fuel-all-sub">${escapeHtml(periodLabel)}</div>
+        </div>
+      </div>
+      <div class="trip-detail-header-actions">
+        <button type="button" class="care-mini-btn" data-action="share-trip">👥 ${memberCount > 1 ? `${memberCount}人` : '招待'}</button>
+        <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
+      </div>
     </div>
 
-    ${spotsTimelineHtml}
+    <section class="bike-hero-card trip-detail-hero">
+      <div class="trip-hero-vehicle-row">
+        <span class="trip-hero-vehicle-pill">
+          <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
+          <span>${escapeHtml(bikeDisplayName)}</span>
+        </span>
+        <span class="trip-hero-date-pill">📅 ${escapeHtml(periodLabel)}</span>
+      </div>
+
+      <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
+
+      <div class="trip-hero-odo-strip">
+        <div>
+          <span class="bike-hero-odo-label">総走行距離</span>
+          <div class="trip-hero-dist-val">
+            ${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} <small>km</small>` : '<small>未設定</small>'}
+          </div>
+        </div>
+        ${
+          memberCount > 1
+            ? `<span class="trip-hero-members-badge">👥 ${memberCount}人で共有中</span>`
+            : ''
+        }
+      </div>
+
+      ${
+        hasValidRouteUrl
+          ? `
+        <a class="trip-route-link-btn" href="${escapeHtml(trip.route_url)}" target="_blank" rel="noopener noreferrer">
+          <span>🗺️ ルートマップを開く</span>
+          <span>↗</span>
+        </a>
+      `
+          : ''
+      }
+
+      ${trip.memo ? `<p class="bike-hero-memo">${escapeHtml(trip.memo)}</p>` : ''}
+    </section>
+
+    <div class="sub-tabs trip-detail-subtabs" role="tablist" aria-label="旅詳細の表示切り替え">
+      <button type="button" class="sub-tab-btn ${activeTab === 'memories' ? 'is-active' : ''}" data-trip-detail-tab="memories" role="tab" aria-selected="${activeTab === 'memories'}">
+        <span>📸 思い出・タイムライン</span>
+        <span class="tab-count">${stats.spots.length}</span>
+      </button>
+      <button type="button" class="sub-tab-btn ${activeTab === 'cost' ? 'is-active' : ''}" data-trip-detail-tab="cost" role="tab" aria-selected="${activeTab === 'cost'}">
+        <span>💰 総走行コスト</span>
+      </button>
+    </div>
+
+    ${activeTab === 'memories' ? memoriesTabHtml : costTabHtml}
   `;
 }
 
@@ -2940,24 +3268,28 @@ function buildTripsViewHtml() {
     `;
   }
 
-  if (state.bikes.length === 0) {
-    return `
-      <div class="empty-state">
-        <div class="empty-state-icon">🗺️</div>
-        <h3>まずは車両を登録しましょう</h3>
-        <p>バイクや車を登録すると、車両ごとのツーリング・ドライブ記録と給油自動連携が利用できます。</p>
-        <button type="button" class="btn btn-primary" data-nav="bikes">車両管理へ移動</button>
-      </div>
-    `;
-  }
-
-  // 詳細画面表示中
+  // 詳細画面表示中（自分の車両が0台でも招待された旅は見られる）
   if (state.activeTripId) {
     const activeTrip = state.tripLogs.find((t) => t.id === state.activeTripId);
     if (activeTrip) {
       return buildTripDetailViewHtml(activeTrip);
     }
     state.activeTripId = null;
+  }
+
+  const garageBikes = getGarageBikes();
+  if (garageBikes.length === 0 && state.tripLogs.length === 0) {
+    return `
+      <div class="empty-state">
+        <div class="empty-state-icon">🗺️</div>
+        <h3>まずは車両を登録、または旅に参加しましょう</h3>
+        <p>バイクや車を登録すると旅の記録と給油自動連携が利用できます。仲間から招待コードを受け取っている場合はそのまま参加できます。</p>
+        <div class="trip-empty-actions">
+          <button type="button" class="btn btn-primary" data-nav="bikes">車両管理へ移動</button>
+          <button type="button" class="btn btn-secondary" data-action="join-shared-trip">👥 招待コードで旅に参加</button>
+        </div>
+      </div>
+    `;
   }
 
   // 一覧画面：所有車両は設定した並び順で表示し、レンタル車両はまとめて1つのアイコンに集約
@@ -3026,8 +3358,11 @@ function buildTripsViewHtml() {
         <div class="empty-state">
           <div class="empty-state-icon">🗺️</div>
           <h3>旅・お出かけの記録がまだありません</h3>
-          <p>ツーリングやドライブの日程・ODO・高速/駐車場代・スポット写真をまとめて残すと、期間中の給油から実燃費と総コストを自動集計します。</p>
-          <button type="button" class="btn btn-primary" data-action="add-trip">＋ 最初の旅を記録</button>
+          <p>ツーリングやドライブの日程・走行距離・高速/駐車場代・写真を残して、仲間ともリアルタイムに共有できます。</p>
+          <div class="trip-empty-actions">
+            ${garageBikes.length > 0 ? `<button type="button" class="btn btn-primary" data-action="add-trip">＋ 最初の旅を記録</button>` : ''}
+            <button type="button" class="btn btn-secondary" data-action="join-shared-trip">👥 招待コードで旅に参加</button>
+          </div>
         </div>
       `
       : filteredTrips
@@ -3037,9 +3372,10 @@ function buildTripsViewHtml() {
             const bikeTheme = getThemeColorMeta(bike?.theme_color);
             const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
-            const firstSpotWithPhoto = stats.spots.find((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
-            const cardPhotoUrl = firstSpotWithPhoto ? getResolvedPhotoUrl(firstSpotWithPhoto.photo_path) : '';
-            const vehiclePrefix = '';
+            const photoSpots = stats.spots.filter((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
+            const cardPhotoUrl = photoSpots.length > 0 ? getResolvedPhotoUrl(photoSpots[0].photo_path) : '';
+            const participants = getTripParticipants(trip);
+            const isSharedTrip = participants.length > 1 || !isTripOwner(trip);
 
             return `
               <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : ''}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
@@ -3048,17 +3384,20 @@ function buildTripsViewHtml() {
                     ? `
                   <div class="trip-card-cover-wrap">
                     <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" loading="lazy" />
-                    <span class="trip-card-photo-count">📍 スポット ${stats.spots.length}件</span>
+                    <span class="trip-card-photo-count">📸 ${photoSpots.length}枚</span>
                   </div>
                 `
                     : ''
                 }
                 <div class="trip-card-body">
                   <div class="trip-card-meta-top">
-                    <span class="trip-vehicle-badge">
-                      <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
-                      <span>${vehiclePrefix}${escapeHtml(bike ? bike.name : '車両')}</span>
-                    </span>
+                    <div class="trip-card-badges-left">
+                      <span class="trip-vehicle-badge">
+                        <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
+                        <span>${escapeHtml(bike ? bike.name : '車両')}</span>
+                      </span>
+                      ${isSharedTrip ? `<span class="log-tag is-shared-tag">👥 ${participants.length}人</span>` : ''}
+                    </div>
                     <span class="log-date">${escapeHtml(periodLabel)}</span>
                   </div>
 
@@ -3074,16 +3413,17 @@ function buildTripsViewHtml() {
                       <strong>${stats.tripAvgKmPerLiter != null ? `${formatNumber(stats.tripAvgKmPerLiter, 1)} km/L` : '-'}</strong>
                     </div>
                     <div>
-                      <span>総走行コスト</span>
+                      <span>旅の総費用</span>
                       <strong>${formatCurrency(Math.round(stats.tripTotalCost), currency)}</strong>
                     </div>
                   </div>
 
                   <div class="log-meta-strip">
                     <span>⛽ 給油 ${stats.tripFuelCount}回 (${formatNumber(stats.tripFuelLiters, 1)} L)</span>
+                    ${stats.isRentalBike && stats.rentalFee > 0 ? `<span>🔑 レンタル ${formatCurrency(stats.rentalFee, currency)}</span>` : ''}
                     ${stats.tollCost > 0 ? `<span>🛣️ 高速 ${formatCurrency(stats.tollCost, currency)}</span>` : ''}
                     ${stats.parkingCost > 0 ? `<span>🅿️ 駐車 ${formatCurrency(stats.parkingCost, currency)}</span>` : ''}
-                    ${!cardPhotoUrl ? `<span>📍 スポット ${stats.spots.length}件</span>` : ''}
+                    ${!cardPhotoUrl ? `<span>📍 投稿 ${stats.spots.length}件</span>` : ''}
                   </div>
 
                   ${trip.memo ? `<p class="trip-card-memo">${escapeHtml(trip.memo)}</p>` : ''}
@@ -3100,7 +3440,10 @@ function buildTripsViewHtml() {
 
     <div class="section-header">
       <h3 class="section-title">旅・お出かけログ (${filteredTrips.length}件)</h3>
-      <button type="button" class="section-action" data-action="add-trip">＋ 新しい旅</button>
+      <div class="trip-list-header-actions">
+        <button type="button" class="care-mini-btn" data-action="join-shared-trip">👥 コードで参加</button>
+        ${garageBikes.length > 0 ? `<button type="button" class="section-action" data-action="add-trip">＋ 新しい旅</button>` : ''}
+      </div>
     </div>
 
     <div class="log-list">${tripCardsHtml}</div>
@@ -3189,7 +3532,8 @@ function buildManageVehicleCardHtml(bike) {
 }
 
 function buildBikesManageViewHtml() {
-  const activeBike = state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
+  const garageBikes = getGarageBikes();
+  const activeBike = garageBikes.find((b) => b.id === state.activeBikeId) || garageBikes[0];
   const activeCoverUrl = activeBike ? getBikeCoverUrl(activeBike) : '';
   const activeStats = activeBike
     ? calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs)
@@ -3260,7 +3604,7 @@ function buildBikesManageViewHtml() {
   return `
     ${activeBannerHtml}
     <div class="section-header">
-      <h3 class="section-title">登録済み車両 (${state.bikes.length}台)</h3>
+      <h3 class="section-title">登録済み車両 (${garageBikes.length}台)</h3>
       <button type="button" class="manage-sort-btn" data-action="join-shared-bike">
         <span>👥 招待コードで追加</span>
       </button>
@@ -3468,19 +3812,27 @@ function buildSettingsViewHtml() {
       </div>
     </details>
 
-    <section class="card settings-group">
-      <div>
-        <h3 class="settings-title">👥 車両の共有（家族・パートナー同期）</h3>
+    ${(() => {
+      const sharedBikes = getGarageBikes().filter((b) => isBikeShared(b));
+      const sharingHint = sharedBikes.length > 0 ? `${sharedBikes.length}台共有中` : '招待コードで同期';
+      return `
+    <details class="card care-details-card" id="settings-sharing-details" ${state.settingsSharingOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">👥 車両の共有</h3>
+        </div>
+        <span class="field-hint">${escapeHtml(sharingHint)}</span>
+      </summary>
+      <div class="care-details-content">
         <p class="settings-desc">
           オーナーから受け取った6桁の招待コードを入力すると、対象の車両が一覧に追加され、給油・整備・消耗品・写真がリアルタイム同期されます。
         </p>
-      </div>
-      <div class="form-stack">
-        <button type="button" class="btn btn-primary btn-block" data-action="join-shared-bike">👥 招待コードで車両を追加</button>
-        ${(() => {
-          const sharedBikes = state.bikes.filter((b) => isBikeShared(b));
-          if (sharedBikes.length === 0) return '';
-          return `
+        <div class="form-stack">
+          <button type="button" class="btn btn-primary btn-block" data-action="join-shared-bike">👥 招待コードで車両を追加</button>
+          ${
+            sharedBikes.length > 0
+              ? `
             <div class="settings-shared-list">
               ${sharedBikes
                 .map((b) => {
@@ -3498,11 +3850,28 @@ function buildSettingsViewHtml() {
                 })
                 .join('')}
             </div>
-          `;
-        })()}
+          `
+              : ''
+          }
+        </div>
       </div>
-    </section>
+    </details>
+      `;
+    })()}
 
+    ${(() => {
+      const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+      const draftNickname =
+        state.profileDraftNickname !== null ? state.profileDraftNickname : myProfile.nickname;
+      const previewAvatarUrl = state.profileDraftAvatar
+        ? state.profileDraftAvatar.dataUrl
+        : state.profileDraftRemoveAvatar
+          ? ''
+          : myProfile.avatarUrl;
+      const previewInitial = ((draftNickname || myProfile.displayName || '?').slice(0, 1) || '?').toUpperCase();
+      const hasPreviewAvatar = Boolean(previewAvatarUrl);
+
+      return `
     <section class="card settings-group">
       <div>
         <h3 class="settings-title">同期・アカウント</h3>
@@ -3513,6 +3882,56 @@ function buildSettingsViewHtml() {
               : '現在はローカルデモモードで動作しています（端末内 localStorage 保存）。'
           }
         </p>
+      </div>
+
+      <div class="profile-editor-box">
+        <div class="profile-editor-head">
+          <div class="profile-avatar-preview-wrap">
+            ${
+              hasPreviewAvatar
+                ? `<span class="user-avatar is-lg"><img src="${escapeHtml(previewAvatarUrl)}" alt="プロフィール写真" /></span>`
+                : `<span class="user-avatar is-lg is-placeholder" aria-hidden="true">${escapeHtml(previewInitial)}</span>`
+            }
+          </div>
+          <div class="profile-avatar-controls">
+            <div class="profile-display-preview">表示名：<strong>${escapeHtml(draftNickname.trim() || myProfile.displayName)}</strong></div>
+            <div class="profile-avatar-btns">
+              <label class="btn btn-secondary btn-sm profile-avatar-pick-btn" for="profile-avatar-input">
+                📷 写真を選択
+                <input id="profile-avatar-input" type="file" accept="image/*" hidden />
+              </label>
+              ${
+                hasPreviewAvatar
+                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="profile-avatar-remove-btn">削除</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        ${
+          state.profilesTableMissing
+            ? `
+          <div class="auth-notice" style="margin:0;">
+            <strong>プロフィール機能のSQLが未適用です</strong>
+            <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行してください。</span>
+          </div>
+        `
+            : ''
+        }
+
+        <form id="profile-form" class="form-stack">
+          <div class="field">
+            <label for="profile-nickname-input">ニックネーム（表示名）</label>
+            <input id="profile-nickname-input" name="nickname" type="text" maxlength="40"
+              placeholder="例: ゆうき（共有・旅ログに表示）"
+              value="${escapeHtml(draftNickname)}" />
+            <span class="field-hint">未設定の場合はメールアドレスの先頭部分が仮表示されます</span>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" id="profile-save-btn" ${state.isSavingProfile || state.profilesTableMissing ? 'disabled' : ''}>
+            ${state.isSavingProfile ? '保存中...' : 'プロフィールを保存'}
+          </button>
+        </form>
       </div>
 
       <div class="form-stack">
@@ -3528,6 +3947,8 @@ function buildSettingsViewHtml() {
         </button>
       </div>
     </section>
+      `;
+    })()}
 
     <section class="card settings-group">
       <h3 class="settings-title">PWA・写真圧縮仕様</h3>
@@ -3577,6 +3998,10 @@ function bindMainEvents() {
       state.careTipsOpen = false;
       state.settingsHomeCurrencyOpen = false;
       state.settingsRateOpen = false;
+      state.settingsSharingOpen = false;
+      state.profileDraftNickname = null;
+      state.profileDraftAvatar = null;
+      state.profileDraftRemoveAvatar = false;
       state.fuelHistoryShowAll = false;
       state.maintHistoryShowAll = false;
       state.maintHistoryCategory = 'all';
@@ -3716,7 +4141,11 @@ function bindMainEvents() {
         ? state.tripLogs.find((t) => t.id === state.activeTripId)
         : null;
       if (viewingTrip) {
-        openTripSpotEditor(viewingTrip, null);
+        if (state.activeTripDetailTab === 'cost') {
+          openTripExpenseEditor(viewingTrip, null, 'toll');
+        } else {
+          openTripSpotEditor(viewingTrip, null);
+        }
       } else {
         openTripEditor(null);
       }
@@ -3748,6 +4177,7 @@ function bindMainEvents() {
   appRoot.querySelectorAll('[data-open-trip]').forEach((card) => {
     const open = () => {
       state.activeTripId = card.getAttribute('data-open-trip');
+      state.activeTripDetailTab = 'memories';
       window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     };
@@ -3758,6 +4188,36 @@ function bindMainEvents() {
         open();
       }
     });
+  });
+  appRoot.querySelectorAll('[data-trip-detail-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-trip-detail-tab') === 'cost' ? 'cost' : 'memories';
+      if (state.activeTripDetailTab === next) return;
+      state.activeTripDetailTab = next;
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-toggle-trip-album]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tid = btn.getAttribute('data-toggle-trip-album');
+      if (!tid) return;
+      if (state.tripAlbumExpandedIds.has(tid)) {
+        state.tripAlbumExpandedIds.delete(tid);
+      } else {
+        state.tripAlbumExpandedIds.add(tid);
+      }
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-action="share-trip"]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (trip) openTripShareEditor(trip);
+    });
+  });
+  appRoot.querySelectorAll('[data-action="join-shared-trip"]').forEach((btn) => {
+    btn.addEventListener('click', () => openJoinSharedTripEditor());
   });
   appRoot.querySelectorAll('[data-action="close-trip-detail"]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3778,7 +4238,8 @@ function bindMainEvents() {
       const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (!trip) return;
       const rawType = btn.getAttribute('data-edit-trip-cost-total');
-      const expType = rawType === 'fuel' || rawType === 'parking' ? rawType : 'toll';
+      const expType =
+        rawType === 'fuel' || rawType === 'parking' || rawType === 'rental' ? rawType : 'toll';
       openTripCostTotalEditor(trip, expType);
     });
   });
@@ -3789,7 +4250,8 @@ function bindMainEvents() {
       const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (!trip) return;
       const rawType = btn.getAttribute('data-clear-trip-cost-override');
-      const expType = rawType === 'fuel' || rawType === 'parking' ? rawType : 'toll';
+      const expType =
+        rawType === 'fuel' || rawType === 'parking' || rawType === 'rental' ? rawType : 'toll';
       clearTripCostOverride(trip.id, expType);
     });
   });
@@ -3904,8 +4366,12 @@ function bindMainEvents() {
         photoSpots.findIndex((s) => String(s.id) === String(spotId))
       );
       const targetSpot = photoSpots[startIdx];
+      const spotTitlePart = targetSpot?.place_name ? `・${targetSpot.place_name}` : '';
+      const spotAuthorPart = targetSpot
+        ? ` by ${getProfileDisplay(targetSpot.author_id || trip.user_id, '', targetSpot.author_name).displayName}`
+        : '';
       const caption = targetSpot
-        ? `${trip.title}・${targetSpot.place_name}${targetSpot.memo ? `（${targetSpot.memo}）` : ''}`
+        ? `${trip.title}${spotTitlePart}${targetSpot.memo ? `（${targetSpot.memo}）` : ''}${spotAuthorPart}`
         : trip.title;
       lightbox.open(urls, startIdx, caption);
     });
@@ -4310,6 +4776,69 @@ function bindMainEvents() {
   settingsRateDetails?.addEventListener('toggle', () => {
     state.settingsRateOpen = settingsRateDetails.open;
   });
+  const settingsSharingDetails = document.getElementById('settings-sharing-details');
+  settingsSharingDetails?.addEventListener('toggle', () => {
+    state.settingsSharingOpen = settingsSharingDetails.open;
+  });
+
+  // 設定画面：プロフィール編集（ニックネーム・丸型プロフィール写真）
+  const profileNicknameInput = document.getElementById('profile-nickname-input');
+  profileNicknameInput?.addEventListener('input', () => {
+    state.profileDraftNickname = profileNicknameInput.value;
+  });
+  const profileAvatarInput = document.getElementById('profile-avatar-input');
+  profileAvatarInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 512,
+        quality: 0.82,
+      });
+      state.profileDraftAvatar = compressed;
+      state.profileDraftRemoveAvatar = false;
+      render();
+      showToast('プロフィール写真を読み込みました。「プロフィールを保存」で反映されます', 'info');
+    } catch (err) {
+      showToast(`写真の読み込みに失敗しました: ${err.message}`, 'error');
+    } finally {
+      profileAvatarInput.value = '';
+    }
+  });
+  document.getElementById('profile-avatar-remove-btn')?.addEventListener('click', () => {
+    state.profileDraftAvatar = null;
+    state.profileDraftRemoveAvatar = true;
+    render();
+  });
+  const profileForm = document.getElementById('profile-form');
+  profileForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.isSavingProfile) return;
+    const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+    const nextNickname = String(profileNicknameInput?.value || '').trim();
+    state.isSavingProfile = true;
+    render();
+    try {
+      const saved = await repo.saveUserProfile({
+        nickname: nextNickname,
+        newCompressedAvatar: state.profileDraftAvatar,
+        removeAvatar: state.profileDraftRemoveAvatar,
+        existingAvatarUrl: myProfile.rawAvatarPath,
+      });
+      upsertById(state.profiles, saved);
+      state.profileDraftNickname = null;
+      state.profileDraftAvatar = null;
+      state.profileDraftRemoveAvatar = false;
+      state.isSavingProfile = false;
+      await hydratePhotoUrls();
+      showToast('プロフィールを保存しました', 'success');
+      render();
+    } catch (err) {
+      state.isSavingProfile = false;
+      showToast(`プロフィール保存エラー: ${err.message}`, 'error');
+      render();
+    }
+  });
 
   // 設定画面：変換元・換算先プルダウン＆入替＆レート一覧チップ切替
   document.getElementById('setting-rate-from')?.addEventListener('change', (e) => {
@@ -4592,6 +5121,7 @@ async function openBikeShareEditor(bike) {
     initialInvite: info.invite || null,
     sharingTableMissing: Boolean(info.missingTable),
     isDemoMode: state.mode !== 'supabase',
+    resolveMemberProfile: (uid, email) => getProfileDisplay(uid, email),
     onCreateInvite: async (bikeId) => {
       const created = await repo.createBikeInvite(bikeId, 168);
       showToast(`招待コード「${created.code}」を発行しました`, 'success');
@@ -4635,6 +5165,84 @@ function openJoinSharedBikeEditor() {
         showToast(`「${res.bike_name || '車両'}」はすでに共有一覧に追加済みです`, 'info');
       } else {
         showToast(`「${res?.bike_name || '共有車両'}」を一覧に追加しました！`, 'success');
+      }
+      render();
+    },
+  });
+}
+
+async function openTripShareEditor(trip) {
+  if (!trip) return;
+  const ownerFlag = isTripOwner(trip);
+  let info = {
+    members: getTripMembersForTrip(trip.id),
+    invite: null,
+    missingTable: state.tripSharingTableMissing,
+  };
+  try {
+    info = await repo.getTripSharingInfo(trip.id, ownerFlag);
+    state.tripSharingTableMissing = Boolean(info.missingTable);
+    if (!info.missingTable) {
+      state.tripMembers = [
+        ...state.tripMembers.filter((m) => String(m.trip_id) !== String(trip.id)),
+        ...(info.members || []),
+      ];
+    }
+  } catch (err) {
+    showToast(`旅の共有情報の読み込みに失敗しました: ${err.message}`, 'error');
+  }
+
+  modals.openTripShareModal({
+    trip,
+    isOwner: ownerFlag,
+    currentUserId: state.user?.id || '',
+    initialMembers: info.members || [],
+    initialInvite: info.invite || null,
+    tripSharingTableMissing: Boolean(info.missingTable),
+    isDemoMode: state.mode !== 'supabase',
+    resolveMemberProfile: (uid, email) => getProfileDisplay(uid, email),
+    onCreateInvite: async (tripId) => {
+      const created = await repo.createTripInvite(tripId, 168);
+      showToast(`旅の招待コード「${created.code}」を発行しました`, 'success');
+      return created;
+    },
+    onRevokeInvite: async (tripId) => {
+      await repo.revokeTripInvite(tripId);
+      showToast('旅の招待コードを無効化しました');
+    },
+    onRemoveMember: async (memberRowId) => {
+      await repo.removeTripMember(memberRowId);
+      state.tripMembers = state.tripMembers.filter((m) => String(m.id) !== String(memberRowId));
+      showToast('参加メンバーを外しました');
+      render();
+    },
+    onLeaveShare: async (memberRowId) => {
+      await repo.removeTripMember(memberRowId);
+      state.activeTripId = null;
+      await refreshAllData({ silent: true });
+      showToast(`「${trip.title}」の共有から抜けました`);
+    },
+  });
+}
+
+function openJoinSharedTripEditor() {
+  modals.openJoinSharedTripModal({
+    tripSharingTableMissing: state.tripSharingTableMissing,
+    isDemoMode: state.mode !== 'supabase',
+    onJoin: async (code) => {
+      const res = await repo.joinTripByInviteCode(code);
+      await refreshAllData({ silent: true });
+      if (res?.trip_id && state.tripLogs.some((t) => String(t.id) === String(res.trip_id))) {
+        state.activeNav = 'trips';
+        state.activeTripId = res.trip_id;
+        state.activeTripDetailTab = 'memories';
+      }
+      if (res?.status === 'already_owner') {
+        showToast(`「${res.trip_title || '旅の記録'}」はあなたが作成した旅です`, 'info');
+      } else if (res?.status === 'already_member') {
+        showToast(`「${res.trip_title || '旅の記録'}」にはすでに参加済みです`, 'info');
+      } else {
+        showToast(`旅「${res?.trip_title || '共有された旅'}」に参加しました！`, 'success');
       }
       render();
     },
@@ -4685,7 +5293,7 @@ function openVehicleSortEditor(ownershipType = 'owned') {
 async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === tripId);
   if (!latestTrip || !fuelLogId) return null;
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   if (linkedFuels.some((lf) => String(lf.fuel_log_id) === String(fuelLogId))) {
     return latestTrip;
@@ -4696,7 +5304,7 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   ];
   const updated = await repo.updateTripSpots(
     tripId,
-    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
+    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
     []
   );
   upsertById(state.tripLogs, updated);
@@ -4705,13 +5313,13 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
 
 async function unlinkOutOfRangeTripFuel(trip, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   const nextLinkedFuels = linkedFuels.filter((lf) => String(lf.fuel_log_id) !== String(fuelLogId));
   try {
     const updated = await repo.updateTripSpots(
       latestTrip.id,
-      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
+      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
       []
     );
     upsertById(state.tripLogs, updated);
@@ -4736,7 +5344,7 @@ function openTripFuelLinkEditor(trip) {
     linkedFuelIds: tripStats.linkedFuelIds,
     onSave: async (nextLinkedIds) => {
       const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-      const { spots, expenses, tripOnlyFuels, costOverrides } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, tripOnlyFuels, costOverrides, distanceMeta } = splitTripSpotsAndExpenses(latestTrip);
       const nextLinkedFuels = nextLinkedIds.map((fid) => ({
         id: `link-fuel-${fid}`,
         entry_type: 'linked_fuel',
@@ -4744,7 +5352,7 @@ function openTripFuelLinkEditor(trip) {
       }));
       const updated = await repo.updateTripSpots(
         latestTrip.id,
-        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides }),
+        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4787,7 +5395,7 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onSave: async (payload, options = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
 
       // 編集中に「給油履歴にも反映する」を ON に切り替えた場合：本体 fuel_logs へ追加し旅専用から移行
@@ -4814,6 +5422,7 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
             linkedFuels: nextLinked,
             tripOnlyFuels: nextTripOnly,
             costOverrides,
+            distanceMeta,
           }),
           []
         );
@@ -4841,12 +5450,14 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
               is_full_tank: payload.is_full_tank,
               fuel_type: payload.fuel_type,
               memo: payload.memo,
+              author_id: tripFuel.author_id || state.user?.id || '',
+              author_name: tripFuel.author_name || '',
             }
           : tf
       );
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides }),
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides, distanceMeta }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4855,12 +5466,12 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextTripOnly = tripOnlyFuels.filter((tf) => String(tf.id) !== String(target.id));
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides }),
+        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides, distanceMeta }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -4930,8 +5541,9 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
       // 旅ページから「給油履歴にも反映する」OFF で保存 → この旅専用としてのみ保存
       if (fromTrip && options.syncToFuelHistory === false) {
         const latestTrip = state.tripLogs.find((t) => t.id === fromTrip.id) || fromTrip;
-        const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+        const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
           splitTripSpotsAndExpenses(latestTrip);
+        const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
         const newTripFuel = {
           id: `tfuel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           entry_type: 'trip_fuel',
@@ -4942,6 +5554,8 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
           is_full_tank: payload.is_full_tank,
           fuel_type: payload.fuel_type,
           memo: payload.memo,
+          author_id: state.user?.id || '',
+          author_name: myProf.displayName,
         };
         const updated = await repo.updateTripSpots(
           fromTrip.id,
@@ -4951,6 +5565,7 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
             linkedFuels,
             tripOnlyFuels: [...tripOnlyFuels, newTripFuel],
             costOverrides,
+            distanceMeta,
           }),
           []
         );
@@ -5064,14 +5679,19 @@ async function createTripFromActiveRental() {
 }
 
 function openTripEditor(trip) {
-  if (state.bikes.length === 0) {
-    showToast('先に車両を登録してください', 'warn');
-    return;
-  }
   const orderedVehicles = [
     ...getVehiclesByOwnership('owned'),
     ...getVehiclesByOwnership('rental'),
   ];
+  // 招待された旅を編集する際、対象車両が他ユーザーの車両であればプルダウン選択肢へ安全に含める
+  if (trip?.bike_id && !orderedVehicles.some((b) => b.id === trip.bike_id)) {
+    const linkedBike = state.bikes.find((b) => b.id === trip.bike_id);
+    if (linkedBike) orderedVehicles.unshift(linkedBike);
+  }
+  if (orderedVehicles.length === 0) {
+    showToast('先に車両を登録してください', 'warn');
+    return;
+  }
   const rentalFirstId = getVehiclesByOwnership('rental')[0]?.id || '';
   const defaultBikeId =
     trip?.bike_id ||
@@ -5087,6 +5707,7 @@ function openTripEditor(trip) {
     bikes: orderedVehicles,
     defaultBikeId,
     trip,
+    isOwner: trip ? isTripOwner(trip) : true,
     getOdoCandidates: (bikeId, targetDate, mode) => {
       const b = state.bikes.find((item) => item.id === bikeId);
       return buildOdoCandidatesForBike({
@@ -5163,7 +5784,8 @@ async function clearTripCostOverride(tripId, expenseType = 'toll') {
   if (!latestTrip) return;
   const isFuel = expenseType === 'fuel';
   const isParking = expenseType === 'parking';
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+  const isRental = expenseType === 'rental';
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   const nextOverrides = costOverrides.filter((ov) => ov.cost_type !== expenseType);
 
@@ -5172,7 +5794,7 @@ async function clearTripCostOverride(tripId, expenseType = 'toll') {
     patchColumns.parking_cost = expenses
       .filter((ex) => ex.expense_type === 'parking')
       .reduce((sum, ex) => sum + (Number(ex.amount) || 0), 0);
-  } else if (!isFuel) {
+  } else if (!isFuel && !isRental) {
     patchColumns.toll_cost = expenses
       .filter((ex) => ex.expense_type === 'toll')
       .reduce((sum, ex) => sum + (Number(ex.amount) || 0), 0);
@@ -5181,15 +5803,24 @@ async function clearTripCostOverride(tripId, expenseType = 'toll') {
   try {
     const updated = await repo.updateTripExpenses(
       tripId,
-      combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels, costOverrides: nextOverrides }),
+      combineTripMeta({
+        spots,
+        expenses,
+        linkedFuels,
+        tripOnlyFuels,
+        costOverrides: nextOverrides,
+        distanceMeta,
+      }),
       patchColumns
     );
     upsertById(state.tripLogs, updated);
-    const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
+    const label = isFuel ? 'ガソリン代' : isRental ? 'レンタル料金' : isParking ? '駐車場代' : '高速・有料道路';
     showToast(
-      isFuel
-        ? `${label}の手入力を解除し、給油ログの自動集計に戻しました`
-        : `${label}の手入力を解除し、下の個別入力の合算に戻しました`,
+      isRental
+        ? `${label}の上書きを解除し、車両の基本料金に戻しました`
+        : isFuel
+          ? `${label}の手入力を解除し、給油ログの自動集計に戻しました`
+          : `${label}の手入力を解除し、下の個別入力の合算に戻しました`,
       'success'
     );
     render();
@@ -5204,26 +5835,35 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
   const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
   const isFuel = expenseType === 'fuel';
   const isParking = expenseType === 'parking';
+  const isRental = expenseType === 'rental';
   const currentTotal = isFuel
     ? stats.tripFuelCost
-    : isParking
-      ? stats.parkingCost
-      : stats.tollCost;
+    : isRental
+      ? stats.rentalFee
+      : isParking
+        ? stats.parkingCost
+        : stats.tollCost;
   const autoTotal = isFuel
     ? stats.fuelCostFromLogs
-    : isParking
-      ? stats.parkingFromItems
-      : stats.tollFromItems;
+    : isRental
+      ? stats.baseRentalFee
+      : isParking
+        ? stats.parkingFromItems
+        : stats.tollFromItems;
   const itemCount = isFuel
     ? stats.tripFuelCount
-    : isParking
-      ? stats.parkingItemCount
-      : stats.tollItemCount;
+    : isRental
+      ? 0
+      : isParking
+        ? stats.parkingItemCount
+        : stats.tollItemCount;
   const isOverridden = isFuel
     ? stats.hasFuelOverride
-    : isParking
-      ? stats.hasParkingOverride
-      : stats.hasTollOverride;
+    : isRental
+      ? stats.hasRentalOverride
+      : isParking
+        ? stats.hasParkingOverride
+        : stats.hasTollOverride;
 
   modals.openTripCostTotalModal({
     trip,
@@ -5237,14 +5877,14 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
       await clearTripCostOverride(tripId, expenseType);
     },
     onSave: async (totalAmount) => {
-      // 空欄で保存した場合は手入力上書きを解除して自動集計／個別合算へ戻す
+      // 空欄で保存した場合は手入力上書きを解除して自動集計／個別合算／基本料金へ戻す
       if (totalAmount === null) {
         await clearTripCostOverride(tripId, expenseType);
         return;
       }
 
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       // 個別明細（expenses）は一切消さず保留のまま保持し、cost_override のみ更新して優先させる
       const nextOverrides = [
@@ -5256,11 +5896,12 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
           amount: Math.max(0, Number(totalAmount) || 0),
         },
       ];
-      const patchColumns = isFuel
-        ? {}
-        : isParking
-          ? { parking_cost: totalAmount }
-          : { toll_cost: totalAmount };
+      const patchColumns =
+        isFuel || isRental
+          ? {}
+          : isParking
+            ? { parking_cost: totalAmount }
+            : { toll_cost: totalAmount };
 
       const updated = await repo.updateTripExpenses(
         tripId,
@@ -5270,11 +5911,12 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
           linkedFuels,
           tripOnlyFuels,
           costOverrides: nextOverrides,
+          distanceMeta,
         }),
         patchColumns
       );
       upsertById(state.tripLogs, updated);
-      const label = isFuel ? 'ガソリン代' : isParking ? '駐車場代' : '高速・有料道路';
+      const label = isFuel ? 'ガソリン代' : isRental ? 'レンタル料金' : isParking ? '駐車場代' : '高速・有料道路';
       showToast(`${label}の合計金額を優先設定しました`, 'success');
       render();
     },
@@ -5292,9 +5934,10 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
     defaultType,
     onSave: async (item) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       let nextExpenses = [...expenses];
+      const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
 
       // 該当種別の明細がまだ0件で、手入力上書きではなくレガシー合計だけ入っている場合は自動引き継ぎ
       if (!expense && costOverrideMap[item.expense_type] == null) {
@@ -5312,6 +5955,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
               date: latestTrip.start_date || '',
               label: item.expense_type === 'parking' ? '駐車場代（合計入力分）' : '高速・有料道路（合計入力分）',
               amount: legacyVal,
+              author_id: latestTrip.user_id || '',
             });
           }
         }
@@ -5319,12 +5963,23 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
 
       if (expense) {
         nextExpenses = nextExpenses.map((ex) =>
-          String(ex.id) === String(expense.id) ? { ...item, id: expense.id } : ex
+          String(ex.id) === String(expense.id)
+            ? {
+                ...item,
+                id: expense.id,
+                author_id: expense.author_id || state.user?.id || '',
+                author_name: expense.author_name || myProf.displayName,
+                created_at: expense.created_at || new Date().toISOString(),
+              }
+            : ex
         );
       } else {
         nextExpenses.push({
           ...item,
           id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          author_id: state.user?.id || '',
+          author_name: myProf.displayName,
+          created_at: new Date().toISOString(),
         });
       }
 
@@ -5333,7 +5988,6 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
       if (expense?.expense_type) affectedTypes.add(expense.expense_type);
       for (const t of affectedTypes) {
         if (costOverrideMap[t] != null) {
-          // 上部の合計手入力が優先中なら、優先金額をそのまま維持する
           if (t === 'parking') patchColumns.parking_cost = costOverrideMap[t];
           else patchColumns.toll_cost = costOverrideMap[t];
         } else {
@@ -5353,6 +6007,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
           linkedFuels,
           tripOnlyFuels,
           costOverrides,
+          distanceMeta,
         }),
         patchColumns
       );
@@ -5371,7 +6026,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextExpenses = expenses.filter((ex) => String(ex.id) !== String(target.id));
       const targetType = target.expense_type === 'parking' ? 'parking' : 'toll';
@@ -5392,6 +6047,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
           linkedFuels,
           tripOnlyFuels,
           costOverrides,
+          distanceMeta,
         }),
         patchColumns
       );
@@ -5412,29 +6068,37 @@ function openTripSpotEditor(trip, spot) {
     existingPhotoUrl,
     onSave: async (item, photoOptions = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const removedPaths = [];
-
-      let nextPhotoPath = photoOptions.existingPhotoPath || '';
-      if (photoOptions.newCompressedPhoto) {
-        nextPhotoPath = await repo.uploadTripSpotPhoto(
-          latestTrip.bike_id,
-          tripId,
-          photoOptions.newCompressedPhoto
-        );
-        if (photoOptions.existingPhotoPath) {
-          removedPaths.push(photoOptions.existingPhotoPath);
-        }
-      } else if (photoOptions.removeExistingPhoto) {
-        if (photoOptions.existingPhotoPath) {
-          removedPaths.push(photoOptions.existingPhotoPath);
-        }
-        nextPhotoPath = '';
-      }
+      const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
+      const nowIso = new Date().toISOString();
 
       let nextSpots;
+      let addedCount = 1;
+
       if (spot) {
+        let nextPhotoPath = photoOptions.existingPhotoPath || '';
+        const replacementPhoto =
+          (photoOptions.newCompressedPhotos && photoOptions.newCompressedPhotos[0]) ||
+          photoOptions.newCompressedPhoto ||
+          null;
+        if (replacementPhoto) {
+          nextPhotoPath = await repo.uploadTripSpotPhoto(
+            latestTrip.bike_id,
+            tripId,
+            replacementPhoto
+          );
+          if (photoOptions.existingPhotoPath) {
+            removedPaths.push(photoOptions.existingPhotoPath);
+          }
+        } else if (photoOptions.removeExistingPhoto) {
+          if (photoOptions.existingPhotoPath) {
+            removedPaths.push(photoOptions.existingPhotoPath);
+          }
+          nextPhotoPath = '';
+        }
+
         nextSpots = list.map((s) =>
           String(s.id) === String(spot.id)
             ? {
@@ -5442,55 +6106,108 @@ function openTripSpotEditor(trip, spot) {
                 place_name: item.place_name,
                 memo: item.memo,
                 photo_path: nextPhotoPath,
+                author_id: spot.author_id || state.user?.id || '',
+                author_name: spot.author_name || myProf.displayName,
+                created_at: spot.created_at || nowIso,
               }
             : s
         );
       } else {
-        nextSpots = [
-          ...list,
-          {
-            id: `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        const photosToUpload = Array.isArray(photoOptions.newCompressedPhotos)
+          ? photoOptions.newCompressedPhotos
+          : photoOptions.newCompressedPhoto
+            ? [photoOptions.newCompressedPhoto]
+            : [];
+
+        if (photosToUpload.length > 0) {
+          const uploadedPaths = await Promise.all(
+            photosToUpload.map((photo) =>
+              repo.uploadTripSpotPhoto(latestTrip.bike_id, tripId, photo)
+            )
+          );
+          const createdEntries = uploadedPaths.map((pPath, idx) => ({
+            id: `spot-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
             place_name: item.place_name,
-            memo: item.memo,
-            photo_path: nextPhotoPath,
-          },
-        ];
+            memo: idx === 0 ? item.memo : '',
+            photo_path: pPath,
+            author_id: state.user?.id || '',
+            author_name: myProf.displayName,
+            created_at: nowIso,
+          }));
+          addedCount = createdEntries.length;
+          nextSpots = [...list, ...createdEntries];
+        } else {
+          nextSpots = [
+            ...list,
+            {
+              id: `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              place_name: item.place_name,
+              memo: item.memo,
+              photo_path: '',
+              author_id: state.user?.id || '',
+              author_name: myProf.displayName,
+              created_at: nowIso,
+            },
+          ];
+        }
       }
 
-      // 費用明細・期間外給油連携・旅専用給油・手入力上書きをすべて保持して保存
+      // 費用明細・期間外給油連携・旅専用給油・手入力上書き・手動走行距離をすべて保持して保存
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
+        combineTripMeta({
+          spots: nextSpots,
+          expenses,
+          linkedFuels,
+          tripOnlyFuels,
+          costOverrides,
+          distanceMeta,
+        }),
         removedPaths
       );
       upsertById(state.tripLogs, updated);
       await hydratePhotoUrls();
       showToast(
-        spot ? `スポット「${item.place_name}」を更新しました` : `スポット「${item.place_name}」を追加しました`,
+        spot
+          ? item.place_name
+            ? `「${item.place_name}」を更新しました`
+            : '投稿を更新しました'
+          : addedCount > 1
+            ? `${addedCount}枚の写真をタイムラインに投稿しました`
+            : item.place_name
+              ? `「${item.place_name}」をタイムラインに投稿しました`
+              : '写真をタイムラインに投稿しました',
         'success'
       );
       render();
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextSpots = list.filter((s) => String(s.id) !== String(target.id));
       const removed = target.photo_path ? [target.photo_path] : [];
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots: nextSpots, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
+        combineTripMeta({
+          spots: nextSpots,
+          expenses,
+          linkedFuels,
+          tripOnlyFuels,
+          costOverrides,
+          distanceMeta,
+        }),
         removed
       );
       upsertById(state.tripLogs, updated);
-      showToast(`スポット「${target.place_name}」を削除しました`);
+      showToast(target.place_name ? `「${target.place_name}」を削除しました` : '投稿を削除しました');
       render();
     },
   });
 }
 
 async function moveTripSpot(trip, index, direction) {
-  const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides } =
+  const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
     splitTripSpotsAndExpenses(trip);
   const nextIndex = index + direction;
   if (nextIndex < 0 || nextIndex >= list.length) return;
@@ -5499,7 +6216,7 @@ async function moveTripSpot(trip, index, direction) {
   try {
     const updated = await repo.updateTripSpots(
       trip.id,
-      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides }),
+      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
       []
     );
     upsertById(state.tripLogs, updated);
