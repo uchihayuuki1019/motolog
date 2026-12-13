@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=43';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=43';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=44';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=44';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=43';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=43';
+} from './services/offlineStore.js?v=44';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=44';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=43';
-import { renderFuelChart } from './ui/chart.js?v=43';
-import { PhotoLightbox } from './ui/lightbox.js?v=43';
-import { ModalManager } from './ui/modals.js?v=43';
+} from './services/supabaseClient.js?v=44';
+import { renderFuelChart } from './ui/chart.js?v=44';
+import { PhotoLightbox } from './ui/lightbox.js?v=44';
+import { ModalManager } from './ui/modals.js?v=44';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=43';
+} from './utils/bikeKnowledge.js?v=44';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=43';
+} from './utils/currency.js?v=44';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +52,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=43';
-import { compressImageFile } from './utils/imageCompressor.js?v=43';
+} from './utils/fuelCalculator.js?v=44';
+import { compressImageFile } from './utils/imageCompressor.js?v=44';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -3916,16 +3916,16 @@ function buildTripDetailViewHtml(trip) {
     : '';
 
   const tripHeroBodyHtml = `
-      <div class="trip-hero-vehicle-row">
-        <span class="trip-hero-vehicle-pill">
-          <span>${escapeHtml(bikeDisplayName)}</span>
-        </span>
-      </div>
-
-      <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
-
-      <div class="trip-hero-bottom-row">
-        <div class="trip-hero-date-text">${escapeHtml(periodLabel)}</div>
+      <div class="trip-hero-layout-row">
+        <div class="trip-hero-left-col">
+          <div class="trip-hero-vehicle-row">
+            <span class="trip-hero-vehicle-pill">
+              <span>${escapeHtml(bikeDisplayName)}</span>
+            </span>
+          </div>
+          <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
+          <div class="trip-hero-date-text">${escapeHtml(periodLabel)}</div>
+        </div>
         <div class="trip-hero-odo-right">
           <span class="bike-hero-odo-label">総走行距離</span>
           <div class="trip-hero-dist-val">
