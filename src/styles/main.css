@@ -2473,7 +2473,7 @@ button {
 }
 
 .currency-switch-btn.is-active {
-  background: var(--accent);
+  background: var(--v-accent-bg, var(--accent));
   color: #ffffff;
   box-shadow: var(--shadow-fab);
 }
@@ -2811,7 +2811,7 @@ button {
   flex-shrink: 0;
 }
 
-.bike-manage-select-btn {
+.btn.bike-manage-select-btn {
   background: var(--v-btn-bg, linear-gradient(135deg, var(--accent), var(--accent-dark)));
   color: var(--v-btn-text, #ffffff);
   border: var(--v-btn-border, 1px solid transparent);
