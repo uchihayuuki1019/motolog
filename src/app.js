@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=42';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=42';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=43';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=43';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=42';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=42';
+} from './services/offlineStore.js?v=43';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=43';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=42';
-import { renderFuelChart } from './ui/chart.js?v=42';
-import { PhotoLightbox } from './ui/lightbox.js?v=42';
-import { ModalManager } from './ui/modals.js?v=42';
+} from './services/supabaseClient.js?v=43';
+import { renderFuelChart } from './ui/chart.js?v=43';
+import { PhotoLightbox } from './ui/lightbox.js?v=43';
+import { ModalManager } from './ui/modals.js?v=43';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=42';
+} from './utils/bikeKnowledge.js?v=43';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=42';
+} from './utils/currency.js?v=43';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +52,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=42';
-import { compressImageFile } from './utils/imageCompressor.js?v=42';
+} from './utils/fuelCalculator.js?v=43';
+import { compressImageFile } from './utils/imageCompressor.js?v=43';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -97,7 +97,7 @@ const state = {
   tripFilterBikeId: 'all', // 'all' | bike.id
   activeTripId: null,
   activeTripDetailTab: 'memories', // 'memories' | 'cost'
-  tripAlbumExpandedIds: new Set(),
+  activeTripAlbumView: false,
   tripExpensesExpandedIds: new Set(),
   tripMembersExpandedIds: new Set(),
   bikesManageTab: 'owned', // 'owned' | 'rental'
@@ -1426,9 +1426,11 @@ function renderMainApp() {
       ? state.tripLogs.find((t) => t.id === state.activeTripId)
       : null;
     if (viewingTrip) {
-      showFab = true;
-      fabLabel =
-        state.activeTripDetailTab === 'cost' ? '＋ 高速・駐車追加' : '＋ 写真・スポット';
+      if (!state.activeTripAlbumView) {
+        showFab = true;
+        fabLabel =
+          state.activeTripDetailTab === 'cost' ? '＋ 高速・駐車追加' : '＋ 写真・スポット';
+      }
     } else if (getGarageBikes().length > 0) {
       showFab = true;
       fabLabel = '＋ 旅を記録';
@@ -3374,7 +3376,64 @@ function combineTripMeta({
   ];
 }
 
+function buildTripAlbumPageHtml(trip) {
+  const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+  const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
+  const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
+  const albumPhotos = stats.spots.flatMap((s) =>
+    getSpotPhotoPaths(s)
+      .map((photoPath, photoIndex) => ({
+        spot: s,
+        photoPath,
+        photoIndex,
+        url: getResolvedPhotoUrl(photoPath),
+      }))
+      .filter((entry) => Boolean(entry.url))
+  );
+
+  return `
+    <div class="fuel-all-header trip-album-page-header">
+      <div class="fuel-all-header-left">
+        <button type="button" class="fuel-back-btn" data-action="close-trip-album-page">← 戻る</button>
+        <div class="fuel-all-title-wrap">
+          <h3 class="fuel-all-title">旅のアルバム (${albumPhotos.length}枚)</h3>
+          <div class="fuel-all-sub">${escapeHtml(trip.title)}${periodLabel ? ` ・ ${escapeHtml(periodLabel)}` : ''}</div>
+        </div>
+      </div>
+      <button type="button" class="section-action" data-action="add-trip-spot">＋ 追加</button>
+    </div>
+
+    ${
+      albumPhotos.length === 0
+        ? `
+      <div class="empty-state">
+        <div class="empty-state-icon">🖼️</div>
+        <h3>アルバムにまだ写真がありません</h3>
+        <p>右上の「＋ 追加」から写真を複数枚まとめて登録できます。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="add-trip-spot">＋ 写真を追加</button>
+      </div>
+    `
+        : `
+      <div class="trip-album-full-grid" role="list" aria-label="旅のアルバム一覧">
+        ${albumPhotos
+          .map(
+            ({ spot: s, photoIndex, url: pUrl }) => `
+              <button type="button" class="trip-album-full-tile" role="listitem" data-open-spot-lightbox="${escapeHtml(s.id)}" data-photo-index="${photoIndex}" aria-label="${escapeHtml(s.place_name || '旅の写真')}を拡大">
+                <img src="${escapeHtml(pUrl)}" alt="${escapeHtml(s.place_name || '旅の写真')}" loading="lazy" />
+              </button>
+            `
+          )
+          .join('')}
+      </div>
+    `
+    }
+  `;
+}
+
 function buildTripDetailViewHtml(trip) {
+  if (state.activeTripAlbumView) {
+    return buildTripAlbumPageHtml(trip);
+  }
   const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
   const currency = bike?.currency || 'JPY';
   const bikeTheme = getThemeColorMeta(bike?.theme_color);
@@ -3400,9 +3459,8 @@ function buildTripDetailViewHtml(trip) {
       }))
       .filter((entry) => Boolean(entry.url))
   );
-  const isAlbumExpanded = state.tripAlbumExpandedIds.has(trip.id);
   const albumLimit = 6;
-  const visibleAlbumPhotos = isAlbumExpanded ? albumPhotos : albumPhotos.slice(0, albumLimit);
+  const visibleAlbumPhotos = albumPhotos.slice(0, albumLimit);
 
   // 左タブ：参加者・旅のアルバム・タイムライン（思い出・共有）
   const participantsChipsHtml = participants
@@ -3434,7 +3492,7 @@ function buildTripDetailViewHtml(trip) {
   const participantsCardHtml = `
     <section class="card trip-members-card">
       <div class="care-card-header">
-        <h3 class="care-card-title">👥 参加メンバー (${memberCount}人${pendingInviteCount > 0 ? ` ・ 招待中 ${pendingInviteCount}` : ''})</h3>
+        <h3 class="care-card-title">参加メンバー (${memberCount}人${pendingInviteCount > 0 ? ` ・ 招待中 ${pendingInviteCount}` : ''})</h3>
         <button type="button" class="care-mini-btn" data-action="share-trip">
           ${ownerFlag ? '＋ 招待 / 管理' : 'メンバー一覧'}
         </button>
@@ -3477,8 +3535,8 @@ function buildTripDetailViewHtml(trip) {
             ${
               albumPhotos.length > albumLimit
                 ? `
-              <button type="button" class="trip-album-toggle-btn" data-toggle-trip-album="${escapeHtml(trip.id)}">
-                ${isAlbumExpanded ? 'アルバムを折りたたむ' : `すべての写真を見る（全 ${albumPhotos.length}枚）`}
+              <button type="button" class="trip-album-toggle-btn" data-open-trip-album-page="1">
+                すべての写真を見る（全 ${albumPhotos.length}枚） →
               </button>
             `
                 : ''
@@ -3860,26 +3918,20 @@ function buildTripDetailViewHtml(trip) {
   const tripHeroBodyHtml = `
       <div class="trip-hero-vehicle-row">
         <span class="trip-hero-vehicle-pill">
-          <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
           <span>${escapeHtml(bikeDisplayName)}</span>
         </span>
       </div>
 
       <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
-      <div class="trip-hero-date-text">${escapeHtml(periodLabel)}</div>
 
-      <div class="trip-hero-odo-strip">
-        <div>
+      <div class="trip-hero-bottom-row">
+        <div class="trip-hero-date-text">${escapeHtml(periodLabel)}</div>
+        <div class="trip-hero-odo-right">
           <span class="bike-hero-odo-label">総走行距離</span>
           <div class="trip-hero-dist-val">
             ${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} <small>km</small>` : '<small>未設定</small>'}
           </div>
         </div>
-        ${
-          memberCount > 1
-            ? `<span class="trip-hero-members-badge">👥 ${memberCount}人で共有中</span>`
-            : ''
-        }
       </div>
 
       ${
@@ -3925,7 +3977,6 @@ function buildTripDetailViewHtml(trip) {
         </div>
       </div>
       <div class="trip-detail-header-actions">
-        <button type="button" class="care-mini-btn" data-action="share-trip">👥 ${memberCount > 1 ? `${memberCount}人` : '招待'}</button>
         <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
       </div>
     </div>
@@ -3934,7 +3985,7 @@ function buildTripDetailViewHtml(trip) {
 
     <div class="sub-tabs trip-detail-subtabs" role="tablist" aria-label="旅詳細の表示切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'memories' ? 'is-active' : ''}" data-trip-detail-tab="memories" role="tab" aria-selected="${activeTab === 'memories'}">
-        <span>📸 思い出・タイムライン</span>
+        <span>思い出・タイムライン</span>
         <span class="tab-count">${stats.spots.length}</span>
       </button>
       <button type="button" class="sub-tab-btn ${activeTab === 'cost' ? 'is-active' : ''}" data-trip-detail-tab="cost" role="tab" aria-selected="${activeTab === 'cost'}">
@@ -4019,7 +4070,7 @@ function buildTripsViewHtml() {
         <p>バイクや車を登録すると旅の記録と給油自動連携が利用できます。仲間から招待コードを受け取っている場合はそのまま参加できます。</p>
         <div class="trip-empty-actions">
           <button type="button" class="btn btn-primary" data-nav="bikes">車両管理へ移動</button>
-          <button type="button" class="btn btn-secondary" data-action="join-shared-trip">👥 招待コードで旅に参加</button>
+          <button type="button" class="btn btn-secondary" data-action="join-shared-trip">招待コードで旅に参加</button>
         </div>
       </div>
     `;
@@ -4094,7 +4145,7 @@ function buildTripsViewHtml() {
           <p>ツーリングやドライブの日程・走行距離・高速/駐車場代・写真を残して、仲間ともリアルタイムに共有できます。</p>
           <div class="trip-empty-actions">
             ${garageBikes.length > 0 ? `<button type="button" class="btn btn-primary" data-action="add-trip">＋ 最初の旅を記録</button>` : ''}
-            <button type="button" class="btn btn-secondary" data-action="join-shared-trip">👥 招待コードで旅に参加</button>
+            <button type="button" class="btn btn-secondary" data-action="join-shared-trip">招待コードで旅に参加</button>
           </div>
         </div>
       `
@@ -4134,7 +4185,6 @@ function buildTripsViewHtml() {
                   <div class="trip-card-meta-top">
                     <div class="trip-card-badges-left">
                       <span class="trip-vehicle-badge">
-                        <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
                         <span>${escapeHtml(bike ? bike.name : '車両')}</span>
                       </span>
                       ${isSharedTrip ? `<span class="log-tag is-shared-tag">👥 ${participants.length}人</span>` : ''}
@@ -4180,7 +4230,7 @@ function buildTripsViewHtml() {
     <div class="section-header">
       <h3 class="section-title">旅・お出かけログ (${filteredTrips.length}件)</h3>
       <div class="trip-list-header-actions">
-        <button type="button" class="care-mini-btn" data-action="join-shared-trip">👥 コードで参加</button>
+        <button type="button" class="care-mini-btn" data-action="join-shared-trip">コードで参加</button>
         ${garageBikes.length > 0 ? `<button type="button" class="section-action" data-action="add-trip">＋ 新しい旅</button>` : ''}
       </div>
     </div>
@@ -4800,7 +4850,13 @@ function bindMainEvents() {
     btn.addEventListener('click', () => {
       const nextNav = btn.getAttribute('data-nav');
       if (nextNav === 'trips' && state.activeNav === 'trips') {
-        state.activeTripId = null;
+        if (state.activeTripAlbumView) {
+          state.activeTripAlbumView = false;
+        } else {
+          state.activeTripId = null;
+        }
+      } else if (nextNav !== 'trips') {
+        state.activeTripAlbumView = false;
       }
       state.activeNav = nextNav;
       state.customTrackersOpen = false;
@@ -4987,6 +5043,7 @@ function bindMainEvents() {
     const open = () => {
       state.activeTripId = card.getAttribute('data-open-trip');
       state.activeTripDetailTab = 'memories';
+      state.activeTripAlbumView = false;
       window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     };
@@ -5006,15 +5063,17 @@ function bindMainEvents() {
       render();
     });
   });
-  appRoot.querySelectorAll('[data-toggle-trip-album]').forEach((btn) => {
+  appRoot.querySelectorAll('[data-open-trip-album-page]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const tid = btn.getAttribute('data-toggle-trip-album');
-      if (!tid) return;
-      if (state.tripAlbumExpandedIds.has(tid)) {
-        state.tripAlbumExpandedIds.delete(tid);
-      } else {
-        state.tripAlbumExpandedIds.add(tid);
-      }
+      state.activeTripAlbumView = true;
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-action="close-trip-album-page"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeTripAlbumView = false;
+      window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     });
   });
@@ -5087,6 +5146,7 @@ function bindMainEvents() {
   appRoot.querySelectorAll('[data-action="close-trip-detail"]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeTripId = null;
+      state.activeTripAlbumView = false;
       render();
     });
   });
