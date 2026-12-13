@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=45';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=45';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=46';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=46';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=45';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=45';
+} from './services/offlineStore.js?v=46';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=46';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=45';
-import { renderFuelChart } from './ui/chart.js?v=45';
-import { PhotoLightbox } from './ui/lightbox.js?v=45';
-import { ModalManager } from './ui/modals.js?v=45';
+} from './services/supabaseClient.js?v=46';
+import { renderFuelChart } from './ui/chart.js?v=46';
+import { PhotoLightbox } from './ui/lightbox.js?v=46';
+import { ModalManager } from './ui/modals.js?v=46';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=45';
+} from './utils/bikeKnowledge.js?v=46';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=45';
+} from './utils/currency.js?v=46';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,12 +52,29 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=45';
-import { compressImageFile } from './utils/imageCompressor.js?v=45';
+} from './utils/fuelCalculator.js?v=46';
+import { compressImageFile } from './utils/imageCompressor.js?v=46';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
 const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
+const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
+
+function loadVehiclePillStyle() {
+  try {
+    return localStorage.getItem(VEHICLE_PILL_STYLE_KEY) === 'underline'
+      ? 'underline'
+      : 'border-bg';
+  } catch {
+    return 'border-bg';
+  }
+}
+
+function applyVehiclePillStyle(style) {
+  const normalized = style === 'underline' ? 'underline' : 'border-bg';
+  document.documentElement.dataset.pillStyle = normalized;
+  return normalized;
+}
 
 const repo = new MotoRepository();
 const modals = new ModalManager();
@@ -110,6 +127,7 @@ const state = {
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
   settingsSharingOpen: false,
+  vehiclePillStyle: loadVehiclePillStyle(),
   isEditingProfile: false,
   profileDraftNickname: null,
   profileDraftAvatar: null, // { blob, dataUrl, ... } | null
@@ -1621,6 +1639,59 @@ function getThemeDotBackground(theme) {
   return theme.swatch || theme.accent;
 }
 
+function parseHexRgb(hex) {
+  const raw = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(raw)) return null;
+  return {
+    r: parseInt(raw.slice(0, 2), 16),
+    g: parseInt(raw.slice(2, 4), 16),
+    b: parseInt(raw.slice(4, 6), 16),
+  };
+}
+
+function isVeryLightHex(hex) {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return false;
+  const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  return lum >= 0.82;
+}
+
+function getBikePillStyleAttr(bike) {
+  const theme = getThemeColorMeta(bike?.theme_color);
+  // 白系・極めて薄い色は視認性確保のためライトグレー / スレートグレー系に自動補正
+  const isWhiteLike =
+    theme.id === 'pearl_white' ||
+    (!theme.swatchEnd && isVeryLightHex(theme.swatch || theme.accent));
+
+  if (isWhiteLike) {
+    return [
+      '--pill-color:#64748b',
+      '--pill-border-idle:#cbd5e1',
+      '--pill-bg-active:#f1f5f9',
+      '--pill-text-active:#0f172a',
+      '--pill-bar:#64748b',
+    ].join(';');
+  }
+
+  const baseHex = theme.accent || theme.swatch || '#64748b';
+  const rgb = parseHexRgb(baseHex);
+  const idleBorder = rgb
+    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.36)`
+    : theme.accentBorder || '#cbd5e1';
+  const activeBg = rgb
+    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.09)`
+    : theme.accentSoft || '#f1f5f9';
+  const activeText = theme.accentDark || baseHex;
+
+  return [
+    `--pill-color:${baseHex}`,
+    `--pill-border-idle:${idleBorder}`,
+    `--pill-bg-active:${activeBg}`,
+    `--pill-text-active:${activeText}`,
+    `--pill-bar:${baseHex}`,
+  ].join(';');
+}
+
 function getOrderedVehiclesForPills(bikes = []) {
   const ownedBikes = bikes.filter((b) => b.ownership_type !== 'rental' && b.vehicle_type !== 'car');
   const ownedCars = bikes.filter((b) => b.ownership_type !== 'rental' && b.vehicle_type === 'car');
@@ -1673,7 +1744,6 @@ function buildGarageViewHtml() {
   const stats = calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
   const isRental = stats.isRental;
   const coverUrl = getBikeCoverUrl(activeBike);
-  const typeBadgesHtml = buildBikeTypeBadgesHtml(activeBike);
   const plateHtml = buildHeroPlateHtml(activeBike);
   const rentalMemoryHtml = isRental ? buildRentalMemoryHeroHtml(stats) : '';
 
@@ -1685,16 +1755,14 @@ function buildGarageViewHtml() {
         : state.activeBikeTab;
 
   const pillsHtml = tabVehicles
-    .map((b) => {
-      const bTheme = getThemeColorMeta(b.theme_color);
-      const dotBg = getThemeDotBackground(bTheme);
-      return `
-      <button type="button" class="bike-pill ${b.id === activeBike.id ? 'is-active' : ''}" data-select-bike="${escapeHtml(b.id)}">
-        <span class="bike-pill-dot" style="background:${dotBg}"></span>
-        <span>${escapeHtml(b.name)}</span>
+    .map(
+      (b) => `
+      <button type="button" class="bike-pill is-vehicle-pill ${b.id === activeBike.id ? 'is-active' : ''}" data-select-bike="${escapeHtml(b.id)}" style="${getBikePillStyleAttr(b)}">
+        <span class="bike-pill-label">${escapeHtml(b.name)}</span>
+        <span class="bike-pill-bar" aria-hidden="true"></span>
       </button>
-    `;
-    })
+    `
+    )
     .join('');
 
   const makerLineText = [activeBike.manufacturer, activeBike.model_year_code]
@@ -1725,6 +1793,16 @@ function buildGarageViewHtml() {
   const heroOdoValue = isRental ? stats.rentalSummary.distance : stats.latestOdometer;
   const ownedPeriodText = formatOwnershipPeriodDisplay(activeBike);
 
+  const heroMetaBadgesHtml =
+    activeBike.displacement_cc || activeBike.default_fuel_type
+      ? `
+              <div class="bike-hero-badges">
+                ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
+                ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
+              </div>
+      `
+      : '';
+
   const heroSectionHtml = coverUrl
     ? `
       <section class="bike-hero-banner" aria-label="選択中の車両カバー">
@@ -1739,11 +1817,7 @@ function buildGarageViewHtml() {
             <div>
               ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
               <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
-              <div class="bike-hero-badges">
-                ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
-                ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
-                ${typeBadgesHtml}
-              </div>
+              ${heroMetaBadgesHtml}
             </div>
             <div class="bike-hero-odo">
               <span class="bike-hero-odo-label">${heroOdoLabel}</span>
@@ -1763,11 +1837,7 @@ function buildGarageViewHtml() {
           <div>
             ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
             <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
-            <div class="bike-hero-badges">
-              ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
-              ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
-              ${typeBadgesHtml}
-            </div>
+            ${heroMetaBadgesHtml}
           </div>
           <div class="bike-hero-odo">
             <span class="bike-hero-odo-label">${heroOdoLabel}</span>
@@ -3276,10 +3346,10 @@ function buildSummaryViewHtml() {
   return `
     <div class="summary-ownership-tabs" role="tablist" aria-label="集計対象の切り替え">
       <button type="button" class="summary-ownership-btn ${!isRentalMode ? 'is-active' : ''}" data-summary-ownership="owned" role="tab" aria-selected="${!isRentalMode}">
-        🏠 愛車 (${ownedCount})
+        愛車 (${ownedCount})
       </button>
       <button type="button" class="summary-ownership-btn ${isRentalMode ? 'is-active' : ''}" data-summary-ownership="rental" role="tab" aria-selected="${isRentalMode}">
-        🔑 レンタル / 代車 (${rentalCount})
+        レンタル / 代車 (${rentalCount})
       </button>
     </div>
 
@@ -3489,26 +3559,35 @@ function buildTripDetailViewHtml(trip) {
   const pendingInviteCount = getTripMembersForTrip(trip.id).filter(
     (m) => m.status === 'pending'
   ).length;
-  const participantsCardHtml = `
-    <section class="card trip-members-card">
+  const participantsCardHtml =
+    memberCount <= 1
+      ? `
+    <section class="card trip-members-card is-solo">
       <div class="care-card-header">
-        <h3 class="care-card-title">参加メンバー (${memberCount}人${pendingInviteCount > 0 ? ` ・ 招待中 ${pendingInviteCount}` : ''})</h3>
+        <h3 class="care-card-title">参加メンバー${pendingInviteCount > 0 ? ` <span class="trip-members-pending-tag">招待中 ${pendingInviteCount}</span>` : ''}</h3>
         <button type="button" class="care-mini-btn" data-action="share-trip">
           ${ownerFlag ? '＋ 招待 / 管理' : 'メンバー一覧'}
         </button>
       </div>
-      <div class="trip-members-row ${isMembersExpanded ? '' : 'is-collapsed'}" id="trip-members-row" data-trip-members-row="${escapeHtml(trip.id)}">
-        ${participantsChipsHtml}
-      </div>
-      <button type="button" class="trip-members-toggle-btn" id="trip-members-toggle-btn" data-toggle-trip-members="${escapeHtml(trip.id)}" ${isMembersExpanded ? '' : 'hidden'}>
-        ${isMembersExpanded ? '折りたたむ ▴' : `すべて表示（全${memberCount}人） ▾`}
-      </button>
-      ${
-        memberCount === 1 && pendingInviteCount === 0
-          ? `<p class="trip-members-hint">仲間を招待すると、写真・タイムライン・高速/駐車代を一緒に記録でき、1人あたりの割り勘目安も自動計算されます。</p>`
-          : ''
-      }
     </section>
+  `
+      : `
+    <details class="card care-details-card trip-members-details" data-trip-members-details="${escapeHtml(trip.id)}" ${isMembersExpanded ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">参加メンバー (${memberCount}人${pendingInviteCount > 0 ? ` ・ 招待中 ${pendingInviteCount}` : ''})</h3>
+        </div>
+        <button type="button" class="care-mini-btn" data-action="share-trip">
+          ${ownerFlag ? '＋ 招待 / 管理' : 'メンバー一覧'}
+        </button>
+      </summary>
+      <div class="care-details-content">
+        <div class="trip-members-row">
+          ${participantsChipsHtml}
+        </div>
+      </div>
+    </details>
   `;
 
   const albumCardHtml = `
@@ -4101,15 +4180,13 @@ function buildTripsViewHtml() {
   }
 
   const filterPillsHtml = [
-    `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all">🗺️ すべて (${visibleTrips.length})</button>`,
+    `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all"><span class="bike-pill-label">🗺️ すべて (${visibleTrips.length})</span></button>`,
     ...ownedVehiclesOrdered.map((b) => {
-      const bTheme = getThemeColorMeta(b.theme_color);
-      const dotBg = getThemeDotBackground(bTheme);
       const cnt = tripCountByBike.get(b.id) || 0;
       return `
-        <button type="button" class="bike-pill ${filterBikeId === b.id ? 'is-active' : ''}" data-trip-filter="${escapeHtml(b.id)}">
-          <span class="bike-pill-dot" style="background:${dotBg}"></span>
-          <span>${escapeHtml(b.name)} (${cnt})</span>
+        <button type="button" class="bike-pill is-vehicle-pill ${filterBikeId === b.id ? 'is-active' : ''}" data-trip-filter="${escapeHtml(b.id)}" style="${getBikePillStyleAttr(b)}">
+          <span class="bike-pill-label">${escapeHtml(b.name)} (${cnt})</span>
+          <span class="bike-pill-bar" aria-hidden="true"></span>
         </button>
       `;
     }),
@@ -4117,7 +4194,7 @@ function buildTripsViewHtml() {
       ? [
           `
         <button type="button" class="bike-pill ${filterBikeId === '__rental__' ? 'is-active' : ''}" data-trip-filter="__rental__">
-          <span>レンタル (${rentalTripCount})</span>
+          <span class="bike-pill-label">レンタル (${rentalTripCount})</span>
         </button>
       `,
         ]
@@ -4166,8 +4243,6 @@ function buildTripsViewHtml() {
             const cardCoverStyle = explicitCover
               ? getImageCropStyle(explicitCover.pos_x, explicitCover.pos_y, explicitCover.scale)
               : '';
-            const participants = getTripParticipants(trip);
-            const isSharedTrip = participants.length > 1 || !isTripOwner(trip);
 
             return `
               <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : ''}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
@@ -4176,7 +4251,6 @@ function buildTripsViewHtml() {
                     ? `
                   <div class="trip-card-cover-wrap">
                     <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" ${cardCoverStyle ? `style="${cardCoverStyle}"` : ''} loading="lazy" />
-                    ${allSpotPhotoPaths.length > 0 ? `<span class="trip-card-photo-count">📸 ${allSpotPhotoPaths.length}枚</span>` : ''}
                   </div>
                 `
                     : ''
@@ -4187,7 +4261,6 @@ function buildTripsViewHtml() {
                       <span class="trip-vehicle-badge">
                         <span>${escapeHtml(bike ? bike.name : '車両')}</span>
                       </span>
-                      ${isSharedTrip ? `<span class="log-tag is-shared-tag">👥 ${participants.length}人</span>` : ''}
                     </div>
                     <span class="log-date">${escapeHtml(periodLabel)}</span>
                   </div>
@@ -4645,8 +4718,69 @@ function buildSettingsViewHtml() {
     </section>
   `;
 
+  const pillStyle = state.vehiclePillStyle === 'underline' ? 'underline' : 'border-bg';
+  const previewVehicles = getOrderedVehiclesForPills(getGarageBikes()).slice(0, 3);
+  const pillPreviewItems =
+    previewVehicles.length > 0
+      ? previewVehicles.map((b, idx) => ({
+          name: b.name,
+          styleAttr: getBikePillStyleAttr(b),
+          active: idx === 0,
+        }))
+      : [
+          {
+            name: 'YZF-R15',
+            styleAttr: getBikePillStyleAttr({ theme_color: 'r15_matte_pink' }),
+            active: true,
+          },
+          {
+            name: 'G6',
+            styleAttr: getBikePillStyleAttr({ theme_color: 'yamaha_blue' }),
+            active: false,
+          },
+          {
+            name: 'ヴェゼル',
+            styleAttr: getBikePillStyleAttr({ theme_color: 'pearl_white' }),
+            active: false,
+          },
+        ];
+
+  const displaySettingsCardHtml = `
+    <section class="card settings-group" id="settings-display-card">
+      <div>
+        <h3 class="settings-title">表示設定</h3>
+      </div>
+
+      <div class="field">
+        <label>車両タブのデザイン</label>
+        <div class="pill-style-segment" role="radiogroup" aria-label="車両タブのデザイン">
+          <button type="button" class="pill-style-seg-btn ${pillStyle === 'border-bg' ? 'is-active' : ''}" data-vehicle-pill-style="border-bg" role="radio" aria-checked="${pillStyle === 'border-bg'}">
+            枠線・背景
+          </button>
+          <button type="button" class="pill-style-seg-btn ${pillStyle === 'underline' ? 'is-active' : ''}" data-vehicle-pill-style="underline" role="radio" aria-checked="${pillStyle === 'underline'}">
+            アンダーバー
+          </button>
+        </div>
+        <div class="pill-style-preview-row" aria-label="車両タブのプレビュー">
+          ${pillPreviewItems
+            .map(
+              (item) => `
+            <span class="bike-pill is-vehicle-pill is-preview ${item.active ? 'is-active' : ''}" style="${item.styleAttr}">
+              <span class="bike-pill-label">${escapeHtml(item.name)}</span>
+              <span class="bike-pill-bar" aria-hidden="true"></span>
+            </span>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    </section>
+  `;
+
   return `
     ${accountCardHtml}
+
+    ${displaySettingsCardHtml}
 
     <details class="card care-details-card" id="settings-home-currency-details" ${state.settingsHomeCurrencyOpen ? 'open' : ''}>
       <summary class="care-details-summary">
@@ -5077,36 +5211,17 @@ function bindMainEvents() {
       render();
     });
   });
-  appRoot.querySelectorAll('[data-toggle-trip-members]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tid = btn.getAttribute('data-toggle-trip-members');
+  appRoot.querySelectorAll('[data-trip-members-details]').forEach((detailsEl) => {
+    detailsEl.addEventListener('toggle', () => {
+      const tid = detailsEl.getAttribute('data-trip-members-details');
       if (!tid) return;
-      if (state.tripMembersExpandedIds.has(tid)) {
-        state.tripMembersExpandedIds.delete(tid);
-      } else {
+      if (detailsEl.open) {
         state.tripMembersExpandedIds.add(tid);
+      } else {
+        state.tripMembersExpandedIds.delete(tid);
       }
-      render();
     });
   });
-  // 旅詳細の参加メンバー行が1行内に収まらない場合だけ折りたたみトグルボタンを表示
-  const tripMembersRow = document.getElementById('trip-members-row');
-  const tripMembersToggleBtn = document.getElementById('trip-members-toggle-btn');
-  if (tripMembersRow && tripMembersToggleBtn) {
-    requestAnimationFrame(() => {
-      const isCollapsed = tripMembersRow.classList.contains('is-collapsed');
-      if (isCollapsed) {
-        const overflows = tripMembersRow.scrollHeight > tripMembersRow.clientHeight + 4;
-        tripMembersToggleBtn.hidden = !overflows;
-      } else {
-        // 展開中も実際に2行以上あるか簡易確認（1行に収まるなら不要）
-        const chips = tripMembersRow.querySelectorAll('.trip-member-chip');
-        const firstTop = chips[0]?.offsetTop ?? 0;
-        const hasWrapped = Array.from(chips).some((el) => el.offsetTop > firstTop + 6);
-        tripMembersToggleBtn.hidden = !hasWrapped;
-      }
-    });
-  }
   appRoot.querySelectorAll('[data-respond-trip-invite]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const tripId = btn.getAttribute('data-respond-trip-invite');
@@ -5135,6 +5250,7 @@ function bindMainEvents() {
   });
   appRoot.querySelectorAll('[data-action="share-trip"]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (trip) openTripShareEditor(trip);
@@ -5706,6 +5822,22 @@ function bindMainEvents() {
         current,
         nextIdx === 0 ? `${code} を第1生活拠点（デフォルト）にしました` : '生活拠点通貨の順番を更新しました'
       );
+    });
+  });
+
+  // 設定画面：表示設定（車両タブのデザイン切替・即時反映＆localStorage保存）
+  appRoot.querySelectorAll('[data-vehicle-pill-style]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextStyle =
+        btn.getAttribute('data-vehicle-pill-style') === 'underline' ? 'underline' : 'border-bg';
+      if (state.vehiclePillStyle === nextStyle) return;
+      state.vehiclePillStyle = applyVehiclePillStyle(nextStyle);
+      try {
+        localStorage.setItem(VEHICLE_PILL_STYLE_KEY, state.vehiclePillStyle);
+      } catch {
+        // ignore storage quota errors
+      }
+      render();
     });
   });
 
@@ -7773,6 +7905,7 @@ function installNumberInputGuards() {
 }
 
 async function bootstrap() {
+  applyVehiclePillStyle(state.vehiclePillStyle);
   installNumberInputGuards();
   registerServiceWorker();
 

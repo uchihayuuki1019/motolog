@@ -436,24 +436,100 @@ button {
 .bike-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 8px 13px;
+  min-height: 36px;
+  padding: 7px 14px;
   border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-card);
-  color: var(--text-sub);
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
   font-size: 13px;
   font-weight: 700;
+  line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.bike-pill.is-preview {
+  pointer-events: none;
+}
+
+.bike-pill-label {
+  display: inline-block;
+  line-height: 1.2;
+}
+
+.bike-pill-bar {
+  display: none;
+}
+
+/* 非車両ピル（「すべて」「レンタル」）の選択時 */
 .bike-pill.is-active {
-  background: var(--bg-hero-start);
-  border-color: var(--bg-hero-start);
-  color: #ffffff;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.2);
+  background: #f1f5f9;
+  border: 2px solid #334155;
+  padding: 6.5px 13.5px;
+  color: #0f172a;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+/* パターンA「枠線・背景（デフォルト）」：車両テーマカラー連動 */
+.bike-pill.is-vehicle-pill {
+  background: #ffffff;
+  border: 1.5px solid var(--pill-border-idle, #cbd5e1);
+  color: #334155;
+}
+
+.bike-pill.is-vehicle-pill.is-active {
+  background: var(--pill-bg-active, #f1f5f9);
+  border: 2px solid var(--pill-color, #64748b);
+  padding: 6.5px 13.5px;
+  color: var(--pill-text-active, #0f172a);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+/* パターンB「アンダーバー」 */
+:root[data-pill-style="underline"] .bike-pill {
+  min-height: 38px;
+  padding: 7px 14px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-active {
+  background: #ffffff;
+  border: 1.5px solid #0f172a;
+  padding: 6.5px 13.5px;
+  color: #0f172a;
+  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.1);
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill {
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 14px 5px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-active {
+  background: #ffffff;
+  border: 1.5px solid #0f172a;
+  padding: 5.5px 13.5px 4.5px;
+  color: #0f172a;
+  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.1);
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-bar {
+  display: block;
+  width: 18px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--pill-bar, #64748b);
+  flex-shrink: 0;
 }
 
 .bike-pill-curr {
@@ -477,10 +553,10 @@ button {
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.22);
 }
 
-.bike-pill-add {
-  border-style: dashed;
+.bike-pill-add,
+:root[data-pill-style="underline"] .bike-pill.bike-pill-add {
+  border: 1.5px dashed var(--accent-border);
   color: var(--accent-dark);
-  border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 
@@ -766,13 +842,26 @@ button {
   margin-top: 10px;
   padding: 9px 11px;
   border-radius: 11px;
-  background: rgba(15, 23, 42, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.bike-hero-banner .rental-memory-strip {
+  background: rgba(15, 23, 42, 0.26);
+  border-color: rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.bike-hero-banner .rental-memory-tag,
+.bike-hero-banner .rental-memory-grid,
+.bike-hero-banner .rental-memory-shop {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
 .rental-memory-tag {
@@ -3651,18 +3740,6 @@ input[type="number"] {
 }
 
 /* パールホワイト / ホワイト×ブルー時のライトヒーロー＆ボタン高コントラスト */
-:root.is-light-hero .bike-pill.is-active {
-  background: #ffffff;
-  border-color: var(--accent-dark);
-  color: #0f172a;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
-}
-
-:root.is-light-hero .bike-pill.is-active .bike-pill-curr {
-  background: var(--accent-dark);
-  color: #ffffff;
-}
-
 :root.is-light-hero .bike-hero-card {
   color: #0f172a;
   border: 1px solid var(--accent-border);
@@ -6571,21 +6648,75 @@ input[type="number"] {
   grid-template-columns: 1fr;
 }
 
-/* 旅詳細・参加メンバーの1行折りたたみ対応 */
-.trip-members-row.is-collapsed {
-  max-height: 44px;
-  overflow: hidden;
+/* 旅詳細・参加メンバー（単独時はスリムバー／複数人時は全員折りたたみ対応） */
+.trip-members-card.is-solo {
+  padding: 12px 14px;
 }
 
-.trip-members-toggle-btn {
-  align-self: flex-start;
-  padding: 4px 10px;
+.trip-members-pending-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: #f8fafc;
-  color: var(--text-sub);
-  font-size: 11.5px;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  font-size: 11px;
   font-weight: 700;
+  vertical-align: middle;
+}
+
+.trip-members-details .care-details-summary {
+  gap: 8px;
+}
+
+.trip-members-details .care-details-content {
+  padding-top: 8px;
+}
+
+/* 設定タブ：車両タブのデザイン切替セグメント＆プレビュー */
+.pill-style-segment {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  border: 1px solid var(--border-subtle);
+}
+
+.pill-style-seg-btn {
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pill-style-seg-btn.is-active {
+  background: #ffffff;
+  color: var(--text-main);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.pill-style-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed var(--border-subtle);
+  scrollbar-width: none;
+}
+
+.pill-style-preview-row::-webkit-scrollbar {
+  display: none;
 }
 
 /* 旅詳細カバー画像付きヒーローバナー */
