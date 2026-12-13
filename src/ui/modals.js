@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=38';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=39';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {

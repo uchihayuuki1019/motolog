@@ -13,6 +13,10 @@ export async function getSupabaseClient() {
   if (supabaseInstance) {
     return supabaseInstance;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    loadError = new Error('オフラインのため Supabase へ接続できません');
+    return null;
+  }
 
   try {
     const mod = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');

@@ -7,6 +7,17 @@ import {
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
 import { getSupabaseClient } from './supabaseClient.js';
+import {
+  countOfflineOps,
+  enqueueOfflineOp,
+  isLikelyNetworkError,
+  listOfflineOps,
+  loadOfflineSnapshot,
+  removeOfflineOp,
+  saveOfflineSnapshot,
+  serializePhotoForOutbox,
+  updateOfflineOpError,
+} from './offlineStore.js';
 
 const DEMO_STORAGE_KEY = 'motolog_demo_db_v1';
 const SETTINGS_CACHE_KEY = 'motolog_settings_cache_v1';
@@ -1099,15 +1110,78 @@ export class MotoRepository {
     this.user = null;
     this.realtimeChannel = null;
     this.demoBroadcast = null;
+    this.onQueueChange = null;
+    this._isFlushingQueue = false;
   }
 
-  configure({ mode, user }) {
+  configure({ mode, user, onQueueChange }) {
     this.mode = mode;
     this.user = user || null;
+    if (typeof onQueueChange === 'function') {
+      this.onQueueChange = onQueueChange;
+    }
   }
 
   isSupabase() {
     return this.mode === 'supabase' && Boolean(this.user?.id);
+  }
+
+  isOnline() {
+    return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  }
+
+  async getPendingOpCount() {
+    if (!this.isSupabase()) return 0;
+    return countOfflineOps(this.user.id);
+  }
+
+  async _notifyQueueChanged() {
+    if (!this.isSupabase()) return 0;
+    const count = await countOfflineOps(this.user.id);
+    this.onQueueChange?.(count);
+    return count;
+  }
+
+  async _queueOfflineOp(type, { entityId = '', payload = null, options = null } = {}) {
+    if (!this.isSupabase()) return null;
+    const saved = await enqueueOfflineOp(this.user.id, { type, entityId, payload, options });
+    await this._notifyQueueChanged();
+    return saved;
+  }
+
+  async loadLocalSnapshot() {
+    if (!this.isSupabase()) return null;
+    const snap = await loadOfflineSnapshot(this.user.id);
+    if (!snap) return null;
+    const cachedSettings = loadCachedSettings();
+    return {
+      settings: snap.settings
+        ? { ...snap.settings, ...normalizeSettingsObject(snap.settings, cachedSettings) }
+        : { user_id: this.user.id, ...cachedSettings },
+      bikes: (snap.bikes || []).map(hydrateBikeOwnershipDates),
+      fuelLogs: snap.fuelLogs || [],
+      maintenanceLogs: snap.maintenanceLogs || [],
+      tripLogs: snap.tripLogs || [],
+      bikeMembers: snap.bikeMembers || [],
+      profiles: snap.profiles || [],
+      tripMembers: snap.tripMembers || [],
+      tripTableMissing: Boolean(snap.tripTableMissing),
+      sharingTableMissing: Boolean(snap.sharingTableMissing),
+      profilesTableMissing: Boolean(snap.profilesTableMissing),
+      tripSharingTableMissing: Boolean(snap.tripSharingTableMissing),
+      updatedAt: snap.updatedAt || null,
+    };
+  }
+
+  async persistLocalSnapshot(snapshot) {
+    if (!this.isSupabase() || !snapshot) return false;
+    return saveOfflineSnapshot(this.user.id, snapshot);
+  }
+
+  async _getOnlineClientOrNull() {
+    if (!this.isOnline()) return null;
+    const client = await getSupabaseClient();
+    return client || null;
   }
 
   async loadAllData() {
@@ -1130,7 +1204,10 @@ export class MotoRepository {
       };
     }
 
-    const client = await getSupabaseClient();
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのため Supabase へ接続できません');
+    }
     const userId = this.user.id;
 
     const [
@@ -1248,7 +1325,7 @@ export class MotoRepository {
     };
   }
 
-  async saveSettings(partial) {
+  async saveSettings(partial, { fromQueue = false } = {}) {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       const base = normalizeSettingsObject(db.settings || {});
@@ -1288,7 +1365,6 @@ export class MotoRepository {
     );
     saveCachedSettings(merged);
 
-    const client = await getSupabaseClient();
     const payload = {
       user_id: this.user.id,
       ntd_to_jpy_rate: Number(merged.exchange_rates.NTD),
@@ -1301,11 +1377,39 @@ export class MotoRepository {
       rental_vehicle_group_order: merged.rental_vehicle_group_order,
     };
 
-    let { data, error } = await client
-      .from('user_settings')
-      .upsert(payload, { onConflict: 'user_id' })
-      .select()
-      .single();
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('saveSettings', { payload: partial });
+      }
+      return { ...payload, ...merged, _offlineQueued: true };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    let data = null;
+    let error = null;
+    try {
+      const res = await client
+        .from('user_settings')
+        .upsert(payload, { onConflict: 'user_id' })
+        .select()
+        .single();
+      data = res.data;
+      error = res.error;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
+      throw err;
+    }
+
+    if (error && !fromQueue && isLikelyNetworkError(error)) {
+      return queueFallback();
+    }
 
     // 追加カラムSQL未実行環境でもエラーで落とさない安全フォールバック
     if (error) {
@@ -1365,22 +1469,21 @@ export class MotoRepository {
   }
 
   // --- Bikes ---
-  async createBike(input, photoOptions = {}) {
-    const bikeId = generateId();
-    const uploadedPhotoUrl = photoOptions.newCompressedPhoto
-      ? await this._uploadBikeCoverPhoto(bikeId, photoOptions.newCompressedPhoto)
-      : '';
-
-    const payload = {
-      id: bikeId,
-      ...buildBikePayload(input, {
-        photo_url: uploadedPhotoUrl,
-        custom_trackers: normalizeCustomTrackers(input.custom_trackers || []),
-        deadlines: normalizeDeadlines(input.deadlines || []),
-      }),
-    };
+  async createBike(input, photoOptions = {}, { fromQueue = false, forcedId = null } = {}) {
+    const bikeId = forcedId || input?.id || generateId();
 
     if (!this.isSupabase()) {
+      const uploadedPhotoUrl = photoOptions.newCompressedPhoto
+        ? await this._uploadBikeCoverPhoto(bikeId, photoOptions.newCompressedPhoto)
+        : '';
+      const payload = {
+        id: bikeId,
+        ...buildBikePayload(input, {
+          photo_url: uploadedPhotoUrl,
+          custom_trackers: normalizeCustomTrackers(input.custom_trackers || []),
+          deadlines: normalizeDeadlines(input.deadlines || []),
+        }),
+      };
       const db = readDemoDb();
       const record = {
         user_id: 'demo-user',
@@ -1394,68 +1497,117 @@ export class MotoRepository {
       return record;
     }
 
-    const client = await getSupabaseClient();
-    let { data, error } = await client
-      .from('bikes')
-      .insert({ ...payload, user_id: this.user.id })
-      .select()
-      .single();
+    const queueFallback = async () => {
+      const nowIso = new Date().toISOString();
+      const localPhotoUrl = photoOptions.newCompressedPhoto?.dataUrl || '';
+      const localPayload = {
+        id: bikeId,
+        ...buildBikePayload(input, {
+          photo_url: localPhotoUrl,
+          custom_trackers: normalizeCustomTrackers(input.custom_trackers || []),
+          deadlines: normalizeDeadlines(input.deadlines || []),
+        }),
+      };
+      if (!fromQueue) {
+        await this._queueOfflineOp('createBike', {
+          entityId: bikeId,
+          payload: { ...input, id: bikeId },
+          options: {
+            newCompressedPhoto: serializePhotoForOutbox(photoOptions.newCompressedPhoto),
+          },
+        });
+      }
+      return hydrateBikeOwnershipDates({
+        ...localPayload,
+        user_id: this.user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+        _offlineQueued: true,
+      });
+    };
 
-    if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
-      const rest = { ...payload };
-      if (isMissingSortOrderColumnError(error)) {
-        delete rest.sort_order;
-      }
-      if (isMissingOwnedDateColumnError(error)) {
-        const { owned_start_date, owned_end_date } = rest;
-        delete rest.owned_start_date;
-        delete rest.owned_end_date;
-        const fallbackRental = { ...(rest.rental_info || {}) };
-        if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
-        if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
-        rest.rental_info = fallbackRental;
-      }
-      const retry = await client
-        .from('bikes')
-        .insert({ ...rest, user_id: this.user.id })
-        .select()
-        .single();
-      data = retry.data;
-      error = retry.error;
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
     }
 
-    if (error) {
+    let uploadedPhotoUrl = '';
+    try {
+      uploadedPhotoUrl = photoOptions.newCompressedPhoto
+        ? await this._uploadBikeCoverPhoto(bikeId, photoOptions.newCompressedPhoto)
+        : '';
+      const payload = {
+        id: bikeId,
+        ...buildBikePayload(input, {
+          photo_url: uploadedPhotoUrl,
+          custom_trackers: normalizeCustomTrackers(input.custom_trackers || []),
+          deadlines: normalizeDeadlines(input.deadlines || []),
+        }),
+      };
+
+      const writeQuery = (obj) =>
+        fromQueue
+          ? client.from('bikes').upsert({ ...obj, user_id: this.user.id }, { onConflict: 'id' }).select().single()
+          : client.from('bikes').insert({ ...obj, user_id: this.user.id }).select().single();
+
+      let { data, error } = await writeQuery(payload);
+
+      if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+        const rest = { ...payload };
+        if (isMissingSortOrderColumnError(error)) {
+          delete rest.sort_order;
+        }
+        if (isMissingOwnedDateColumnError(error)) {
+          const { owned_start_date, owned_end_date } = rest;
+          delete rest.owned_start_date;
+          delete rest.owned_end_date;
+          const fallbackRental = { ...(rest.rental_info || {}) };
+          if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+          if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+          rest.rental_info = fallbackRental;
+        }
+        const retry = await writeQuery(rest);
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) {
+          return queueFallback();
+        }
+        if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]).catch(() => {});
+        }
+        throw error;
+      }
+      return hydrateBikeOwnershipDates(data);
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
       if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]);
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]).catch(() => {});
       }
-      throw error;
+      throw err;
     }
-    return hydrateBikeOwnershipDates(data);
   }
 
-  async updateBike(id, input, photoOptions = {}) {
+  async updateBike(id, input, photoOptions = {}, { fromQueue = false } = {}) {
     const {
       newCompressedPhoto = null,
       removeExistingPhoto = false,
       existingPhotoUrl = '',
     } = photoOptions;
 
-    let nextPhotoUrl = existingPhotoUrl || '';
-    let uploadedPhotoUrl = '';
-    let shouldDeleteOldPhoto = false;
-
-    if (newCompressedPhoto) {
-      uploadedPhotoUrl = await this._uploadBikeCoverPhoto(id, newCompressedPhoto);
-      nextPhotoUrl = uploadedPhotoUrl;
-      if (existingPhotoUrl) shouldDeleteOldPhoto = true;
-    } else if (removeExistingPhoto) {
-      nextPhotoUrl = '';
-      if (existingPhotoUrl) shouldDeleteOldPhoto = true;
-    }
-
-    const payload = buildBikePayload(input, { photo_url: nextPhotoUrl });
-
     if (!this.isSupabase()) {
+      let nextPhotoUrl = existingPhotoUrl || '';
+      if (newCompressedPhoto) {
+        nextPhotoUrl = await this._uploadBikeCoverPhoto(id, newCompressedPhoto);
+      } else if (removeExistingPhoto) {
+        nextPhotoUrl = '';
+      }
+      const payload = buildBikePayload(input, { photo_url: nextPhotoUrl });
       const db = readDemoDb();
       const idx = db.bikes.findIndex((b) => b.id === id);
       if (idx === -1) throw new Error('車両が見つかりません');
@@ -1465,63 +1617,123 @@ export class MotoRepository {
       return db.bikes[idx];
     }
 
-    const client = await getSupabaseClient();
-    let { data, error } = await client
-      .from('bikes')
-      .update(payload)
-      .eq('id', id)
-      .select()
-      .single();
+    const queueFallback = async () => {
+      const localPhotoUrl = newCompressedPhoto
+        ? newCompressedPhoto.dataUrl || existingPhotoUrl || ''
+        : removeExistingPhoto
+          ? ''
+          : existingPhotoUrl || '';
+      const localPayload = buildBikePayload(input, { photo_url: localPhotoUrl });
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateBike', {
+          entityId: id,
+          payload: input,
+          options: {
+            newCompressedPhoto: serializePhotoForOutbox(newCompressedPhoto),
+            removeExistingPhoto: Boolean(removeExistingPhoto),
+            existingPhotoUrl: String(existingPhotoUrl || '').startsWith('data:') ? '' : existingPhotoUrl || '',
+          },
+        });
+      }
+      return hydrateBikeOwnershipDates({
+        id,
+        ...localPayload,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      });
+    };
 
-    if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
-      const rest = { ...payload };
-      if (isMissingSortOrderColumnError(error)) {
-        delete rest.sort_order;
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    let uploadedPhotoUrl = '';
+    let shouldDeleteOldPhoto = false;
+    try {
+      let nextPhotoUrl = existingPhotoUrl || '';
+      if (newCompressedPhoto) {
+        uploadedPhotoUrl = await this._uploadBikeCoverPhoto(id, newCompressedPhoto);
+        nextPhotoUrl = uploadedPhotoUrl;
+        if (existingPhotoUrl) shouldDeleteOldPhoto = true;
+      } else if (removeExistingPhoto) {
+        nextPhotoUrl = '';
+        if (existingPhotoUrl) shouldDeleteOldPhoto = true;
       }
-      if (isMissingOwnedDateColumnError(error)) {
-        const { owned_start_date, owned_end_date } = rest;
-        delete rest.owned_start_date;
-        delete rest.owned_end_date;
-        const fallbackRental = { ...(rest.rental_info || {}) };
-        if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
-        if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
-        rest.rental_info = fallbackRental;
-      }
-      const retry = await client
+
+      const payload = buildBikePayload(input, {
+        ...(nextPhotoUrl.startsWith('data:') ? {} : { photo_url: nextPhotoUrl }),
+      });
+
+      let { data, error } = await client
         .from('bikes')
-        .update(rest)
+        .update(payload)
         .eq('id', id)
         .select()
         .single();
-      data = retry.data;
-      error = retry.error;
-    }
 
-    if (error) {
-      if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]);
+      if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+        const rest = { ...payload };
+        if (isMissingSortOrderColumnError(error)) {
+          delete rest.sort_order;
+        }
+        if (isMissingOwnedDateColumnError(error)) {
+          const { owned_start_date, owned_end_date } = rest;
+          delete rest.owned_start_date;
+          delete rest.owned_end_date;
+          const fallbackRental = { ...(rest.rental_info || {}) };
+          if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
+          if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+          rest.rental_info = fallbackRental;
+        }
+        const retry = await client
+          .from('bikes')
+          .update(rest)
+          .eq('id', id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
       }
-      throw error;
-    }
 
-    if (shouldDeleteOldPhoto && existingPhotoUrl && !existingPhotoUrl.startsWith('data:') && !existingPhotoUrl.startsWith('http')) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingPhotoUrl]);
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) {
+          return queueFallback();
+        }
+        if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]).catch(() => {});
+        }
+        throw error;
+      }
+
+      if (shouldDeleteOldPhoto && existingPhotoUrl && !existingPhotoUrl.startsWith('data:') && !existingPhotoUrl.startsWith('http')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingPhotoUrl]).catch(() => {});
+      }
+      return hydrateBikeOwnershipDates(data);
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
+      if (uploadedPhotoUrl && !uploadedPhotoUrl.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedPhotoUrl]).catch(() => {});
+      }
+      throw err;
     }
-    return hydrateBikeOwnershipDates(data);
   }
 
   /**
    * 複数車両の sort_order を一括保存する（並び替えモーダル用）
    * @param {Array<{ id: string, sort_order: number }>} orderEntries
    */
-  async saveBikesSortOrder(orderEntries = []) {
+  async saveBikesSortOrder(orderEntries = [], { fromQueue = false } = {}) {
     const cleanEntries = (orderEntries || [])
       .filter((entry) => entry && entry.id)
       .map((entry) => ({
         id: String(entry.id),
         sort_order: Math.max(0, Math.round(Number(entry.sort_order) || 0)),
       }));
-    if (cleanEntries.length === 0) return { updated: [], missingColumn: false };
+    if (cleanEntries.length === 0) return { updated: [], missingColumn: false, offlineQueued: false };
 
     if (!this.isSupabase()) {
       const db = readDemoDb();
@@ -1536,39 +1748,62 @@ export class MotoRepository {
       });
       writeDemoDb(db);
       this._notifyDemoBroadcast('bikes');
-      return { updated, missingColumn: false };
+      return { updated, missingColumn: false, offlineQueued: false };
     }
 
-    const client = await getSupabaseClient();
-    const results = await Promise.all(
-      cleanEntries.map((entry) =>
-        client
-          .from('bikes')
-          .update({ sort_order: entry.sort_order })
-          .eq('id', entry.id)
-          .select()
-          .single()
-      )
-    );
-
-    const firstError = results.find((r) => r.error)?.error;
-    if (firstError) {
-      if (isMissingSortOrderColumnError(firstError)) {
-        return { updated: [], missingColumn: true };
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('saveBikesSortOrder', { payload: cleanEntries });
       }
-      throw firstError;
+      return { updated: [], missingColumn: false, offlineQueued: true };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
     }
 
-    return {
-      updated: results.map((r) => hydrateBikeOwnershipDates(r.data)).filter(Boolean),
-      missingColumn: false,
-    };
+    try {
+      const results = await Promise.all(
+        cleanEntries.map((entry) =>
+          client
+            .from('bikes')
+            .update({ sort_order: entry.sort_order })
+            .eq('id', entry.id)
+            .select()
+            .single()
+        )
+      );
+
+      const firstError = results.find((r) => r.error)?.error;
+      if (firstError) {
+        if (!fromQueue && isLikelyNetworkError(firstError)) {
+          return queueFallback();
+        }
+        if (isMissingSortOrderColumnError(firstError)) {
+          return { updated: [], missingColumn: true, offlineQueued: false };
+        }
+        throw firstError;
+      }
+
+      return {
+        updated: results.map((r) => hydrateBikeOwnershipDates(r.data)).filter(Boolean),
+        missingColumn: false,
+        offlineQueued: false,
+      };
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
+      throw err;
+    }
   }
 
   /**
    * タイヤ・自由トラッカー・期限メモなどの車両ケア項目だけを安全に部分更新する
    */
-  async patchBikeCare(id, partial) {
+  async patchBikeCare(id, partial, { fromQueue = false } = {}) {
     const patch = {};
     if ('tires_info' in partial) patch.tires_info = normalizeTiresInfo(partial.tires_info);
     if ('custom_trackers' in partial) patch.custom_trackers = normalizeCustomTrackers(partial.custom_trackers);
@@ -1591,18 +1826,42 @@ export class MotoRepository {
       return db.bikes[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('bikes')
-      .update(patch)
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('patchBikeCare', { entityId: id, payload: partial });
+      }
+      return { id, ...patch, updated_at: new Date().toISOString(), _offlineQueued: true };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { data, error } = await client
+        .from('bikes')
+        .update(patch)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) {
+          return queueFallback();
+        }
+        throw error;
+      }
+      return hydrateBikeOwnershipDates(data);
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
+      throw err;
+    }
   }
 
-  async deleteBike(id) {
+  async deleteBike(id, { fromQueue = false } = {}) {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       db.bikes = db.bikes.filter((b) => b.id !== id);
@@ -1611,38 +1870,62 @@ export class MotoRepository {
       db.trip_logs = (db.trip_logs || []).filter((t) => t.bike_id !== id);
       writeDemoDb(db);
       this._notifyDemoBroadcast('bikes');
-      return;
+      return { _offlineQueued: false };
     }
 
-    const client = await getSupabaseClient();
-    // 車両カバー写真・メンテ写真・旅スポット写真をStorageから掃除
-    const [{ data: bikeRow }, { data: logs }, tripRes] = await Promise.all([
-      client.from('bikes').select('photo_url').eq('id', id).maybeSingle(),
-      client.from('maintenance_logs').select('photo_paths').eq('bike_id', id),
-      client.from('trip_logs').select('spots').eq('bike_id', id),
-    ]);
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('deleteBike', { entityId: id });
+      }
+      return { _offlineQueued: true };
+    };
 
-    const pathsToDelete = (logs || []).flatMap((l) =>
-      Array.isArray(l.photo_paths) ? l.photo_paths : []
-    );
-    if (!tripRes.error && Array.isArray(tripRes.data)) {
-      for (const t of tripRes.data) {
-        for (const s of normalizeTripSpots(t.spots)) {
-          if (s.photo_path && !s.photo_path.startsWith('data:') && !s.photo_path.startsWith('http')) {
-            pathsToDelete.push(s.photo_path);
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const [{ data: bikeRow }, { data: logs }, tripRes] = await Promise.all([
+        client.from('bikes').select('photo_url').eq('id', id).maybeSingle(),
+        client.from('maintenance_logs').select('photo_paths').eq('bike_id', id),
+        client.from('trip_logs').select('spots').eq('bike_id', id),
+      ]);
+
+      const pathsToDelete = (logs || []).flatMap((l) =>
+        Array.isArray(l.photo_paths) ? l.photo_paths : []
+      );
+      if (!tripRes.error && Array.isArray(tripRes.data)) {
+        for (const t of tripRes.data) {
+          for (const s of normalizeTripSpots(t.spots)) {
+            if (s.photo_path && !s.photo_path.startsWith('data:') && !s.photo_path.startsWith('http')) {
+              pathsToDelete.push(s.photo_path);
+            }
           }
         }
       }
-    }
-    if (bikeRow?.photo_url && !bikeRow.photo_url.startsWith('data:') && !bikeRow.photo_url.startsWith('http')) {
-      pathsToDelete.push(bikeRow.photo_url);
-    }
-    if (pathsToDelete.length > 0) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(pathsToDelete);
-    }
+      if (bikeRow?.photo_url && !bikeRow.photo_url.startsWith('data:') && !bikeRow.photo_url.startsWith('http')) {
+        pathsToDelete.push(bikeRow.photo_url);
+      }
+      if (pathsToDelete.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(pathsToDelete).catch(() => {});
+      }
 
-    const { error } = await client.from('bikes').delete().eq('id', id);
-    if (error) throw error;
+      const { error } = await client.from('bikes').delete().eq('id', id);
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) {
+          return queueFallback();
+        }
+        throw error;
+      }
+      return { _offlineQueued: false };
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) {
+        return queueFallback();
+      }
+      throw err;
+    }
   }
 
   async _uploadBikeCoverPhoto(bikeId, compressedPhoto) {
@@ -1670,8 +1953,10 @@ export class MotoRepository {
   }
 
   // --- Fuel Logs ---
-  async createFuelLog(input) {
+  async createFuelLog(input, { fromQueue = false, forcedId = null } = {}) {
+    const logId = forcedId || input?.id || generateId();
     const payload = {
+      id: logId,
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
       odometer: Number(input.odometer),
@@ -1685,7 +1970,6 @@ export class MotoRepository {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       const record = {
-        id: generateId(),
         user_id: 'demo-user',
         ...payload,
         created_at: new Date().toISOString(),
@@ -1697,17 +1981,46 @@ export class MotoRepository {
       return record;
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('fuel_logs')
-      .insert({ ...payload, user_id: this.user.id })
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      const nowIso = new Date().toISOString();
+      if (!fromQueue) {
+        await this._queueOfflineOp('createFuelLog', {
+          entityId: logId,
+          payload: { ...input, id: logId },
+        });
+      }
+      return {
+        ...payload,
+        user_id: this.user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const query = fromQueue
+        ? client.from('fuel_logs').upsert({ ...payload, user_id: this.user.id }, { onConflict: 'id' }).select().single()
+        : client.from('fuel_logs').insert({ ...payload, user_id: this.user.id }).select().single();
+      const { data, error } = await query;
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
-  async updateFuelLog(id, input) {
+  async updateFuelLog(id, input, { fromQueue = false } = {}) {
     const payload = {
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
@@ -1729,43 +2042,87 @@ export class MotoRepository {
       return db.fuel_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('fuel_logs')
-      .update(payload)
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateFuelLog', { entityId: id, payload: input });
+      }
+      return {
+        id,
+        user_id: this.user.id,
+        ...payload,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { data, error } = await client
+        .from('fuel_logs')
+        .update(payload)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
-  async deleteFuelLog(id) {
+  async deleteFuelLog(id, { fromQueue = false } = {}) {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       db.fuel_logs = db.fuel_logs.filter((l) => l.id !== id);
       writeDemoDb(db);
       this._notifyDemoBroadcast('fuel_logs');
-      return;
+      return { _offlineQueued: false };
     }
 
-    const client = await getSupabaseClient();
-    const { error } = await client.from('fuel_logs').delete().eq('id', id);
-    if (error) throw error;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('deleteFuelLog', { entityId: id });
+      }
+      return { _offlineQueued: true };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { error } = await client.from('fuel_logs').delete().eq('id', id);
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return { _offlineQueued: false };
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
   // --- Maintenance Logs & Photos ---
   /**
    * @param {object} input
    * @param {Array<{blob: Blob, dataUrl: string}>} newCompressedPhotos
-   * @param {string[]} keptPhotoPaths
-   * @param {string[]} removedPhotoPaths
    */
-  async createMaintenanceLog(input, newCompressedPhotos = []) {
-    const logId = generateId();
-    const uploadedPaths = await this._uploadPhotos(input.bike_id, logId, newCompressedPhotos);
+  async createMaintenanceLog(input, newCompressedPhotos = [], { fromQueue = false, forcedId = null } = {}) {
+    const logId = forcedId || input?.id || generateId();
 
-    const payload = {
+    const basePayload = {
       id: logId,
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
@@ -1775,14 +2132,15 @@ export class MotoRepository {
       amount: Number(input.amount) || 0,
       oil_filter_changed: Boolean(input.oil_filter_changed),
       synced_trackers: normalizeSyncedTrackers(input.synced_trackers),
-      photo_paths: uploadedPaths,
     };
 
     if (!this.isSupabase()) {
+      const uploadedPaths = await this._uploadPhotos(input.bike_id, logId, newCompressedPhotos);
       const db = readDemoDb();
       const record = {
         user_id: 'demo-user',
-        ...payload,
+        ...basePayload,
+        photo_paths: uploadedPaths,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -1792,39 +2150,81 @@ export class MotoRepository {
       return record;
     }
 
-    const client = await getSupabaseClient();
-    let { data, error } = await client
-      .from('maintenance_logs')
-      .insert({ ...payload, user_id: this.user.id })
-      .select()
-      .single();
-
-    // synced_trackers カラム追加SQL未実行時でも既存機能を止めない安全なフォールバック
-    if (error && /synced_trackers/i.test(String(error.message || ''))) {
-      const { synced_trackers: _ignored, ...fallbackPayload } = payload;
-      const retry = await client
-        .from('maintenance_logs')
-        .insert({ ...fallbackPayload, user_id: this.user.id })
-        .select()
-        .single();
-      data = retry.data;
-      error = retry.error;
-    }
-
-    if (error) {
-      if (uploadedPaths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+    const queueFallback = async () => {
+      const nowIso = new Date().toISOString();
+      const localPhotos = (newCompressedPhotos || []).map((p) => p?.dataUrl).filter(Boolean);
+      if (!fromQueue) {
+        await this._queueOfflineOp('createMaintenanceLog', {
+          entityId: logId,
+          payload: { ...input, id: logId },
+          options: {
+            newCompressedPhotos: (newCompressedPhotos || [])
+              .map(serializePhotoForOutbox)
+              .filter(Boolean),
+          },
+        });
       }
-      throw error;
+      return {
+        ...basePayload,
+        user_id: this.user.id,
+        photo_paths: localPhotos,
+        created_at: nowIso,
+        updated_at: nowIso,
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
     }
-    return data;
+
+    let uploadedPaths = [];
+    try {
+      uploadedPaths = await this._uploadPhotos(input.bike_id, logId, newCompressedPhotos);
+      const payload = { ...basePayload, photo_paths: uploadedPaths };
+
+      const writeQuery = (obj) =>
+        fromQueue
+          ? client.from('maintenance_logs').upsert({ ...obj, user_id: this.user.id }, { onConflict: 'id' }).select().single()
+          : client.from('maintenance_logs').insert({ ...obj, user_id: this.user.id }).select().single();
+
+      let { data, error } = await writeQuery(payload);
+
+      if (error && /synced_trackers/i.test(String(error.message || ''))) {
+        const { synced_trackers: _ignored, ...fallbackPayload } = payload;
+        const retry = await writeQuery(fallbackPayload);
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        if (uploadedPaths.length > 0) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths).catch(() => {});
+        }
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      if (uploadedPaths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths).catch(() => {});
+      }
+      throw err;
+    }
   }
 
-  async updateMaintenanceLog(id, input, newCompressedPhotos = [], keptPhotoPaths = [], removedPhotoPaths = []) {
-    const uploadedPaths = await this._uploadPhotos(input.bike_id, id, newCompressedPhotos);
-    const nextPhotoPaths = [...keptPhotoPaths, ...uploadedPaths];
-
-    const payload = {
+  async updateMaintenanceLog(
+    id,
+    input,
+    newCompressedPhotos = [],
+    keptPhotoPaths = [],
+    removedPhotoPaths = [],
+    { fromQueue = false } = {}
+  ) {
+    const basePayload = {
       bike_id: input.bike_id,
       recorded_at: dateInputToIso(input.recorded_at),
       category: input.category || 'other',
@@ -1833,16 +2233,18 @@ export class MotoRepository {
       amount: Number(input.amount) || 0,
       oil_filter_changed: Boolean(input.oil_filter_changed),
       synced_trackers: normalizeSyncedTrackers(input.synced_trackers),
-      photo_paths: nextPhotoPaths,
     };
 
     if (!this.isSupabase()) {
+      const uploadedPaths = await this._uploadPhotos(input.bike_id, id, newCompressedPhotos);
+      const nextPhotoPaths = [...keptPhotoPaths, ...uploadedPaths];
       const db = readDemoDb();
       const idx = db.maintenance_logs.findIndex((l) => l.id === id);
       if (idx === -1) throw new Error('メンテナンス記録が見つかりません');
       db.maintenance_logs[idx] = {
         ...db.maintenance_logs[idx],
-        ...payload,
+        ...basePayload,
+        photo_paths: nextPhotoPaths,
         updated_at: new Date().toISOString(),
       };
       writeDemoDb(db);
@@ -1850,67 +2252,139 @@ export class MotoRepository {
       return db.maintenance_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    let { data, error } = await client
-      .from('maintenance_logs')
-      .update(payload)
-      .eq('id', id)
-      .select()
-      .single();
+    const queueFallback = async () => {
+      const localNew = (newCompressedPhotos || []).map((p) => p?.dataUrl).filter(Boolean);
+      const nextLocalPhotos = [...(keptPhotoPaths || []), ...localNew];
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateMaintenanceLog', {
+          entityId: id,
+          payload: input,
+          options: {
+            newCompressedPhotos: (newCompressedPhotos || [])
+              .map(serializePhotoForOutbox)
+              .filter(Boolean),
+            keptPhotoPaths: (keptPhotoPaths || []).filter((p) => typeof p === 'string' && !p.startsWith('data:')),
+            removedPhotoPaths: (removedPhotoPaths || []).filter(
+              (p) => typeof p === 'string' && !p.startsWith('data:')
+            ),
+          },
+        });
+      }
+      return {
+        id,
+        user_id: this.user.id,
+        ...basePayload,
+        photo_paths: nextLocalPhotos,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
 
-    if (error && /synced_trackers/i.test(String(error.message || ''))) {
-      const { synced_trackers: _ignored, ...fallbackPayload } = payload;
-      const retry = await client
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    let uploadedPaths = [];
+    try {
+      uploadedPaths = await this._uploadPhotos(input.bike_id, id, newCompressedPhotos);
+      const cleanKept = (keptPhotoPaths || []).filter((p) => typeof p === 'string' && !p.startsWith('data:'));
+      const nextPhotoPaths = [...cleanKept, ...uploadedPaths];
+      const payload = { ...basePayload, photo_paths: nextPhotoPaths };
+
+      let { data, error } = await client
         .from('maintenance_logs')
-        .update(fallbackPayload)
+        .update(payload)
         .eq('id', id)
         .select()
         .single();
-      data = retry.data;
-      error = retry.error;
-    }
 
-    if (error) {
+      if (error && /synced_trackers/i.test(String(error.message || ''))) {
+        const { synced_trackers: _ignored, ...fallbackPayload } = payload;
+        const retry = await client
+          .from('maintenance_logs')
+          .update(fallbackPayload)
+          .eq('id', id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        if (uploadedPaths.length > 0) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths).catch(() => {});
+        }
+        throw error;
+      }
+
+      if (removedPhotoPaths.length > 0) {
+        const storagePaths = removedPhotoPaths.filter((p) => !p.startsWith('data:'));
+        if (storagePaths.length > 0) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
+        }
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       if (uploadedPaths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths).catch(() => {});
       }
-      throw error;
+      throw err;
     }
-
-    if (removedPhotoPaths.length > 0) {
-      const storagePaths = removedPhotoPaths.filter((p) => !p.startsWith('data:'));
-      if (storagePaths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths);
-      }
-    }
-    return data;
   }
 
-  async deleteMaintenanceLog(log) {
+  async deleteMaintenanceLog(log, { fromQueue = false } = {}) {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       db.maintenance_logs = db.maintenance_logs.filter((l) => l.id !== log.id);
       writeDemoDb(db);
       this._notifyDemoBroadcast('maintenance_logs');
-      return;
+      return { _offlineQueued: false };
     }
 
-    const client = await getSupabaseClient();
-    const paths = Array.isArray(log.photo_paths)
-      ? log.photo_paths.filter((p) => typeof p === 'string' && !p.startsWith('data:'))
-      : [];
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('deleteMaintenanceLog', {
+          entityId: log.id,
+          payload: { id: log.id, photo_paths: Array.isArray(log.photo_paths) ? log.photo_paths : [] },
+        });
+      }
+      return { _offlineQueued: true };
+    };
 
-    const { error } = await client.from('maintenance_logs').delete().eq('id', log.id);
-    if (error) throw error;
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
 
-    if (paths.length > 0) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths);
+    try {
+      const paths = Array.isArray(log.photo_paths)
+        ? log.photo_paths.filter((p) => typeof p === 'string' && !p.startsWith('data:'))
+        : [];
+
+      const { error } = await client.from('maintenance_logs').delete().eq('id', log.id);
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+
+      if (paths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths).catch(() => {});
+      }
+      return { _offlineQueued: false };
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
     }
   }
 
   // --- Trip Logs（旅・ツーリングログ） ---
-  async createTripLog(input) {
-    const tripId = generateId();
+  async createTripLog(input, { fromQueue = false, forcedId = null } = {}) {
+    const tripId = forcedId || input?.id || generateId();
     const payload = {
       id: tripId,
       ...buildTripPayload(input),
@@ -1931,17 +2405,46 @@ export class MotoRepository {
       return record;
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('trip_logs')
-      .insert({ ...payload, user_id: this.user.id })
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      const nowIso = new Date().toISOString();
+      if (!fromQueue) {
+        await this._queueOfflineOp('createTripLog', {
+          entityId: tripId,
+          payload: { ...input, id: tripId },
+        });
+      }
+      return {
+        ...payload,
+        user_id: this.user.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const query = fromQueue
+        ? client.from('trip_logs').upsert({ ...payload, user_id: this.user.id }, { onConflict: 'id' }).select().single()
+        : client.from('trip_logs').insert({ ...payload, user_id: this.user.id }).select().single();
+      const { data, error } = await query;
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
-  async updateTripLog(id, input) {
+  async updateTripLog(id, input, { fromQueue = false } = {}) {
     const payload = buildTripPayload(input);
 
     if (!this.isSupabase()) {
@@ -1959,15 +2462,40 @@ export class MotoRepository {
       return db.trip_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('trip_logs')
-      .update(payload)
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateTripLog', { entityId: id, payload: input });
+      }
+      return {
+        id,
+        ...payload,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { data, error } = await client
+        .from('trip_logs')
+        .update(payload)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
   async uploadTripSpotPhoto(bikeId, tripId, compressedPhoto) {
@@ -1975,7 +2503,10 @@ export class MotoRepository {
     if (!this.isSupabase()) {
       return compressedPhoto.dataUrl;
     }
-    const client = await getSupabaseClient();
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのため写真をアップロードできません');
+    }
     const path = `${this.user.id}/${bikeId}/trips/${tripId}/${Date.now()}_${Math.random()
       .toString(36)
       .slice(2, 7)}.jpg`;
@@ -1994,7 +2525,12 @@ export class MotoRepository {
     return path;
   }
 
-  async updateTripSpots(tripId, spots, removedPhotoPaths = []) {
+  async updateTripSpots(
+    tripId,
+    spots,
+    removedPhotoPaths = [],
+    { fromQueue = false, bikeId = '', deferredSpotPhotos = null } = {}
+  ) {
     const normalized = normalizeTripSpots(spots);
 
     if (!this.isSupabase()) {
@@ -2012,29 +2548,89 @@ export class MotoRepository {
       return db.trip_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('trip_logs')
-      .update({ spots: normalized })
-      .eq('id', tripId)
-      .select()
-      .single();
-    if (error) throw error;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        const serializedDeferred = deferredSpotPhotos
+          ? Object.fromEntries(
+              Object.entries(deferredSpotPhotos)
+                .map(([sid, ph]) => [sid, serializePhotoForOutbox(ph)])
+                .filter(([, ph]) => Boolean(ph))
+            )
+          : null;
+        await this._queueOfflineOp('updateTripSpots', {
+          entityId: tripId,
+          payload: normalized,
+          options: {
+            bikeId,
+            removedPhotoPaths: (removedPhotoPaths || []).filter(
+              (p) => typeof p === 'string' && !p.startsWith('data:')
+            ),
+            deferredSpotPhotos: serializedDeferred,
+          },
+        });
+      }
+      return {
+        id: tripId,
+        spots: normalized,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
 
-    const storagePaths = (removedPhotoPaths || []).filter(
-      (p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')
-    );
-    if (storagePaths.length > 0) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths);
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
     }
-    return data;
+
+    try {
+      let resolvedSpots = normalized;
+      if (deferredSpotPhotos && typeof deferredSpotPhotos === 'object') {
+        const entries = Object.entries(deferredSpotPhotos);
+        if (entries.length > 0) {
+          const uploadedBySpotId = new Map();
+          for (const [spotId, photoObj] of entries) {
+            if (!photoObj?.blob) continue;
+            const path = await this.uploadTripSpotPhoto(bikeId || 'trip', tripId, photoObj);
+            uploadedBySpotId.set(String(spotId), path);
+          }
+          resolvedSpots = normalized.map((item) => {
+            if (item && uploadedBySpotId.has(String(item.id))) {
+              return { ...item, photo_path: uploadedBySpotId.get(String(item.id)) };
+            }
+            return item;
+          });
+        }
+      }
+
+      const { data, error } = await client
+        .from('trip_logs')
+        .update({ spots: resolvedSpots })
+        .eq('id', tripId)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+
+      const storagePaths = (removedPhotoPaths || []).filter(
+        (p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')
+      );
+      if (storagePaths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
   /**
    * 旅の逐一追加コスト（高速・有料／駐車場代）明細または合計金額を一括安全更新する
-   * - 種別ごとに独立して更新し、片方を合計直接入力・もう片方を明細入力しても消えない
    */
-  async updateTripExpenses(tripId, combinedSpotsAndMeta, costOverrides = {}) {
+  async updateTripExpenses(tripId, combinedSpotsAndMeta, costOverrides = {}, { fromQueue = false } = {}) {
     const normalized = normalizeTripSpots(combinedSpotsAndMeta);
     const tollItems = normalized.filter(
       (item) => item.entry_type === 'expense' && item.expense_type === 'toll'
@@ -2081,21 +2677,50 @@ export class MotoRepository {
       return db.trip_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('trip_logs')
-      .update(patch)
-      .eq('id', tripId)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateTripExpenses', {
+          entityId: tripId,
+          payload: normalized,
+          options: { costOverrides },
+        });
+      }
+      return {
+        id: tripId,
+        ...patch,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { data, error } = await client
+        .from('trip_logs')
+        .update(patch)
+        .eq('id', tripId)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
   /**
    * レンタル情報や給油記録と旅ログの ODO・日程を部分同期する
    */
-  async patchTripSync(tripId, partial) {
+  async patchTripSync(tripId, partial, { fromQueue = false } = {}) {
     const patch = {};
     if ('start_date' in partial && /^\d{4}-\d{2}-\d{2}$/.test(String(partial.start_date || ''))) {
       patch.start_date = partial.start_date;
@@ -2132,36 +2757,85 @@ export class MotoRepository {
       return db.trip_logs[idx];
     }
 
-    const client = await getSupabaseClient();
-    const { data, error } = await client
-      .from('trip_logs')
-      .update(patch)
-      .eq('id', tripId)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('patchTripSync', { entityId: tripId, payload: partial });
+      }
+      return {
+        id: tripId,
+        ...patch,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      const { data, error } = await client
+        .from('trip_logs')
+        .update(patch)
+        .eq('id', tripId)
+        .select()
+        .single();
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
   }
 
-  async deleteTripLog(trip) {
+  async deleteTripLog(trip, { fromQueue = false } = {}) {
     if (!this.isSupabase()) {
       const db = readDemoDb();
       db.trip_logs = (db.trip_logs || []).filter((t) => t.id !== trip.id);
       writeDemoDb(db);
       this._notifyDemoBroadcast('trip_logs');
-      return;
+      return { _offlineQueued: false };
     }
 
-    const client = await getSupabaseClient();
-    const paths = normalizeTripSpots(trip.spots)
-      .map((s) => s.photo_path)
-      .filter((p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http'));
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('deleteTripLog', {
+          entityId: trip.id,
+          payload: { id: trip.id, spots: trip.spots || [] },
+        });
+      }
+      return { _offlineQueued: true };
+    };
 
-    const { error } = await client.from('trip_logs').delete().eq('id', trip.id);
-    if (error) throw error;
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
 
-    if (paths.length > 0) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths);
+    try {
+      const paths = normalizeTripSpots(trip.spots)
+        .map((s) => s.photo_path)
+        .filter((p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http'));
+
+      const { error } = await client.from('trip_logs').delete().eq('id', trip.id);
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+
+      if (paths.length > 0) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths).catch(() => {});
+      }
+      return { _offlineQueued: false };
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
     }
   }
 
@@ -2225,20 +2899,26 @@ export class MotoRepository {
       }
     }
 
-    if (missingStoragePaths.length > 0 && this.isSupabase()) {
-      const client = await getSupabaseClient();
-      const { data, error } = await client.storage
-        .from(APP_CONFIG.STORAGE_BUCKET)
-        .createSignedUrls(missingStoragePaths, 3600);
+    if (missingStoragePaths.length > 0 && this.isSupabase() && this.isOnline()) {
+      try {
+        const client = await this._getOnlineClientOrNull();
+        if (client) {
+          const { data, error } = await client.storage
+            .from(APP_CONFIG.STORAGE_BUCKET)
+            .createSignedUrls(missingStoragePaths, 3600);
 
-      if (!error && Array.isArray(data)) {
-        const expiresAt = now + 45 * 60 * 1000; // 45分キャッシュ
-        for (const item of data) {
-          if (item.path && item.signedUrl) {
-            signedUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
-            result.set(item.path, item.signedUrl);
+          if (!error && Array.isArray(data)) {
+            const expiresAt = now + 45 * 60 * 1000; // 45分キャッシュ
+            for (const item of data) {
+              if (item.path && item.signedUrl) {
+                signedUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
+                result.set(item.path, item.signedUrl);
+              }
+            }
           }
         }
+      } catch (err) {
+        console.warn('[MotoLog] resolvePhotoUrls skipped while offline:', err?.message || err);
       }
     }
 
@@ -2410,27 +3090,24 @@ export class MotoRepository {
     return path;
   }
 
-  async saveUserProfile({
-    nickname = '',
-    newCompressedAvatar = null,
-    removeAvatar = false,
-    existingAvatarUrl = '',
-  } = {}) {
+  async saveUserProfile(
+    {
+      nickname = '',
+      newCompressedAvatar = null,
+      removeAvatar = false,
+      existingAvatarUrl = '',
+    } = {},
+    { fromQueue = false } = {}
+  ) {
     const cleanNickname = String(nickname || '').trim().slice(0, 40);
-    let nextAvatarUrl = String(existingAvatarUrl || '').trim();
-    let uploadedAvatarPath = '';
-    let shouldDeleteOldAvatar = false;
-
-    if (newCompressedAvatar) {
-      uploadedAvatarPath = await this.uploadUserAvatar(newCompressedAvatar);
-      nextAvatarUrl = uploadedAvatarPath;
-      if (existingAvatarUrl) shouldDeleteOldAvatar = true;
-    } else if (removeAvatar) {
-      nextAvatarUrl = '';
-      if (existingAvatarUrl) shouldDeleteOldAvatar = true;
-    }
 
     if (!this.isSupabase()) {
+      let nextAvatarUrl = String(existingAvatarUrl || '').trim();
+      if (newCompressedAvatar) {
+        nextAvatarUrl = await this.uploadUserAvatar(newCompressedAvatar);
+      } else if (removeAvatar) {
+        nextAvatarUrl = '';
+      }
       const db = readDemoDb();
       if (!Array.isArray(db.profiles)) db.profiles = [];
       const userId = 'demo-user';
@@ -2451,41 +3128,98 @@ export class MotoRepository {
       return record;
     }
 
-    const client = await getSupabaseClient();
-    const payload = {
-      id: this.user.id,
-      nickname: cleanNickname,
-      avatar_url: nextAvatarUrl,
-      email: String(this.user.email || '').trim(),
+    const queueFallback = async () => {
+      const localAvatar = newCompressedAvatar
+        ? newCompressedAvatar.dataUrl || existingAvatarUrl || ''
+        : removeAvatar
+          ? ''
+          : String(existingAvatarUrl || '').trim();
+      if (!fromQueue) {
+        await this._queueOfflineOp('saveUserProfile', {
+          entityId: this.user.id,
+          payload: {
+            nickname: cleanNickname,
+            removeAvatar: Boolean(removeAvatar),
+            existingAvatarUrl: String(existingAvatarUrl || '').startsWith('data:')
+              ? ''
+              : String(existingAvatarUrl || '').trim(),
+          },
+          options: {
+            newCompressedAvatar: serializePhotoForOutbox(newCompressedAvatar),
+          },
+        });
+      }
+      return {
+        id: this.user.id,
+        nickname: cleanNickname,
+        avatar_url: localAvatar,
+        email: String(this.user.email || '').trim(),
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
     };
 
-    const { data, error } = await client
-      .from('profiles')
-      .upsert(payload, { onConflict: 'id' })
-      .select()
-      .single();
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
 
-    if (error) {
+    let uploadedAvatarPath = '';
+    let shouldDeleteOldAvatar = false;
+    try {
+      let nextAvatarUrl = String(existingAvatarUrl || '').trim();
+      if (newCompressedAvatar) {
+        uploadedAvatarPath = await this.uploadUserAvatar(newCompressedAvatar);
+        nextAvatarUrl = uploadedAvatarPath;
+        if (existingAvatarUrl) shouldDeleteOldAvatar = true;
+      } else if (removeAvatar) {
+        nextAvatarUrl = '';
+        if (existingAvatarUrl) shouldDeleteOldAvatar = true;
+      }
+
+      const payload = {
+        id: this.user.id,
+        nickname: cleanNickname,
+        avatar_url: nextAvatarUrl.startsWith('data:') ? '' : nextAvatarUrl,
+        email: String(this.user.email || '').trim(),
+      };
+
+      const { data, error } = await client
+        .from('profiles')
+        .upsert(payload, { onConflict: 'id' })
+        .select()
+        .single();
+
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        if (uploadedAvatarPath && !uploadedAvatarPath.startsWith('data:')) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedAvatarPath]).catch(() => {});
+        }
+        if (isMissingProfilesTableError(error)) {
+          throw new Error(
+            'プロフィール機能のデータベース設定が未適用です。Supabase の SQL Editor で add_profiles_and_trip_sharing.sql を実行してください。'
+          );
+        }
+        throw error;
+      }
+
+      if (
+        shouldDeleteOldAvatar &&
+        existingAvatarUrl &&
+        !existingAvatarUrl.startsWith('data:') &&
+        !existingAvatarUrl.startsWith('http')
+      ) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingAvatarUrl]).catch(() => {});
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       if (uploadedAvatarPath && !uploadedAvatarPath.startsWith('data:')) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedAvatarPath]);
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedAvatarPath]).catch(() => {});
       }
-      if (isMissingProfilesTableError(error)) {
-        throw new Error(
-          'プロフィール機能のデータベース設定が未適用です。Supabase の SQL Editor で add_profiles_and_trip_sharing.sql を実行してください。'
-        );
-      }
-      throw error;
+      throw err;
     }
-
-    if (
-      shouldDeleteOldAvatar &&
-      existingAvatarUrl &&
-      !existingAvatarUrl.startsWith('data:') &&
-      !existingAvatarUrl.startsWith('http')
-    ) {
-      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingAvatarUrl]);
-    }
-    return data;
   }
 
   // --- Trip Sharing (旅・ツーリング招待コード＆共同編集メンバー管理) ---
@@ -2629,6 +3363,151 @@ export class MotoRepository {
   }
 
   /**
+   * オフライン未同期キュー（outbox）を FIFO 順で Supabase へ自動送信する
+   */
+  async flushOfflineQueue() {
+    if (!this.isSupabase()) {
+      return { synced: 0, remaining: 0, failed: 0, skipped: true };
+    }
+    if (this._isFlushingQueue) {
+      return { synced: 0, remaining: await this.getPendingOpCount(), failed: 0, skipped: true };
+    }
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      return { synced: 0, remaining: await this.getPendingOpCount(), failed: 0, skipped: true };
+    }
+
+    this._isFlushingQueue = true;
+    let synced = 0;
+    let failed = 0;
+
+    try {
+      const ops = await listOfflineOps(this.user.id);
+      for (const op of ops) {
+        if (!this.isOnline()) break;
+        try {
+          await this._replayQueuedOp(op);
+          await removeOfflineOp(op.opId);
+          synced += 1;
+          await this._notifyQueueChanged();
+        } catch (err) {
+          if (isLikelyNetworkError(err)) {
+            await updateOfflineOpError(op.opId, err?.message || 'ネットワークエラー');
+            break;
+          }
+          // 既に削除済み（0行ヒット）の更新・削除は同期済み扱いでクリーンアップ
+          if (String(err?.code || '') === 'PGRST116' && /^(update|delete|patch)/i.test(op.type)) {
+            await removeOfflineOp(op.opId);
+            synced += 1;
+            await this._notifyQueueChanged();
+            continue;
+          }
+          // 論理エラーが3回続いた場合は他キューの詰まりを防ぐため破棄して記録
+          if ((Number(op.retryCount) || 0) >= 2) {
+            console.warn('[MotoLog] Dropping unrecoverable offline op:', op.type, err);
+            await removeOfflineOp(op.opId);
+            failed += 1;
+            await this._notifyQueueChanged();
+          } else {
+            await updateOfflineOpError(op.opId, err?.message || String(err));
+            failed += 1;
+          }
+        }
+      }
+      const remaining = await this._notifyQueueChanged();
+      return { synced, remaining, failed, skipped: false };
+    } finally {
+      this._isFlushingQueue = false;
+    }
+  }
+
+  async _replayQueuedOp(op) {
+    const { type, entityId, payload, options } = op;
+    switch (type) {
+      case 'saveSettings':
+        return this.saveSettings(payload || {}, { fromQueue: true });
+      case 'createBike':
+        return this.createBike(payload || {}, options || {}, {
+          fromQueue: true,
+          forcedId: entityId || payload?.id,
+        });
+      case 'updateBike':
+        return this.updateBike(entityId, payload || {}, options || {}, { fromQueue: true });
+      case 'saveBikesSortOrder':
+        return this.saveBikesSortOrder(payload || [], { fromQueue: true });
+      case 'patchBikeCare':
+        return this.patchBikeCare(entityId, payload || {}, { fromQueue: true });
+      case 'deleteBike':
+        return this.deleteBike(entityId, { fromQueue: true });
+      case 'createFuelLog':
+        return this.createFuelLog(payload || {}, {
+          fromQueue: true,
+          forcedId: entityId || payload?.id,
+        });
+      case 'updateFuelLog':
+        return this.updateFuelLog(entityId, payload || {}, { fromQueue: true });
+      case 'deleteFuelLog':
+        return this.deleteFuelLog(entityId, { fromQueue: true });
+      case 'createMaintenanceLog':
+        return this.createMaintenanceLog(
+          payload || {},
+          options?.newCompressedPhotos || [],
+          { fromQueue: true, forcedId: entityId || payload?.id }
+        );
+      case 'updateMaintenanceLog':
+        return this.updateMaintenanceLog(
+          entityId,
+          payload || {},
+          options?.newCompressedPhotos || [],
+          options?.keptPhotoPaths || [],
+          options?.removedPhotoPaths || [],
+          { fromQueue: true }
+        );
+      case 'deleteMaintenanceLog':
+        return this.deleteMaintenanceLog(payload || { id: entityId }, { fromQueue: true });
+      case 'createTripLog':
+        return this.createTripLog(payload || {}, {
+          fromQueue: true,
+          forcedId: entityId || payload?.id,
+        });
+      case 'updateTripLog':
+        return this.updateTripLog(entityId, payload || {}, { fromQueue: true });
+      case 'updateTripSpots':
+        return this.updateTripSpots(
+          entityId,
+          payload || [],
+          options?.removedPhotoPaths || [],
+          {
+            fromQueue: true,
+            bikeId: options?.bikeId || '',
+            deferredSpotPhotos: options?.deferredSpotPhotos || null,
+          }
+        );
+      case 'updateTripExpenses':
+        return this.updateTripExpenses(
+          entityId,
+          payload || [],
+          options?.costOverrides || {},
+          { fromQueue: true }
+        );
+      case 'patchTripSync':
+        return this.patchTripSync(entityId, payload || {}, { fromQueue: true });
+      case 'deleteTripLog':
+        return this.deleteTripLog(payload || { id: entityId }, { fromQueue: true });
+      case 'saveUserProfile':
+        return this.saveUserProfile(
+          {
+            ...(payload || {}),
+            newCompressedAvatar: options?.newCompressedAvatar || null,
+          },
+          { fromQueue: true }
+        );
+      default:
+        return null;
+    }
+  }
+
+  /**
    * リアルタイム購読（Supabase Realtime または デモ用 BroadcastChannel）
    */
   async subscribeRealtime({ onChange, onStatus }) {
@@ -2645,7 +3524,11 @@ export class MotoRepository {
       return;
     }
 
-    const client = await getSupabaseClient();
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      onStatus?.('offline');
+      return;
+    }
     const userId = this.user.id;
     onStatus?.('connecting');
 

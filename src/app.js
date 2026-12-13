@@ -1,6 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=38';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=38';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=38';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=39';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=39';
+import {
+  clearLastAuthUser,
+  isLikelyNetworkError,
+  loadLastAuthUser,
+  saveLastAuthUser,
+} from './services/offlineStore.js?v=39';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=39';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -8,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js';
-import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=38';
-import { ModalManager } from './ui/modals.js?v=38';
+} from './services/supabaseClient.js?v=39';
+import { renderFuelChart } from './ui/chart.js?v=39';
+import { PhotoLightbox } from './ui/lightbox.js?v=39';
+import { ModalManager } from './ui/modals.js?v=39';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=38';
+} from './utils/bikeKnowledge.js?v=39';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,15 +42,15 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=38';
+} from './utils/currency.js?v=39';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=38';
-import { compressImageFile } from './utils/imageCompressor.js';
+} from './utils/fuelCalculator.js?v=39';
+import { compressImageFile } from './utils/imageCompressor.js?v=39';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -59,6 +65,11 @@ const state = {
   mode: 'demo', // 'supabase' | 'demo'
   user: null,
   realtimeStatus: 'demo', // 'synced' | 'connecting' | 'error' | 'offline' | 'demo'
+  pendingSyncCount: 0,
+  isSyncingOutbox: false,
+  localSnapshotUpdatedAt: null,
+  keyImageCacheStats: null, // { count: number, max: number } | null
+  authListenerAttached: false,
 
   settings: loadCachedSettings(),
   bikes: [],
@@ -129,7 +140,7 @@ function upsertById(list, record) {
   if (idx === -1) {
     list.push(record);
   } else {
-    list[idx] = record;
+    list[idx] = { ...list[idx], ...record };
   }
   return list;
 }
@@ -323,7 +334,7 @@ function getProfileDisplay(userId, fallbackEmail = '', fallbackName = '') {
     emailPrefix ||
     (uid ? `ユーザー (${uid.slice(0, 6)})` : 'メンバー');
   const rawAvatarPath = String(prof?.avatar_url || '').trim();
-  const avatarUrl = rawAvatarPath ? getResolvedPhotoUrl(rawAvatarPath) : '';
+  const avatarUrl = rawAvatarPath ? getKeyCachedPhotoUrl(rawAvatarPath) : '';
   const initial = (displayName.slice(0, 1) || '?').toUpperCase();
   return {
     userId: uid,
@@ -373,8 +384,192 @@ function showToast(message, type = 'info') {
   }, 3400);
 }
 
+const KEY_IMAGE_CACHE_ROUTE_PREFIX = './__motolog_img_cache__/';
+const KEY_IMAGE_PATHS_STORAGE_KEY = 'motolog_cached_key_img_paths_v1';
+let snapshotPersistTimer = null;
+let cloudSyncPromise = null;
+
+function loadCachedKeyImagePaths() {
+  try {
+    const raw = localStorage.getItem(KEY_IMAGE_PATHS_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        return new Set(arr.filter((p) => typeof p === 'string' && p.length > 0));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+const cachedKeyImagePaths = loadCachedKeyImagePaths();
+
+function saveCachedKeyImagePaths() {
+  try {
+    localStorage.setItem(KEY_IMAGE_PATHS_STORAGE_KEY, JSON.stringify([...cachedKeyImagePaths].slice(-50)));
+  } catch {
+    // ignore
+  }
+}
+
+function isServiceWorkerControlling() {
+  return typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller);
+}
+
+function buildKeyImageCacheBaseUrl(storagePath) {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return '';
+  return new URL(
+    `${KEY_IMAGE_CACHE_ROUTE_PREFIX}${encodeURIComponent(clean)}`,
+    window.location.href
+  ).href;
+}
+
 /**
- * すべての車両カバー写真・メンテナンス記録・旅スポットの写真URLを解決してキャッシュに格納
+ * 主要画像（「車両メイン写真」「旅のヘッダー画像」「プロフィールアイコン」）専用の
+ * Service Worker キャッシュ配信 URL を返す（オフライン時はキャッシュから即表示、未キャッシュ時の404も防止）
+ */
+function getKeyCachedPhotoUrl(path) {
+  const raw = String(path || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  const signedUrl = state.photoUrlMap.get(raw) || '';
+  if (isServiceWorkerControlling()) {
+    const cacheBase = buildKeyImageCacheBaseUrl(raw);
+    if (signedUrl) {
+      if (!cachedKeyImagePaths.has(raw)) {
+        cachedKeyImagePaths.add(raw);
+        saveCachedKeyImagePaths();
+      }
+      return `${cacheBase}?src=${encodeURIComponent(signedUrl)}`;
+    }
+    if (cachedKeyImagePaths.has(raw)) {
+      return cacheBase;
+    }
+    return '';
+  }
+  return signedUrl;
+}
+
+/**
+ * 旅のヘッダー画像（旅一覧カードの代表写真1枚のみ）を主要画像キャッシュ対象として解決
+ */
+function getTripHeaderPhotoPath(trip) {
+  const { spots } = splitTripSpotsAndExpenses(trip);
+  const firstWithPhoto = spots.find((s) => typeof s?.photo_path === 'string' && s.photo_path.trim().length > 0);
+  return firstWithPhoto ? firstWithPhoto.photo_path.trim() : '';
+}
+
+function precacheKeyImagesInSw() {
+  if (!isServiceWorkerControlling() || state.mode !== 'supabase' || !repo.isOnline()) return;
+  const entries = [];
+  const seen = new Set();
+  const pushEntry = (storagePath) => {
+    const raw = String(storagePath || '').trim();
+    if (!raw || raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://')) return;
+    if (seen.has(raw)) return;
+    const signedUrl = state.photoUrlMap.get(raw);
+    if (!signedUrl) return;
+    seen.add(raw);
+    entries.push({
+      cacheUrl: buildKeyImageCacheBaseUrl(raw),
+      srcUrl: signedUrl,
+    });
+  };
+
+  // 1. 車両のメイン写真
+  for (const b of state.bikes || []) {
+    pushEntry(b.photo_url);
+  }
+  // 2. プロフィールアイコン
+  for (const p of state.profiles || []) {
+    pushEntry(p.avatar_url);
+  }
+  // 3. 旅のヘッダー画像（各旅の先頭1枚のみ。タイムラインの大量写真は対象外）
+  for (const t of state.tripLogs || []) {
+    pushEntry(getTripHeaderPhotoPath(t));
+  }
+
+  if (entries.length === 0) return;
+  try {
+    navigator.serviceWorker.controller.postMessage({
+      type: 'PRECACHE_KEY_IMAGES',
+      entries: entries.slice(0, 50),
+    });
+    setTimeout(() => refreshKeyImageCacheStats(), 1200);
+  } catch {
+    // ignore
+  }
+}
+
+function refreshKeyImageCacheStats() {
+  if (!isServiceWorkerControlling() || typeof MessageChannel === 'undefined') return;
+  try {
+    const mc = new MessageChannel();
+    mc.port1.onmessage = (evt) => {
+      if (evt.data && typeof evt.data.count === 'number') {
+        state.keyImageCacheStats = { count: evt.data.count, max: evt.data.max || 50 };
+        if (Array.isArray(evt.data.paths)) {
+          cachedKeyImagePaths.clear();
+          for (const p of evt.data.paths) {
+            if (typeof p === 'string' && p) cachedKeyImagePaths.add(p);
+          }
+          saveCachedKeyImagePaths();
+        }
+        if (state.activeNav === 'settings') {
+          const el = document.getElementById('settings-key-image-stats');
+          if (el) {
+            el.textContent = `${state.keyImageCacheStats.count} / ${state.keyImageCacheStats.max} 枚（車両カバー・旅ヘッダー・プロフィール）`;
+          }
+        }
+      }
+    };
+    navigator.serviceWorker.controller.postMessage({ type: 'GET_KEY_IMAGE_CACHE_STATS' }, [mc.port2]);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 現在のステートを IndexedDB へ安全に永続化（デバウンス付き）
+ */
+function persistCurrentStateToIndexedDb({ immediate = false } = {}) {
+  if (state.mode !== 'supabase' || !state.user?.id) return;
+  const run = () => {
+    const snapshot = {
+      settings: state.settings,
+      bikes: state.bikes,
+      fuelLogs: state.fuelLogs,
+      maintenanceLogs: state.maintenanceLogs,
+      tripLogs: state.tripLogs,
+      bikeMembers: state.bikeMembers,
+      profiles: state.profiles,
+      tripMembers: state.tripMembers,
+      tripTableMissing: state.tripTableMissing,
+      sharingTableMissing: state.sharingTableMissing,
+      profilesTableMissing: state.profilesTableMissing,
+      tripSharingTableMissing: state.tripSharingTableMissing,
+    };
+    state.localSnapshotUpdatedAt = new Date().toISOString();
+    repo.persistLocalSnapshot(snapshot).catch(() => {});
+  };
+  if (snapshotPersistTimer) {
+    clearTimeout(snapshotPersistTimer);
+    snapshotPersistTimer = null;
+  }
+  if (immediate) {
+    run();
+  } else {
+    snapshotPersistTimer = setTimeout(run, 100);
+  }
+}
+
+/**
+ * すべての車両カバー写真・メンテナンス記録・旅スポット・プロフィールの写真URLを解決してキャッシュに格納
  */
 async function hydratePhotoUrls() {
   const bikePhotoPaths = state.bikes
@@ -400,6 +595,7 @@ async function hydratePhotoUrls() {
   for (const [k, v] of resolved.entries()) {
     state.photoUrlMap.set(k, v);
   }
+  precacheKeyImagesInSw();
 }
 
 function getResolvedPhotoUrl(path) {
@@ -414,10 +610,7 @@ function getResolvedPhotoUrl(path) {
 function getBikeCoverUrl(bike) {
   const raw = bike?.photo_url || '';
   if (!raw) return '';
-  return (
-    state.photoUrlMap.get(raw) ||
-    (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://') ? raw : '')
-  );
+  return getKeyCachedPhotoUrl(raw);
 }
 
 function ensureActiveBikeSelected() {
@@ -435,37 +628,192 @@ function ensureActiveBikeSelected() {
   state.garageOwnershipTab = active.ownership_type === 'rental' ? 'rental' : 'owned';
 }
 
-async function refreshAllData({ silent = false } = {}) {
-  try {
-    const data = await repo.loadAllData();
-    state.settings = data.settings;
-    state.bikes = dedupeById(data.bikes);
-    state.fuelLogs = dedupeById(data.fuelLogs);
-    state.maintenanceLogs = dedupeById(data.maintenanceLogs);
-    state.tripLogs = dedupeById(data.tripLogs || []);
-    state.bikeMembers = dedupeById(data.bikeMembers || []);
-    state.profiles = dedupeById(data.profiles || []);
-    state.tripMembers = dedupeById(data.tripMembers || []);
-    state.tripTableMissing = Boolean(data.tripTableMissing);
-    state.sharingTableMissing = Boolean(data.sharingTableMissing);
-    state.profilesTableMissing = Boolean(data.profilesTableMissing);
-    state.tripSharingTableMissing = Boolean(data.tripSharingTableMissing);
-    state.loadError = null;
-    ensureActiveBikeSelected();
-    if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
-      state.activeTripId = null;
+function applyLoadedDataToState(data) {
+  state.settings = data.settings;
+  state.bikes = dedupeById(data.bikes);
+  state.fuelLogs = dedupeById(data.fuelLogs);
+  state.maintenanceLogs = dedupeById(data.maintenanceLogs);
+  state.tripLogs = dedupeById(data.tripLogs || []);
+  state.bikeMembers = dedupeById(data.bikeMembers || []);
+  state.profiles = dedupeById(data.profiles || []);
+  state.tripMembers = dedupeById(data.tripMembers || []);
+  state.tripTableMissing = Boolean(data.tripTableMissing);
+  state.sharingTableMissing = Boolean(data.sharingTableMissing);
+  state.profilesTableMissing = Boolean(data.profilesTableMissing);
+  state.tripSharingTableMissing = Boolean(data.tripSharingTableMissing);
+  state.loadError = null;
+  ensureActiveBikeSelected();
+  if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
+    state.activeTripId = null;
+  }
+}
+
+async function ensureSupabaseAuthListener() {
+  if (state.authListenerAttached || !repo.isOnline() || !isSupabaseConfigured()) return;
+  const client = await getSupabaseClient();
+  if (!client) return;
+  state.authListenerAttached = true;
+  client.auth.onAuthStateChange((event, session) => {
+    // 明確なサインアウト時のみ認証画面へ戻す（オフライン時の自動リフレッシュ失敗ではローカル表示を維持）
+    if (event === 'SIGNED_OUT' && state.mode === 'supabase' && state.screen === 'app') {
+      repo.unsubscribeRealtime();
+      clearLastAuthUser();
+      state.user = null;
+      state.pendingSyncCount = 0;
+      state.screen = 'auth';
+      render();
+    } else if (session?.user && state.mode === 'supabase') {
+      state.user = session.user;
+      saveLastAuthUser(session.user);
     }
+  });
+}
+
+async function flushPendingOfflineQueue({ silent = false, announceSynced = false } = {}) {
+  if (state.mode !== 'supabase' || !state.user?.id) {
+    return { synced: 0, remaining: 0, failed: 0 };
+  }
+  const beforeCount = await repo.getPendingOpCount();
+  state.pendingSyncCount = beforeCount;
+  if (beforeCount === 0 || !repo.isOnline()) {
+    updateSyncPillDom();
+    return { synced: 0, remaining: beforeCount, failed: 0 };
+  }
+
+  state.isSyncingOutbox = true;
+  updateSyncPillDom();
+  try {
+    const res = await repo.flushOfflineQueue();
+    state.pendingSyncCount = res.remaining;
+    state.isSyncingOutbox = false;
+    updateSyncPillDom();
+    if (res.synced > 0 && (!silent || announceSynced)) {
+      showToast(
+        res.remaining > 0
+          ? `未同期データ ${res.synced} 件を送信しました（残り ${res.remaining} 件）`
+          : `オフライン保存していた ${res.synced} 件の記録をすべて同期しました`,
+        'success'
+      );
+    }
+    return res;
+  } catch (err) {
+    state.isSyncingOutbox = false;
+    state.pendingSyncCount = await repo.getPendingOpCount();
+    updateSyncPillDom();
+    return { synced: 0, remaining: state.pendingSyncCount, failed: 1 };
+  }
+}
+
+async function refreshAllData({
+  silent = false,
+  verifySession = false,
+  announceSynced = false,
+  ensureRealtime = false,
+} = {}) {
+  if (state.mode === 'demo') {
+    const data = await repo.loadAllData();
+    applyLoadedDataToState(data);
     await hydratePhotoUrls();
     render();
-  } catch (err) {
-    const msg = err?.message || err?.error_description || JSON.stringify(err) || '不明なエラー';
-    console.error('[MotoLog] loadAllData failed:', msg, err);
-    state.loadError = msg;
-    render();
-    if (!silent) {
-      showToast(`データ読み込みエラー: ${msg}`, 'error');
-    }
+    return;
   }
+
+  // オフライン時はエラーを出さずローカル IndexedDB 状態を維持
+  if (!repo.isOnline()) {
+    state.realtimeStatus = 'offline';
+    state.pendingSyncCount = await repo.getPendingOpCount();
+    updateSyncPillDom();
+    if (!silent) {
+      showToast(
+        state.pendingSyncCount > 0
+          ? `オフラインです（未同期 ${state.pendingSyncCount} 件を端末内に保護中）`
+          : 'オフラインのため端末内のキャッシュを表示中です',
+        'warn'
+      );
+    }
+    return;
+  }
+
+  if (cloudSyncPromise) {
+    return cloudSyncPromise;
+  }
+
+  cloudSyncPromise = (async () => {
+    try {
+      await ensureSupabaseAuthListener();
+
+      if (verifySession) {
+        const client = await getSupabaseClient();
+        if (!client) {
+          state.realtimeStatus = 'offline';
+          updateSyncPillDom();
+          return;
+        }
+        const session = await getCurrentSession();
+        if (!session?.user) {
+          // オンライン確認の結果、明確にセッション切れの場合のみログイン画面へ
+          await repo.unsubscribeRealtime();
+          clearLastAuthUser();
+          state.user = null;
+          state.screen = 'auth';
+          render();
+          showToast('セッションの有効期限が切れました。再度ログインしてください', 'warn');
+          return;
+        }
+        state.user = session.user;
+        repo.configure({ mode: 'supabase', user: session.user });
+        saveLastAuthUser(session.user);
+      }
+
+      // 1. 先にオフライン未同期キューを Supabase へ自動送信（ローカル変更の消失を防止）
+      const flushRes = await flushPendingOfflineQueue({ silent, announceSynced });
+      if (flushRes.remaining > 0) {
+        // まだ未同期が残っている場合はサーバーの古いデータで上書きせずローカルを維持
+        updateSyncPillDom();
+        return;
+      }
+
+      // 2. Supabase から最新データを取得して IndexedDB & 画面を更新（Revalidate）
+      const data = await repo.loadAllData();
+      applyLoadedDataToState(data);
+      persistCurrentStateToIndexedDb({ immediate: true });
+      await hydratePhotoUrls();
+      render();
+
+      // 3. Realtime 購読がまだ無ければ接続
+      if (ensureRealtime || !repo.realtimeChannel) {
+        await repo.subscribeRealtime({
+          onChange: (evt) => handleRealtimeEvent(evt),
+          onStatus: (status) => {
+            state.realtimeStatus = status;
+            updateSyncPillDom();
+          },
+        });
+      }
+      refreshKeyImageCacheStats();
+    } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        state.realtimeStatus = 'offline';
+        state.pendingSyncCount = await repo.getPendingOpCount();
+        updateSyncPillDom();
+        if (!silent) {
+          showToast('通信できないため端末内のキャッシュを表示中です', 'warn');
+        }
+        return;
+      }
+      const msg = err?.message || err?.error_description || JSON.stringify(err) || '不明なエラー';
+      console.error('[MotoLog] loadAllData failed:', msg, err);
+      state.loadError = msg;
+      render();
+      if (!silent) {
+        showToast(`データ読み込みエラー: ${msg}`, 'error');
+      }
+    } finally {
+      cloudSyncPromise = null;
+    }
+  })();
+
+  return cloudSyncPromise;
 }
 
 /**
@@ -495,6 +843,7 @@ async function handleRealtimeEvent(evt) {
       ntd_to_jpy_rate: mergedRates.NTD,
       home_currencies: mergedHomes,
     };
+    persistCurrentStateToIndexedDb();
     render();
     return;
   }
@@ -506,6 +855,7 @@ async function handleRealtimeEvent(evt) {
       state.profiles = state.profiles.filter((p) => p.id !== oldRecord.id);
     }
     await hydratePhotoUrls();
+    persistCurrentStateToIndexedDb();
     render();
     return;
   }
@@ -521,6 +871,7 @@ async function handleRealtimeEvent(evt) {
     } else if (eventType === 'DELETE' && oldRecord) {
       state.tripMembers = state.tripMembers.filter((m) => m.id !== oldRecord.id);
     }
+    persistCurrentStateToIndexedDb();
     render();
     return;
   }
@@ -537,6 +888,7 @@ async function handleRealtimeEvent(evt) {
     } else if (eventType === 'DELETE' && oldRecord) {
       state.bikeMembers = state.bikeMembers.filter((m) => m.id !== oldRecord.id);
     }
+    persistCurrentStateToIndexedDb();
     render();
     return;
   }
@@ -573,17 +925,58 @@ async function handleRealtimeEvent(evt) {
     await hydratePhotoUrls();
   }
 
+  persistCurrentStateToIndexedDb();
   render();
 }
 
-async function enterApp({ mode, user }) {
+async function enterApp({ mode, user, verifySessionInBackground = false }) {
   state.mode = mode;
   state.user = user || null;
   state.screen = 'app';
-  repo.configure({ mode, user });
+  repo.configure({
+    mode,
+    user,
+    onQueueChange: (count) => {
+      state.pendingSyncCount = count;
+      updateSyncPillDom();
+      persistCurrentStateToIndexedDb();
+    },
+  });
 
+  if (mode === 'supabase' && user?.id) {
+    saveLastAuthUser(user);
+    state.pendingSyncCount = await repo.getPendingOpCount();
+
+    // 1. Stale-While-Revalidate: まず IndexedDB のキャッシュを即座に表示（通信待ちゼロ）
+    const localSnap = await repo.loadLocalSnapshot();
+    if (localSnap) {
+      applyLoadedDataToState(localSnap);
+      state.localSnapshotUpdatedAt = localSnap.updatedAt || null;
+      state.realtimeStatus = repo.isOnline() ? 'connecting' : 'offline';
+      render();
+      refreshKeyImageCacheStats();
+    } else if (!repo.isOnline()) {
+      state.realtimeStatus = 'offline';
+      render();
+    }
+
+    // 2. オンラインであれば裏側で未同期キュー送信＆Supabaseから最新データを取得して画面・IndexedDBを更新
+    if (repo.isOnline()) {
+      const bgSync = refreshAllData({
+        silent: Boolean(localSnap),
+        verifySession: verifySessionInBackground,
+        announceSynced: true,
+        ensureRealtime: true,
+      });
+      if (!localSnap) {
+        await bgSync;
+      }
+    }
+    return;
+  }
+
+  // デモモード
   await refreshAllData();
-
   await repo.subscribeRealtime({
     onChange: (evt) => handleRealtimeEvent(evt),
     onStatus: (status) => {
@@ -599,23 +992,52 @@ function updateSyncPillDom() {
   const meta = getSyncPillMeta();
   pill.className = `sync-pill is-${meta.cls}`;
   pill.innerHTML = `<span class="sync-dot"></span><span>${escapeHtml(meta.label)}</span>`;
+  pill.setAttribute('title', meta.title || meta.label);
 }
 
 function getSyncPillMeta() {
   if (state.mode === 'demo') {
-    return { cls: 'demo', label: 'ローカルデモ' };
+    return { cls: 'demo', label: 'ローカルデモ', title: 'ローカルデモモード' };
+  }
+  const pending = Number(state.pendingSyncCount) || 0;
+  if (state.isSyncingOutbox) {
+    return {
+      cls: 'connecting',
+      label: pending > 0 ? `同期送信中...（残り${pending}件）` : '同期送信中...',
+      title: 'オフライン保存した記録を送信しています',
+    };
+  }
+  const isOffline = !repo.isOnline() || state.realtimeStatus === 'offline';
+  if (isOffline) {
+    if (pending > 0) {
+      return {
+        cls: 'offline-queued',
+        label: `オフライン保存済（未同期${pending}件）`,
+        title: 'オンライン復帰時に自動でSupabaseへ送信されます',
+      };
+    }
+    return {
+      cls: 'offline',
+      label: 'オフライン（ローカル表示）',
+      title: '端末内のIndexedDBキャッシュを表示しています',
+    };
+  }
+  if (pending > 0) {
+    return {
+      cls: 'offline-queued',
+      label: `未同期 ${pending}件（タップで同期）`,
+      title: 'タップすると未同期データを今すぐ送信します',
+    };
   }
   switch (state.realtimeStatus) {
     case 'synced':
-      return { cls: 'synced', label: 'リアルタイム同期中' };
+      return { cls: 'synced', label: 'リアルタイム同期中', title: 'クラウドとリアルタイム同期中' };
     case 'connecting':
-      return { cls: 'connecting', label: '同期接続中...' };
-    case 'offline':
-      return { cls: 'offline', label: 'オフライン' };
+      return { cls: 'connecting', label: '同期接続中...', title: 'Supabase へ接続しています' };
     case 'error':
-      return { cls: 'error', label: '再接続待機' };
+      return { cls: 'error', label: '再接続待機', title: 'タップして再同期を試行できます' };
     default:
-      return { cls: 'connecting', label: '同期準備中' };
+      return { cls: 'connecting', label: '同期準備中', title: '同期を準備しています' };
   }
 }
 
@@ -834,10 +1256,10 @@ function renderMainApp() {
           <span class="brand-sub">${getNavTitle(state.activeNav)}</span>
         </div>
       </div>
-      <div class="sync-pill is-${syncMeta.cls}">
+      <button type="button" class="sync-pill is-${syncMeta.cls}" id="header-sync-pill" title="${escapeHtml(syncMeta.title || syncMeta.label)}">
         <span class="sync-dot"></span>
         <span>${escapeHtml(syncMeta.label)}</span>
-      </div>
+      </button>
     </header>
 
     <main class="app-main" id="main-content">
@@ -3372,8 +3794,9 @@ function buildTripsViewHtml() {
             const bikeTheme = getThemeColorMeta(bike?.theme_color);
             const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
-            const photoSpots = stats.spots.filter((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
-            const cardPhotoUrl = photoSpots.length > 0 ? getResolvedPhotoUrl(photoSpots[0].photo_path) : '';
+            const photoSpots = stats.spots.filter((s) => Boolean((s.photo_path || '').trim()));
+            const cardPhotoUrl =
+              photoSpots.length > 0 ? getKeyCachedPhotoUrl(photoSpots[0].photo_path) : '';
             const participants = getTripParticipants(trip);
             const isSharedTrip = participants.length > 1 || !isTripOwner(trip);
 
@@ -3951,8 +4374,11 @@ function buildSettingsViewHtml() {
     })()}
 
     <section class="card settings-group">
-      <h3 class="settings-title">PWA・写真圧縮仕様</h3>
-      <div class="log-meta-strip" style="flex-direction:column;gap:4px;">
+      <h3 class="settings-title">オフライン保存・PWA仕様</h3>
+      <div class="log-meta-strip" style="flex-direction:column;gap:5px;">
+        <span>• ローカルデータ保存: <strong>IndexedDB 自動保存（起動時即時表示＋裏側自動同期）</strong></span>
+        <span>• オフライン未同期キュー: <strong>${state.pendingSyncCount > 0 ? `未同期 ${state.pendingSyncCount} 件（オンライン復帰時に自動送信）` : '0 件（同期済み）'}</strong></span>
+        <span>• 主要画像ローカルキャッシュ: <strong id="settings-key-image-stats">${state.keyImageCacheStats ? `${state.keyImageCacheStats.count} / ${state.keyImageCacheStats.max} 枚（車両カバー・旅ヘッダー・プロフィール）` : '最大 50 枚まで自動管理'}</strong></span>
         <span>• 対応通貨: JPY / NTD / USD / EUR / KRW / THB（6通貨・自動為替換算）</span>
         <span>• 写真自動圧縮: 長辺 ${APP_CONFIG.IMAGE_MAX_DIMENSION}px 以下 / JPEG 品質 ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%</span>
         <span>• オイル交換目安: 車両ごとに設定可能（既定 ${formatNumber(APP_CONFIG.OIL_CHANGE_INTERVAL_KM)} km）</span>
@@ -3966,9 +4392,27 @@ function buildSettingsViewHtml() {
 // イベントバインディング
 // ============================================================================
 function bindMainEvents() {
+  // ヘッダー同期ピルタップ -> オンライン時は未同期送信＆再同期、オフライン時は状況通知
+  document.getElementById('header-sync-pill')?.addEventListener('click', async () => {
+    if (state.mode !== 'supabase') return;
+    if (!repo.isOnline()) {
+      showToast(
+        state.pendingSyncCount > 0
+          ? `オフライン保存済み（未同期 ${state.pendingSyncCount} 件）。電波回復後に自動送信します`
+          : 'オフライン中です（端末内のキャッシュを表示中）',
+        'warn'
+      );
+      return;
+    }
+    await refreshAllData({ silent: false, announceSynced: true, ensureRealtime: true });
+    if (!state.loadError && state.pendingSyncCount === 0) {
+      showToast('最新データと同期しました', 'success');
+    }
+  });
+
   // エラーバナーの再試行・ログアウト
   document.getElementById('banner-retry-btn')?.addEventListener('click', async () => {
-    await refreshAllData();
+    await refreshAllData({ silent: false, announceSynced: true, ensureRealtime: true });
     if (!state.loadError) {
       showToast('データを読み込みました', 'success');
     }
@@ -3976,11 +4420,13 @@ function bindMainEvents() {
   document.getElementById('banner-logout-btn')?.addEventListener('click', async () => {
     await repo.unsubscribeRealtime();
     if (state.mode === 'supabase') {
-      await signOutUser();
+      await signOutUser().catch(() => {});
     }
+    clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.loadError = null;
     state.user = null;
+    state.pendingSyncCount = 0;
     state.screen = 'auth';
     render();
     showToast('ログアウトしました');
@@ -4726,6 +5172,7 @@ function bindMainEvents() {
         summary_currency: normalized[0],
       });
       state.settings = { ...state.settings, ...saved, home_currencies: normalized };
+      persistCurrentStateToIndexedDb();
       if (toastMsg) showToast(toastMsg, 'success');
     } catch (err) {
       showToast(`生活拠点通貨の保存エラー: ${err.message}`, 'error');
@@ -4830,8 +5277,14 @@ function bindMainEvents() {
       state.profileDraftAvatar = null;
       state.profileDraftRemoveAvatar = false;
       state.isSavingProfile = false;
+      persistCurrentStateToIndexedDb();
       await hydratePhotoUrls();
-      showToast('プロフィールを保存しました', 'success');
+      showToast(
+        saved?._offlineQueued
+          ? 'プロフィールをオフライン保存しました（復帰時に自動同期）'
+          : 'プロフィールを保存しました',
+        'success'
+      );
       render();
     } catch (err) {
       state.isSavingProfile = false;
@@ -4918,6 +5371,7 @@ function bindMainEvents() {
         exchange_rates: nextRates,
         ntd_to_jpy_rate: nextRates.NTD,
       };
+      persistCurrentStateToIndexedDb();
       const disp = formatCrossRateDisplay(val);
       state.rateFetchFeedback = {
         type: 'success',
@@ -4975,9 +5429,23 @@ function bindMainEvents() {
   });
 
   // 設定画面：再同期・エクスポート・デモ初期化・ログアウト
+  if (state.activeNav === 'settings') {
+    refreshKeyImageCacheStats();
+  }
   document.getElementById('manual-sync-btn')?.addEventListener('click', async () => {
-    await refreshAllData();
-    showToast('最新データと同期しました', 'success');
+    if (state.mode === 'supabase' && !repo.isOnline()) {
+      showToast(
+        state.pendingSyncCount > 0
+          ? `オフライン中です（未同期 ${state.pendingSyncCount} 件を端末内に保存中）`
+          : 'オフラインのため端末内キャッシュを表示しています',
+        'warn'
+      );
+      return;
+    }
+    await refreshAllData({ silent: false, announceSynced: true, ensureRealtime: true });
+    if (!state.loadError && state.pendingSyncCount === 0) {
+      showToast('最新データと同期しました', 'success');
+    }
   });
 
   document.getElementById('export-json-btn')?.addEventListener('click', () => {
@@ -5007,12 +5475,23 @@ function bindMainEvents() {
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
+    if (state.mode === 'supabase' && state.pendingSyncCount > 0) {
+      if (
+        !confirm(
+          `未同期の記録が ${state.pendingSyncCount} 件あります。オンライン復帰後に自動送信されるため通常はそのままお使いいただけますが、ログアウトしますか？`
+        )
+      ) {
+        return;
+      }
+    }
     await repo.unsubscribeRealtime();
     if (state.mode === 'supabase') {
-      await signOutUser();
+      await signOutUser().catch(() => {});
     }
+    clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.user = null;
+    state.pendingSyncCount = 0;
     state.screen = 'auth';
     render();
     showToast('ログアウトしました');
@@ -5064,7 +5543,11 @@ function openBikeEditor(bike, defaults = {}) {
           state.garageOwnershipTab = updated.ownership_type === 'rental' ? 'rental' : 'owned';
         }
         await hydratePhotoUrls();
-        showToast(`「${updated.name}」を更新しました`, 'success');
+        persistCurrentStateToIndexedDb();
+        showToast(
+          `「${updated.name}」を更新しました${updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : ''}`,
+          'success'
+        );
       } else {
         const nextPayload = {
           ...payload,
@@ -5076,12 +5559,16 @@ function openBikeEditor(bike, defaults = {}) {
         state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
         localStorage.setItem(SELECTED_BIKE_KEY, created.id);
         await hydratePhotoUrls();
-        showToast(`「${created.name}」を登録しました`, 'success');
+        persistCurrentStateToIndexedDb();
+        showToast(
+          `「${created.name}」を登録しました${created?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : ''}`,
+          'success'
+        );
       }
       render();
     },
     onDelete: async (target) => {
-      await repo.deleteBike(target.id);
+      const res = await repo.deleteBike(target.id);
       state.bikes = state.bikes.filter((b) => b.id !== target.id);
       state.fuelLogs = state.fuelLogs.filter((f) => f.bike_id !== target.id);
       state.maintenanceLogs = state.maintenanceLogs.filter((m) => m.bike_id !== target.id);
@@ -5090,7 +5577,10 @@ function openBikeEditor(bike, defaults = {}) {
         state.activeTripId = null;
       }
       ensureActiveBikeSelected();
-      showToast(`「${target.name}」を削除しました`);
+      persistCurrentStateToIndexedDb();
+      showToast(
+        `「${target.name}」を削除しました${res?._offlineQueued ? '（オフライン保存済）' : ''}`
+      );
       render();
     },
   });
@@ -5267,22 +5757,25 @@ function openVehicleSortEditor(ownershipType = 'owned') {
         ...bikeIds.map((id, idx) => ({ id, sort_order: idx })),
         ...carIds.map((id, idx) => ({ id, sort_order: idx })),
       ];
-      const { updated, missingColumn } = await repo.saveBikesSortOrder(orderEntries);
+      const { updated, missingColumn, offlineQueued } = await repo.saveBikesSortOrder(orderEntries);
 
-      if (missingColumn) {
-        // SQL未実行時でも現在の画面表示には即時反映し、SQL実行を案内する
+      if (missingColumn || offlineQueued) {
         const orderMap = new Map(orderEntries.map((e) => [e.id, e.sort_order]));
         state.bikes = state.bikes.map((b) =>
           orderMap.has(String(b.id)) ? { ...b, sort_order: orderMap.get(String(b.id)) } : b
         );
+        persistCurrentStateToIndexedDb();
         showToast(
-          '画面に反映しました（他端末へ同期するには Supabase で sort_order 追加SQLを実行してください）',
-          'warn'
+          offlineQueued
+            ? '車両の並び順をオフライン保存しました（復帰時に自動同期）'
+            : '画面に反映しました（他端末へ同期するには Supabase で sort_order 追加SQLを実行してください）',
+          offlineQueued ? 'success' : 'warn'
         );
       } else {
         for (const u of updated) {
           upsertById(state.bikes, u);
         }
+        persistCurrentStateToIndexedDb();
         showToast('車両の並び順を保存しました', 'success');
       }
       render();
@@ -5619,14 +6112,16 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
             : odoAdvanced
               ? `（車両ODOを ${formatNumber(payload.odometer, 1)} km に更新）`
               : '';
+      const offlineSuffix = created?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
         options.autoBaseline
-          ? `貸出時の基準点（0L）と給油を保存し、燃費を算出しました${syncSuffix}`
+          ? `貸出時の基準点（0L）と給油を保存し、燃費を算出しました${syncSuffix}${offlineSuffix}`
           : Number(payload.liters) === 0
-            ? `満タン開始の基準点（0L）を記録しました${syncSuffix}`
-            : `給油記録を保存しました${syncSuffix}`,
+            ? `満タン開始の基準点（0L）を記録しました${syncSuffix}${offlineSuffix}`
+            : `給油記録を保存しました${syncSuffix}${offlineSuffix}`,
         'success'
       );
+      persistCurrentStateToIndexedDb();
       render();
     },
   });
@@ -5758,22 +6253,27 @@ function openTripEditor(trip) {
             ? `（車両ODOも ${formatNumber(syncOdo, 1)} km に更新）`
             : '';
 
+      const offlineSuffix = savedTrip?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
-        trip
+        (trip
           ? `旅「${savedTrip.title}」を更新しました${syncSuffix}`
-          : `旅「${savedTrip.title}」を記録しました${syncSuffix}`,
+          : `旅「${savedTrip.title}」を記録しました${syncSuffix}`) + offlineSuffix,
         'success'
       );
+      persistCurrentStateToIndexedDb();
       await hydratePhotoUrls();
       render();
     },
     onDelete: async (target) => {
-      await repo.deleteTripLog(target);
+      const res = await repo.deleteTripLog(target);
       state.tripLogs = state.tripLogs.filter((t) => t.id !== target.id);
       if (state.activeTripId === target.id) {
         state.activeTripId = null;
       }
-      showToast(`旅「${target.title}」を削除しました`);
+      persistCurrentStateToIndexedDb();
+      showToast(
+        `旅「${target.title}」を削除しました${res?._offlineQueued ? '（オフライン保存済）' : ''}`
+      );
       render();
     },
   });
@@ -6012,14 +6512,16 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
         patchColumns
       );
       upsertById(state.tripLogs, updated);
+      persistCurrentStateToIndexedDb();
       const kindLabel = item.expense_type === 'parking' ? '駐車場代' : '高速・有料道路';
       const isTargetHeld = costOverrideMap[item.expense_type] != null;
+      const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済）' : '';
       showToast(
-        isTargetHeld
+        (isTargetHeld
           ? `${kindLabel}を保存しました（上の合計入力が優先中のため保留中）`
           : expense
             ? `${kindLabel}を更新しました`
-            : `${kindLabel}を記録し、旅の走行コストに反映しました`,
+            : `${kindLabel}を記録し、旅の走行コストに反映しました`) + offlineSuffix,
         'success'
       );
       render();
@@ -6076,6 +6578,7 @@ function openTripSpotEditor(trip, spot) {
 
       let nextSpots;
       let addedCount = 1;
+      const deferredSpotPhotos = {};
 
       if (spot) {
         let nextPhotoPath = photoOptions.existingPhotoPath || '';
@@ -6084,11 +6587,20 @@ function openTripSpotEditor(trip, spot) {
           photoOptions.newCompressedPhoto ||
           null;
         if (replacementPhoto) {
-          nextPhotoPath = await repo.uploadTripSpotPhoto(
-            latestTrip.bike_id,
-            tripId,
-            replacementPhoto
-          );
+          try {
+            nextPhotoPath = await repo.uploadTripSpotPhoto(
+              latestTrip.bike_id,
+              tripId,
+              replacementPhoto
+            );
+          } catch (uploadErr) {
+            if (isLikelyNetworkError(uploadErr)) {
+              nextPhotoPath = replacementPhoto.dataUrl || '';
+              deferredSpotPhotos[String(spot.id)] = replacementPhoto;
+            } else {
+              throw uploadErr;
+            }
+          }
           if (photoOptions.existingPhotoPath) {
             removedPaths.push(photoOptions.existingPhotoPath);
           }
@@ -6120,20 +6632,31 @@ function openTripSpotEditor(trip, spot) {
             : [];
 
         if (photosToUpload.length > 0) {
-          const uploadedPaths = await Promise.all(
-            photosToUpload.map((photo) =>
-              repo.uploadTripSpotPhoto(latestTrip.bike_id, tripId, photo)
-            )
-          );
-          const createdEntries = uploadedPaths.map((pPath, idx) => ({
-            id: `spot-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            place_name: item.place_name,
-            memo: idx === 0 ? item.memo : '',
-            photo_path: pPath,
-            author_id: state.user?.id || '',
-            author_name: myProf.displayName,
-            created_at: nowIso,
-          }));
+          const createdEntries = [];
+          for (let idx = 0; idx < photosToUpload.length; idx += 1) {
+            const photo = photosToUpload[idx];
+            const entryId = `spot-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+            let pPath = '';
+            try {
+              pPath = await repo.uploadTripSpotPhoto(latestTrip.bike_id, tripId, photo);
+            } catch (uploadErr) {
+              if (isLikelyNetworkError(uploadErr)) {
+                pPath = photo.dataUrl || '';
+                deferredSpotPhotos[entryId] = photo;
+              } else {
+                throw uploadErr;
+              }
+            }
+            createdEntries.push({
+              id: entryId,
+              place_name: item.place_name,
+              memo: idx === 0 ? item.memo : '',
+              photo_path: pPath,
+              author_id: state.user?.id || '',
+              author_name: myProf.displayName,
+              created_at: nowIso,
+            });
+          }
           addedCount = createdEntries.length;
           nextSpots = [...list, ...createdEntries];
         } else {
@@ -6153,6 +6676,7 @@ function openTripSpotEditor(trip, spot) {
       }
 
       // 費用明細・期間外給油連携・旅専用給油・手入力上書き・手動走行距離をすべて保持して保存
+      const hasDeferredPhotos = Object.keys(deferredSpotPhotos).length > 0;
       const updated = await repo.updateTripSpots(
         tripId,
         combineTripMeta({
@@ -6163,12 +6687,18 @@ function openTripSpotEditor(trip, spot) {
           costOverrides,
           distanceMeta,
         }),
-        removedPaths
+        removedPaths,
+        {
+          bikeId: latestTrip.bike_id,
+          deferredSpotPhotos: hasDeferredPhotos ? deferredSpotPhotos : null,
+        }
       );
       upsertById(state.tripLogs, updated);
+      persistCurrentStateToIndexedDb();
       await hydratePhotoUrls();
+      const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
-        spot
+        (spot
           ? item.place_name
             ? `「${item.place_name}」を更新しました`
             : '投稿を更新しました'
@@ -6176,7 +6706,7 @@ function openTripSpotEditor(trip, spot) {
             ? `${addedCount}枚の写真をタイムラインに投稿しました`
             : item.place_name
               ? `「${item.place_name}」をタイムラインに投稿しました`
-              : '写真をタイムラインに投稿しました',
+              : '写真をタイムラインに投稿しました') + offlineSuffix,
         'success'
       );
       render();
@@ -6248,26 +6778,28 @@ function openEditFuelModal(log) {
       : null,
     onSave: async (payload) => {
       const updated = await repo.updateFuelLog(log.id, payload);
-      const idx = state.fuelLogs.findIndex((l) => l.id === log.id);
-      if (idx >= 0) state.fuelLogs[idx] = updated;
+      upsertById(state.fuelLogs, updated);
       const { syncedParts } = await syncLatestOdometerAcrossRecords({
         bikeId: bike.id,
         newOdo: Number(payload.odometer),
         recordedDate: String(payload.recorded_at || '').slice(0, 10),
         source: 'fuel',
       });
+      const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
-        syncedParts.length > 0
+        (syncedParts.length > 0
           ? `給油記録を更新しました（${syncedParts.join('・')}も自動同期）`
-          : '給油記録を更新しました',
+          : '給油記録を更新しました') + offlineSuffix,
         'success'
       );
+      persistCurrentStateToIndexedDb();
       render();
     },
     onDelete: async (target) => {
-      await repo.deleteFuelLog(target.id);
+      const res = await repo.deleteFuelLog(target.id);
       state.fuelLogs = state.fuelLogs.filter((l) => l.id !== target.id);
-      showToast('給油記録を削除しました');
+      persistCurrentStateToIndexedDb();
+      showToast(res?._offlineQueued ? '給油記録を削除しました（オフライン保存済）' : '給油記録を削除しました');
       render();
     },
   });
@@ -6276,8 +6808,9 @@ function openEditFuelModal(log) {
 async function applyBikeCarePatch(bikeId, partial) {
   const updated = await repo.patchBikeCare(bikeId, partial);
   const idx = state.bikes.findIndex((b) => b.id === bikeId);
-  if (idx >= 0) state.bikes[idx] = updated;
-  return updated;
+  if (idx >= 0) state.bikes[idx] = { ...state.bikes[idx], ...updated };
+  persistCurrentStateToIndexedDb();
+  return idx >= 0 ? state.bikes[idx] : updated;
 }
 
 async function applyMaintenanceTrackerSync(bike, odometer, trackerSync) {
@@ -6515,10 +7048,12 @@ function openAddMaintenanceModal() {
         (await applyMaintenanceTrackerSync(ctx.bike, payload.odometer, trackerSync)) ||
         Boolean(trackerSync?.updateEngineOil);
       await hydratePhotoUrls();
+      persistCurrentStateToIndexedDb();
+      const offlineSuffix = created?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
-        synced
+        (synced
           ? 'メンテナンス記録を保存し、連動トラッカーを更新しました'
-          : 'メンテナンス記録を保存しました',
+          : 'メンテナンス記録を保存しました') + offlineSuffix,
         'success'
       );
       render();
@@ -6544,24 +7079,30 @@ function openEditMaintenanceModal(log) {
         photoState.keptPhotoPaths,
         photoState.removedPhotoPaths
       );
-      const idx = state.maintenanceLogs.findIndex((l) => l.id === log.id);
-      if (idx >= 0) state.maintenanceLogs[idx] = updated;
+      upsertById(state.maintenanceLogs, updated);
       const synced =
         (await applyMaintenanceTrackerSync(bike, payload.odometer, trackerSync)) ||
         Boolean(trackerSync?.updateEngineOil);
       await hydratePhotoUrls();
+      persistCurrentStateToIndexedDb();
+      const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
       showToast(
-        synced
+        (synced
           ? 'メンテナンス記録と連動トラッカーを更新しました'
-          : 'メンテナンス記録を更新しました',
+          : 'メンテナンス記録を更新しました') + offlineSuffix,
         'success'
       );
       render();
     },
     onDelete: async (target) => {
-      await repo.deleteMaintenanceLog(target);
+      const res = await repo.deleteMaintenanceLog(target);
       state.maintenanceLogs = state.maintenanceLogs.filter((l) => l.id !== target.id);
-      showToast('メンテナンス記録を削除しました');
+      persistCurrentStateToIndexedDb();
+      showToast(
+        res?._offlineQueued
+          ? 'メンテナンス記録を削除しました（オフライン保存済）'
+          : 'メンテナンス記録を削除しました'
+      );
       render();
     },
   });
@@ -6639,16 +7180,20 @@ async function bootstrap() {
     state.authUrlError = authErrDesc;
   }
 
-  // スリープ復帰・ネットワーク復帰時の自動再同期
+  // スリープ復帰・ネットワーク復帰時の自動再同期（Stale-While-Revalidate＋未同期キュー送信）
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.screen === 'app') {
-      refreshAllData({ silent: true });
+    if (document.visibilityState === 'visible' && state.screen === 'app' && repo.isOnline()) {
+      refreshAllData({ silent: true, announceSynced: true, ensureRealtime: true });
     }
   });
   window.addEventListener('online', () => {
     if (state.screen === 'app') {
-      refreshAllData({ silent: true });
-      showToast('オンラインに復帰しました', 'success');
+      if (state.mode === 'supabase') {
+        state.realtimeStatus = 'connecting';
+        updateSyncPillDom();
+        refreshAllData({ silent: false, announceSynced: true, ensureRealtime: true });
+      }
+      showToast('オンラインに復帰しました（自動同期を開始）', 'success');
     }
   });
   window.addEventListener('offline', () => {
@@ -6656,7 +7201,12 @@ async function bootstrap() {
       state.realtimeStatus = 'offline';
       updateSyncPillDom();
     }
-    showToast('オフラインです（キャッシュ表示中）', 'warn');
+    showToast(
+      state.pendingSyncCount > 0
+        ? `オフラインです（未同期 ${state.pendingSyncCount} 件をローカル保存中）`
+        : 'オフラインです（端末内キャッシュを表示中）',
+      'warn'
+    );
   });
 
   const params = new URLSearchParams(window.location.search);
@@ -6668,27 +7218,30 @@ async function bootstrap() {
     return;
   }
 
-  if (isSupabaseConfigured()) {
-    try {
-      const client = await getSupabaseClient();
-      if (client) {
-        client.auth.onAuthStateChange((_event, session) => {
-          if (!session && state.mode === 'supabase' && state.screen === 'app') {
-            repo.unsubscribeRealtime();
-            state.user = null;
-            state.screen = 'auth';
-            render();
-          }
-        });
+  if (isSupabaseConfigured() && !wantDemo) {
+    // 1. オフラインファースト即時起動：直前ログインユーザーがあれば通信を待たず IndexedDB から即表示
+    const lastAuthUser = loadLastAuthUser();
+    if (lastAuthUser?.id) {
+      await enterApp({
+        mode: 'supabase',
+        user: lastAuthUser,
+        verifySessionInBackground: true,
+      });
+      return;
+    }
 
+    // 2. 初回ログイン確認（オンライン時のみ Supabase Auth セッションを照会）
+    if (repo.isOnline()) {
+      try {
+        await ensureSupabaseAuthListener();
         const session = await getCurrentSession();
         if (session?.user) {
           await enterApp({ mode: 'supabase', user: session.user });
           return;
         }
+      } catch (err) {
+        console.warn('[MotoLog] session check failed:', err);
       }
-    } catch (err) {
-      console.warn('[MotoLog] session check failed:', err);
     }
   }
 
