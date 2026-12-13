@@ -871,18 +871,17 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       }
 
       if (isLight) {
-        // ライトベース（白・明色系）：パールシルバー陰影の中に純白の斜め鏡面反射帯
-        const lightBg =
-          pChroma < 24
-            ? 'linear-gradient(135deg, #dce4ee 0%, #f8fafc 24%, #ffffff 34%, #cbd5e1 56%, #f1f5f9 82%, #dce4ee 100%)'
-            : `linear-gradient(135deg, ${mixHex(basePrimary, '#94a3b8', 0.16)} 0%, ${mixHex(basePrimary, '#ffffff', 0.65)} 24%, #ffffff 34%, ${mixHex(basePrimary, '#94a3b8', 0.26)} 56%, ${mixHex(basePrimary, '#ffffff', 0.45)} 82%, ${mixHex(basePrimary, '#94a3b8', 0.16)} 100%)`;
+        // ライトベース（白・明色系）：グレー感を抑え、純白のクリア塗装に淡いアクセント色の陰影＋純白鏡面反射帯
+        const lightBg = isWhiteBlue
+          ? 'linear-gradient(135deg, #f3f7fe 0%, #fbfdff 22%, #ffffff 34%, #e5effd 56%, #f7faff 82%, #eef4fd 100%)'
+          : `linear-gradient(135deg, ${mixHex(basePrimary, baseAccent, 0.06)} 0%, ${mixHex(basePrimary, '#ffffff', 0.88)} 22%, #ffffff 34%, ${mixHex(basePrimary, baseAccent, 0.12)} 56%, ${mixHex(basePrimary, '#ffffff', 0.85)} 82%, ${mixHex(basePrimary, baseAccent, 0.07)} 100%)`;
         const accDeep = mixHex(baseAccent, '#0b0f17', 0.22);
         const accSoft = mixHex(baseAccent, '#ffffff', 0.22);
         return {
           bg: lightBg,
           text: '#0f172a',
           border: `1.5px solid ${baseAccent}`,
-          shadow: `0 4px 14px ${hexAlpha(baseAccent, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(148, 163, 184, 0.35)`,
+          shadow: `0 4px 14px ${hexAlpha(baseAccent, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 ${hexAlpha(baseAccent, 0.16)}`,
           textShadow: 'none',
           glintBg: isWhiteBlue
             ? 'linear-gradient(90deg, transparent 0%, rgba(29, 78, 216, 0.45) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(14, 165, 233, 0.55) 76%, transparent 100%)'
@@ -898,8 +897,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       const borderColor = isH2 ? '#00a859' : baseAccent;
       let darkBg = '';
       if (isH2) {
+        // ボタンはピルの銀鏡シルバーより黒要素を強め、重厚感のある深い黒銀鏡に
         darkBg =
-          'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)';
+          'linear-gradient(135deg, #0b0f14 0%, #2d3542 26%, #4b5668 35%, #11161e 56%, #262f3c 84%, #0b0f14 100%)';
       } else {
         const edgeDark = mixHex(basePrimary, '#090d12', 0.28);
         const sheenLow = mixHex(basePrimary, '#ffffff', pYiq < 70 ? 0.26 : 0.2);
@@ -914,7 +914,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         text: needsDarkText ? '#0f172a' : '#ffffff',
         border: `1.5px solid ${borderColor}`,
         shadow: isH2
-          ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+          ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.36)'
           : `0 4px 16px ${hexAlpha(borderColor, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
         textShadow: needsDarkText ? 'none' : '0 1px 3px rgba(0, 0, 0, 0.75)',
         glintBg: isH2
@@ -1015,8 +1015,13 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       const lightIce = mixHex(accent, '#ffffff', 0.91);
       const isH2Mirror = isMirror && resolved.preset === 'h2_mirror_green';
       const mirrorBorderColor = isH2Mirror ? '#00a859' : activeAccent;
-      const mirrorBg = reflectiveBtn.bg;
-      const mirrorShadow = reflectiveBtn.shadow;
+      // H2 選択ピルの銀鏡シルバー背景は完璧な現仕様をそのまま維持
+      const mirrorBg = isH2Mirror
+        ? 'linear-gradient(135deg, #161b22 0%, #4b5563 26%, #6e7b8f 35%, #1e2530 56%, #3d4859 84%, #161b22 100%)'
+        : reflectiveBtn.bg;
+      const mirrorShadow = isH2Mirror
+        ? '0 4px 16px rgba(0, 168, 89, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+        : reflectiveBtn.shadow;
 
       pillBorderIdle = isMirror ? hexAlpha(mirrorBorderColor, 0.68) : hexAlpha(accent, 0.66);
       pillBgIdle = isLightBase
