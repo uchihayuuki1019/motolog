@@ -388,14 +388,32 @@ export function dateInputToIso(value) {
 }
 
 /**
+ * 画像の表示位置・拡大率を安全な値に正規化し CSS スタイル文字列を生成（車両カバー・旅カバー・プロフィールアイコン共通）
+ */
+export function getImageCropStyle(posX = 50, posY = 50, rawScale = 1) {
+  const x = Math.max(0, Math.min(100, Number(posX ?? 50)));
+  const y = Math.max(0, Math.min(100, Number(posY ?? 50)));
+  const numScale = Number(rawScale ?? 1);
+  const scale = Number.isFinite(numScale) ? Math.max(1, Math.min(2.5, numScale)) : 1;
+  return `object-position:${x}% ${y}%;transform:scale(${scale});transform-origin:${x}% ${y}%;`;
+}
+
+/**
  * カバー写真の表示位置・拡大率を安全な値に正規化し CSS スタイル文字列を生成
  */
 export function getCoverImageStyle(bike) {
-  const x = Math.max(0, Math.min(100, Number(bike?.photo_pos_x ?? 50)));
-  const y = Math.max(0, Math.min(100, Number(bike?.photo_pos_y ?? 50)));
-  const rawScale = Number(bike?.photo_scale ?? 1);
-  const scale = Number.isFinite(rawScale) ? Math.max(1, Math.min(2.5, rawScale)) : 1;
-  return `object-position:${x}% ${y}%;transform:scale(${scale});transform-origin:${x}% ${y}%;`;
+  return getImageCropStyle(bike?.photo_pos_x ?? 50, bike?.photo_pos_y ?? 50, bike?.photo_scale ?? 1);
+}
+
+/**
+ * プロフィールアイコンの表示位置・拡大率の CSS スタイル文字列を生成
+ */
+export function getAvatarImageStyle(profile) {
+  return getImageCropStyle(
+    profile?.avatar_pos_x ?? profile?.pos_x ?? 50,
+    profile?.avatar_pos_y ?? profile?.pos_y ?? 50,
+    profile?.avatar_scale ?? profile?.scale ?? 1
+  );
 }
 
 /**

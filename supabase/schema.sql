@@ -341,15 +341,23 @@ create table if not exists public.bike_invites (
 create index if not exists idx_bike_invites_code
   on public.bike_invites (code);
 
--- 2-7. ユーザープロフィールテーブル（ニックネーム・プロフィール写真）
+-- 2-7. ユーザープロフィールテーブル（ニックネーム・プロフィール写真・表示位置）
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   nickname text not null default '',
   avatar_url text not null default '',
+  avatar_pos_x integer not null default 50,
+  avatar_pos_y integer not null default 50,
+  avatar_scale numeric(4, 2) not null default 1.00,
   email text not null default '',
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
 );
+
+alter table public.profiles
+  add column if not exists avatar_pos_x integer not null default 50,
+  add column if not exists avatar_pos_y integer not null default 50,
+  add column if not exists avatar_scale numeric(4, 2) not null default 1.00;
 
 -- 2-8. 旅・ツーリング共有メンバー & 招待コードテーブル
 create table if not exists public.trip_members (
@@ -357,16 +365,25 @@ create table if not exists public.trip_members (
   trip_id uuid not null references public.trip_logs(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
   role text not null default 'editor' check (role in ('editor')),
+  status text not null default 'accepted' check (status in ('pending', 'accepted')),
+  invited_by uuid references auth.users(id) on delete set null,
   member_email text not null default '',
   created_at timestamptz not null default timezone('utc', now()),
   unique (trip_id, user_id)
 );
+
+alter table public.trip_members
+  add column if not exists status text not null default 'accepted' check (status in ('pending', 'accepted')),
+  add column if not exists invited_by uuid references auth.users(id) on delete set null;
 
 create index if not exists idx_trip_members_trip
   on public.trip_members (trip_id);
 
 create index if not exists idx_trip_members_user
   on public.trip_members (user_id);
+
+create index if not exists idx_trip_members_user_status
+  on public.trip_members (user_id, status);
 
 create table if not exists public.trip_invites (
   id uuid primary key default gen_random_uuid(),
@@ -611,15 +628,29 @@ $$;
 
 create or replace function public.is_trip_member(p_trip_id uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.trip_members tm where tm.trip_id = p_trip_id and tm.user_id = auth.uid());
+  select exists (
+    select 1 from public.trip_members tm
+    where tm.trip_id = p_trip_id
+      and tm.user_id = auth.uid()
+      and coalesce(tm.status, 'accepted') = 'accepted'
+  );
+$$;
+
+create or replace function public.has_pending_trip_invite(p_trip_id uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.trip_members tm
+    where tm.trip_id = p_trip_id
+      and tm.user_id = auth.uid()
+      and tm.status = 'pending'
+  );
 $$;
 
 create or replace function public.can_access_trip(p_trip_id uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select
     public.is_trip_owner(p_trip_id)
-    or public.is_trip_member(p_trip_id)
-    or exists (select 1 from public.trip_logs t where t.id = p_trip_id and public.can_access_bike(t.bike_id));
+    or public.is_trip_member(p_trip_id);
 $$;
 
 create or replace function public.can_access_trip_text(p_trip_id_text text)
@@ -642,7 +673,9 @@ returns boolean language sql stable security definer set search_path = public as
   select exists (
     select 1 from public.trip_logs t
     join public.trip_members tm on tm.trip_id = t.id
-    where t.bike_id = p_bike_id and tm.user_id = auth.uid()
+    where t.bike_id = p_bike_id
+      and tm.user_id = auth.uid()
+      and coalesce(tm.status, 'accepted') in ('accepted', 'pending')
   );
 $$;
 
@@ -735,12 +768,15 @@ begin
   if v_trip.user_id = v_uid then
     return jsonb_build_object('status', 'already_owner', 'trip_id', v_trip.id, 'trip_title', v_trip.title);
   end if;
-  if exists (select 1 from public.trip_members tm where tm.trip_id = v_trip.id and tm.user_id = v_uid) then
+  if exists (select 1 from public.trip_members tm where tm.trip_id = v_trip.id and tm.user_id = v_uid and coalesce(tm.status, 'accepted') = 'accepted') then
     return jsonb_build_object('status', 'already_member', 'trip_id', v_trip.id, 'trip_title', v_trip.title);
   end if;
 
-  insert into public.trip_members (trip_id, user_id, role, member_email)
-  values (v_trip.id, v_uid, 'editor', v_email);
+  insert into public.trip_members (trip_id, user_id, role, status, invited_by, member_email)
+  values (v_trip.id, v_uid, 'editor', 'accepted', v_trip.user_id, v_email)
+  on conflict (trip_id, user_id) do update set
+    status = 'accepted',
+    member_email = case when public.trip_members.member_email = '' then excluded.member_email else public.trip_members.member_email end;
 
   insert into public.profiles (id, email)
   values (v_uid, v_email)
@@ -748,6 +784,84 @@ begin
     email = case when public.profiles.email = '' then excluded.email else public.profiles.email end;
 
   return jsonb_build_object('status', 'joined', 'trip_id', v_trip.id, 'trip_title', v_trip.title);
+end;
+$$;
+
+create or replace function public.invite_user_to_trip(p_trip_id uuid, p_target_user_id uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip record;
+  v_is_shared_coowner boolean := false;
+  v_existing record;
+  v_target_email text := '';
+  v_row public.trip_members%rowtype;
+begin
+  if v_uid is null then raise exception 'ログインが必要です'; end if;
+  if p_target_user_id is null or p_target_user_id = v_uid then raise exception '自分以外のユーザーを指定してください'; end if;
+  select id, user_id, bike_id, title into v_trip from public.trip_logs where id = p_trip_id;
+  if not found then raise exception '対象の旅ログが見つかりません'; end if;
+  if v_trip.user_id <> v_uid then raise exception 'メンバーの直接招待は旅の作成者のみ行えます'; end if;
+
+  select (
+    exists (select 1 from public.bikes b where b.id = v_trip.bike_id and b.user_id = p_target_user_id)
+    or exists (select 1 from public.bike_members bm where bm.bike_id = v_trip.bike_id and bm.user_id = p_target_user_id)
+  ) into v_is_shared_coowner;
+  if not v_is_shared_coowner then raise exception 'この車両を共有しているユーザーのみコードなしで直接招待できます'; end if;
+
+  select * into v_existing from public.trip_members tm where tm.trip_id = p_trip_id and tm.user_id = p_target_user_id limit 1;
+  if found then
+    if coalesce(v_existing.status, 'accepted') = 'accepted' then
+      return jsonb_build_object('status', 'already_member', 'member', to_jsonb(v_existing));
+    else
+      return jsonb_build_object('status', 'already_invited', 'member', to_jsonb(v_existing));
+    end if;
+  end if;
+
+  select coalesce(
+    (select p.email from public.profiles p where p.id = p_target_user_id and p.email <> '' limit 1),
+    (select bm.member_email from public.bike_members bm where bm.bike_id = v_trip.bike_id and bm.user_id = p_target_user_id and bm.member_email <> '' limit 1),
+    ''
+  ) into v_target_email;
+
+  insert into public.trip_members (trip_id, user_id, role, status, invited_by, member_email)
+  values (p_trip_id, p_target_user_id, 'editor', 'pending', v_uid, v_target_email)
+  returning * into v_row;
+
+  return jsonb_build_object('status', 'invited', 'member', to_jsonb(v_row));
+end;
+$$;
+
+create or replace function public.respond_trip_invitation(p_trip_id uuid, p_accept boolean)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text := coalesce(auth.jwt() ->> 'email', '');
+  v_row public.trip_members%rowtype;
+  v_trip_title text := '';
+begin
+  if v_uid is null then raise exception 'ログインが必要です'; end if;
+  select * into v_row from public.trip_members tm where tm.trip_id = p_trip_id and tm.user_id = v_uid limit 1;
+  if not found then raise exception '対象の招待が見つかりません（すでに取り消された可能性があります）'; end if;
+  select coalesce(title, '') into v_trip_title from public.trip_logs where id = p_trip_id;
+
+  if p_accept then
+    update public.trip_members
+    set status = 'accepted',
+        member_email = case when member_email = '' then v_email else member_email end
+    where id = v_row.id
+    returning * into v_row;
+
+    insert into public.profiles (id, email)
+    values (v_uid, v_email)
+    on conflict (id) do update set
+      email = case when public.profiles.email = '' then excluded.email else public.profiles.email end;
+
+    return jsonb_build_object('status', 'accepted', 'trip_id', p_trip_id, 'trip_title', v_trip_title, 'member', to_jsonb(v_row));
+  else
+    delete from public.trip_members where id = v_row.id;
+    return jsonb_build_object('status', 'declined', 'trip_id', p_trip_id, 'trip_title', v_trip_title);
+  end if;
 end;
 $$;
 
@@ -791,12 +905,15 @@ grant execute on function public.create_bike_invite(uuid, integer) to authentica
 grant execute on function public.join_bike_by_invite_code(text) to authenticated;
 grant execute on function public.is_trip_owner(uuid) to authenticated;
 grant execute on function public.is_trip_member(uuid) to authenticated;
+grant execute on function public.has_pending_trip_invite(uuid) to authenticated;
 grant execute on function public.can_access_trip(uuid) to authenticated;
 grant execute on function public.can_access_trip_text(text) to authenticated;
 grant execute on function public.can_view_bike_for_trip(uuid) to authenticated;
 grant execute on function public.can_view_bike_for_trip_text(text) to authenticated;
 grant execute on function public.create_trip_invite(uuid, integer) to authenticated;
 grant execute on function public.join_trip_by_invite_code(text) to authenticated;
+grant execute on function public.invite_user_to_trip(uuid, uuid) to authenticated;
+grant execute on function public.respond_trip_invitation(uuid, boolean) to authenticated;
 
 alter table public.user_settings enable row level security;
 alter table public.bikes enable row level security;
@@ -850,7 +967,7 @@ create policy "profiles_delete_own" on public.profiles for delete to authenticat
 
 -- trip_members / trip_invites ポリシー
 drop policy if exists "trip_members_select_accessible" on public.trip_members;
-create policy "trip_members_select_accessible" on public.trip_members for select to authenticated using (public.can_access_trip(trip_id));
+create policy "trip_members_select_accessible" on public.trip_members for select to authenticated using (public.can_access_trip(trip_id) or auth.uid() = user_id);
 
 drop policy if exists "trip_members_delete_owner_or_self" on public.trip_members;
 create policy "trip_members_delete_owner_or_self" on public.trip_members for delete to authenticated using (public.is_trip_owner(trip_id) or auth.uid() = user_id);
@@ -970,12 +1087,12 @@ create policy "maintenance_logs_delete_own"
   to authenticated
   using (public.can_access_bike(bike_id));
 
--- trip_logs ポリシー（作成者・旅メンバー・車両共有メンバーが閲覧＆共同編集可、削除は作成者のみ）
+-- trip_logs ポリシー（作成者・承諾済み旅メンバーが閲覧＆共同編集可、招待中ユーザーは通知表示用に閲覧のみ、削除は作成者のみ）
 drop policy if exists "trip_logs_select_own" on public.trip_logs;
 create policy "trip_logs_select_own"
   on public.trip_logs for select
   to authenticated
-  using (public.can_access_trip(id));
+  using (public.can_access_trip(id) or public.has_pending_trip_invite(id));
 
 drop policy if exists "trip_logs_insert_own" on public.trip_logs;
 create policy "trip_logs_insert_own"

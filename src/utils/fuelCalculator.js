@@ -637,10 +637,24 @@ export function splitTripSpotsAndExpenses(trip) {
   const tripOnlyFuels = [];
   const overrideByType = new Map();
   let distanceMeta = null;
+  let coverMeta = null;
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'distance_meta') {
+    if (item.entry_type === 'cover_meta') {
+      const p = String(item.photo_path || '').trim();
+      if (p) {
+        const rawScale = Number(item.scale ?? 1);
+        coverMeta = {
+          id: String(item.id || 'trip-cover-meta'),
+          entry_type: 'cover_meta',
+          photo_path: p,
+          pos_x: Math.max(0, Math.min(100, Math.round(Number(item.pos_x ?? 50)))),
+          pos_y: Math.max(0, Math.min(100, Math.round(Number(item.pos_y ?? 50)))),
+          scale: Number.isFinite(rawScale) ? Math.max(1, Math.min(2.5, rawScale)) : 1,
+        };
+      }
+    } else if (item.entry_type === 'distance_meta') {
       const distRaw = item.distance_km;
       if (distRaw !== '' && distRaw != null && Number.isFinite(Number(distRaw))) {
         distanceMeta = {
@@ -744,6 +758,7 @@ export function splitTripSpotsAndExpenses(trip) {
     costOverrideMap,
     distanceMeta,
     manualDistance: distanceMeta ? distanceMeta.distance_km : null,
+    coverMeta,
   };
 }
 
@@ -773,6 +788,7 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     costOverrideMap,
     distanceMeta,
     manualDistance,
+    coverMeta,
   } = splitTripSpotsAndExpenses(trip);
 
   // 出発・帰宅 ODO からの総走行距離（ODO未入力時は直接入力の走行距離を採用）
@@ -937,6 +953,7 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     distanceMode,
     distanceMeta,
     manualDistance,
+    coverMeta,
     tripFuelLogs,
     tripFuelCount,
     tripFuelLiters,

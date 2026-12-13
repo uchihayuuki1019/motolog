@@ -1,4 +1,4 @@
-const CACHE_NAME = 'motolog-shell-v39';
+const CACHE_NAME = 'motolog-shell-v40';
 const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
 const KEY_IMAGE_MAX_ENTRIES = 50;
 const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
@@ -157,6 +157,10 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   const data = event.data || {};
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
   if (data.type === 'PRECACHE_KEY_IMAGES' && Array.isArray(data.entries)) {
     event.waitUntil(
       (async () => {

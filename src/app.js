@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=39';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=39';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=40';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=40';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=39';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=39';
+} from './services/offlineStore.js?v=40';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=40';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=39';
-import { renderFuelChart } from './ui/chart.js?v=39';
-import { PhotoLightbox } from './ui/lightbox.js?v=39';
-import { ModalManager } from './ui/modals.js?v=39';
+} from './services/supabaseClient.js?v=40';
+import { renderFuelChart } from './ui/chart.js?v=40';
+import { PhotoLightbox } from './ui/lightbox.js?v=40';
+import { ModalManager } from './ui/modals.js?v=40';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=39';
+} from './utils/bikeKnowledge.js?v=40';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,24 +36,27 @@ import {
   formatDateTime,
   formatNumber,
   formatRateToJpy,
+  getAvatarImageStyle,
   getCategoryMeta,
   getCoverImageStyle,
   getCurrencyMeta,
+  getImageCropStyle,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=39';
+} from './utils/currency.js?v=40';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=39';
-import { compressImageFile } from './utils/imageCompressor.js?v=39';
+} from './utils/fuelCalculator.js?v=40';
+import { compressImageFile } from './utils/imageCompressor.js?v=40';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
+const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
 
 const repo = new MotoRepository();
 const modals = new ModalManager();
@@ -67,6 +70,7 @@ const state = {
   realtimeStatus: 'demo', // 'synced' | 'connecting' | 'error' | 'offline' | 'demo'
   pendingSyncCount: 0,
   isSyncingOutbox: false,
+  isManualSyncing: false,
   localSnapshotUpdatedAt: null,
   keyImageCacheStats: null, // { count: number, max: number } | null
   authListenerAttached: false,
@@ -94,6 +98,7 @@ const state = {
   activeTripDetailTab: 'memories', // 'memories' | 'cost'
   tripAlbumExpandedIds: new Set(),
   tripExpensesExpandedIds: new Set(),
+  tripMembersExpandedIds: new Set(),
   bikesManageTab: 'owned', // 'owned' | 'rental'
   summaryOwnershipTab: 'owned', // 'owned' | 'rental'
   summarySelectedSlot: null, // null -> 1番目の生活拠点通貨 | 通貨コード | 'other'
@@ -104,9 +109,13 @@ const state = {
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
   settingsSharingOpen: false,
+  isEditingProfile: false,
   profileDraftNickname: null,
   profileDraftAvatar: null, // { blob, dataUrl, ... } | null
   profileDraftRemoveAvatar: false,
+  profileDraftPosX: null,
+  profileDraftPosY: null,
+  profileDraftScale: null,
   isSavingProfile: false,
   openDetailsBikeId: null,
   customTrackersOpen: false,
@@ -283,6 +292,63 @@ function getTripMembersForTrip(tripId) {
   return (state.tripMembers || []).filter((m) => String(m.trip_id) === String(tripId));
 }
 
+function getAcceptedTripMembersForTrip(tripId) {
+  return getTripMembersForTrip(tripId).filter((m) => (m.status || 'accepted') === 'accepted');
+}
+
+function getPendingTripInvitations() {
+  const uid = String(state.user?.id || '').trim();
+  if (!uid) return [];
+  const pendingRows = (state.tripMembers || []).filter(
+    (m) => String(m.user_id) === uid && m.status === 'pending'
+  );
+  const results = [];
+  for (const row of pendingRows) {
+    const trip = (state.tripLogs || []).find((t) => String(t.id) === String(row.trip_id));
+    if (!trip || isTripOwner(trip)) continue;
+    const bike = (state.bikes || []).find((b) => String(b.id) === String(trip.bike_id)) || null;
+    const inviterProfile = getProfileDisplay(row.invited_by || trip.user_id, '');
+    results.push({ memberRow: row, trip, bike, inviterProfile });
+  }
+  return results;
+}
+
+function getVisibleTripsForList() {
+  const pendingIds = new Set(getPendingTripInvitations().map((item) => String(item.trip.id)));
+  return (state.tripLogs || []).filter((t) => !pendingIds.has(String(t.id)));
+}
+
+function getDirectInviteCandidatesForTrip(trip) {
+  if (!trip || !trip.bike_id) return [];
+  const bike = (state.bikes || []).find((b) => String(b.id) === String(trip.bike_id));
+  if (!bike) return [];
+  const bikeMembers = getBikeMembersForBike(bike.id);
+  const myUid = String(state.user?.id || '').trim();
+  const tripOwnerUid = String(trip.user_id || '').trim();
+  const seen = new Set([myUid, tripOwnerUid].filter(Boolean));
+  const candidates = [];
+
+  const pushCandidate = (uid, email = '', isBikeOwnerFlag = false) => {
+    const cleanUid = String(uid || '').trim();
+    if (!cleanUid || seen.has(cleanUid)) return;
+    seen.add(cleanUid);
+    candidates.push({
+      userId: cleanUid,
+      email: String(email || '').trim(),
+      isBikeOwner: isBikeOwnerFlag,
+      profile: getProfileDisplay(cleanUid, email),
+    });
+  };
+
+  if (bike.user_id) {
+    pushCandidate(bike.user_id, '', true);
+  }
+  for (const bm of bikeMembers) {
+    pushCandidate(bm.user_id, bm.member_email || bm.user_email || '', false);
+  }
+  return candidates;
+}
+
 function getTripParticipants(trip) {
   if (!trip) return [];
   const list = [];
@@ -297,14 +363,14 @@ function getTripParticipants(trip) {
         state.user?.id && String(state.user.id) === ownerId ? String(state.user.email || '') : '',
     });
   }
-  for (const m of getTripMembersForTrip(trip.id)) {
+  for (const m of getAcceptedTripMembersForTrip(trip.id)) {
     const uid = String(m.user_id || '').trim();
     if (!uid || seen.has(uid)) continue;
     seen.add(uid);
     list.push({
       user_id: uid,
       isOwner: false,
-      email: String(m.member_email || '').trim(),
+      email: String(m.member_email || m.user_email || '').trim(),
       rowId: m.id,
       created_at: m.created_at,
     });
@@ -336,6 +402,9 @@ function getProfileDisplay(userId, fallbackEmail = '', fallbackName = '') {
   const rawAvatarPath = String(prof?.avatar_url || '').trim();
   const avatarUrl = rawAvatarPath ? getKeyCachedPhotoUrl(rawAvatarPath) : '';
   const initial = (displayName.slice(0, 1) || '?').toUpperCase();
+  const avatar_pos_x = Math.max(0, Math.min(100, Math.round(Number(prof?.avatar_pos_x ?? 50))));
+  const avatar_pos_y = Math.max(0, Math.min(100, Math.round(Number(prof?.avatar_pos_y ?? 50))));
+  const avatar_scale = Math.max(1, Math.min(2.5, Number(prof?.avatar_scale ?? 1) || 1));
   return {
     userId: uid,
     nickname,
@@ -343,6 +412,9 @@ function getProfileDisplay(userId, fallbackEmail = '', fallbackName = '') {
     email,
     rawAvatarPath,
     avatarUrl,
+    avatar_pos_x,
+    avatar_pos_y,
+    avatar_scale,
     initial,
     hasNickname: Boolean(nickname),
   };
@@ -353,7 +425,7 @@ function buildUserAvatarHtml(profile, size = 'sm') {
   const avatarUrl = String(profile?.avatarUrl || '');
   const initial = String(profile?.initial || name.slice(0, 1) || '?').toUpperCase();
   if (avatarUrl) {
-    return `<span class="user-avatar is-${size}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" loading="lazy" /></span>`;
+    return `<span class="user-avatar is-${size}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" style="${getAvatarImageStyle(profile)}" loading="lazy" /></span>`;
   }
   return `<span class="user-avatar is-${size} is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
@@ -456,10 +528,13 @@ function getKeyCachedPhotoUrl(path) {
 }
 
 /**
- * 旅のヘッダー画像（旅一覧カードの代表写真1枚のみ）を主要画像キャッシュ対象として解決
+ * 旅のヘッダー画像（カバー画像最優先・未設定時は先頭スポット写真）を主要画像キャッシュ対象として解決
  */
 function getTripHeaderPhotoPath(trip) {
-  const { spots } = splitTripSpotsAndExpenses(trip);
+  const { spots, coverMeta } = splitTripSpotsAndExpenses(trip);
+  if (coverMeta?.photo_path) {
+    return coverMeta.photo_path;
+  }
   const firstWithPhoto = spots.find((s) => typeof s?.photo_path === 'string' && s.photo_path.trim().length > 0);
   return firstWithPhoto ? firstWithPhoto.photo_path.trim() : '';
 }
@@ -921,12 +996,136 @@ async function handleRealtimeEvent(evt) {
     ensureActiveBikeSelected();
     await hydratePhotoUrls();
   }
-  if (table === 'maintenance_logs' || table === 'trip_logs') {
+  if (table === 'maintenance_logs' || table === 'trip_logs' || table === 'profiles') {
     await hydratePhotoUrls();
+  }
+  // 旅へのダイレクト招待が届いた場合、対象 trip_logs も含めて裏側で最新取得して即通知表示
+  if (
+    table === 'trip_members' &&
+    eventType === 'INSERT' &&
+    newRecord &&
+    state.user?.id &&
+    String(newRecord.user_id) === String(state.user.id) &&
+    !state.tripLogs.some((t) => String(t.id) === String(newRecord.trip_id))
+  ) {
+    refreshAllData({ silent: true }).catch(() => {});
   }
 
   persistCurrentStateToIndexedDb();
   render();
+}
+
+function consumePendingSyncDoneToast() {
+  try {
+    const msg = sessionStorage.getItem(SYNC_DONE_TOAST_KEY);
+    if (msg) {
+      sessionStorage.removeItem(SYNC_DONE_TOAST_KEY);
+      setTimeout(() => showToast(msg, 'success'), 260);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 設定画面「データを同期」強化版フロー：
+ * 1. 未同期のオフライン送信キューを先に Supabase へ送信してデータを保護
+ * 2. Service Worker の古いプログラムキャッシュ＆画像キャッシュをクリア＋SW 更新チェック
+ * 3. Supabase から最新データを再取得して IndexedDB を更新
+ * 4. ページ全体をリロードして最新のプログラムとデータを確実反映＆完了メッセージ表示
+ */
+async function runFullSyncAndCacheReset() {
+  if (state.isManualSyncing) return;
+
+  if (state.mode !== 'supabase') {
+    state.isManualSyncing = true;
+    render();
+    try {
+      await refreshAllData();
+      showToast('デモデータを最新状態に同期しました', 'success');
+    } catch (err) {
+      showToast(`同期エラー: ${err.message}`, 'error');
+    } finally {
+      state.isManualSyncing = false;
+      render();
+    }
+    return;
+  }
+
+  if (!repo.isOnline()) {
+    showToast(
+      state.pendingSyncCount > 0
+        ? `オフライン中です（未同期 ${state.pendingSyncCount} 件を端末内に保護中）。電波回復後に実行してください`
+        : 'オフラインのためキャッシュ更新できません。オンライン接続後に実行してください',
+      'warn'
+    );
+    return;
+  }
+
+  state.isManualSyncing = true;
+  render();
+
+  try {
+    // 1. 未同期のオフライン送信キューを先に送信してデータ消失を防止
+    const pendingBefore = await repo.getPendingOpCount();
+    if (pendingBefore > 0) {
+      const flushRes = await flushPendingOfflineQueue({ silent: true });
+      if (flushRes.remaining > 0) {
+        state.isManualSyncing = false;
+        showToast(
+          `未同期データ ${flushRes.remaining} 件の送信が完了しなかったため、データ保護のためキャッシュ削除を中断しました。通信状態を確認して再試行してください`,
+          'error'
+        );
+        render();
+        return;
+      }
+    }
+
+    // 2. Service Worker のプログラムキャッシュ＆画像キャッシュを全クリア＋SW 更新チェック
+    if (typeof caches !== 'undefined') {
+      const cacheKeys = await caches.keys();
+      await Promise.all(cacheKeys.map((k) => caches.delete(k).catch(() => {})));
+    }
+    cachedKeyImagePaths.clear();
+    saveCachedKeyImagePaths();
+    state.photoUrlMap.clear();
+    state.keyImageCacheStats = null;
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update().catch(() => {});
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+      } catch {
+        // ignore SW update error
+      }
+    }
+
+    // 3. Supabase から最新データを再取得してローカル IndexedDB を最新化
+    const latestData = await repo.loadAllData();
+    applyLoadedDataToState(latestData);
+    persistCurrentStateToIndexedDb({ immediate: true });
+    await hydratePhotoUrls();
+
+    // 4. リロード後の完了通知を予約して最新アセットへリロード
+    try {
+      sessionStorage.setItem(
+        SYNC_DONE_TOAST_KEY,
+        '最新データの同期とキャッシュ更新が完了しました'
+      );
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  } catch (err) {
+    state.isManualSyncing = false;
+    showToast(`同期・キャッシュ更新エラー: ${err.message}`, 'error');
+    render();
+  }
 }
 
 async function enterApp({ mode, user, verifySessionInBackground = false }) {
@@ -972,11 +1171,13 @@ async function enterApp({ mode, user, verifySessionInBackground = false }) {
         await bgSync;
       }
     }
+    consumePendingSyncDoneToast();
     return;
   }
 
   // デモモード
   await refreshAllData();
+  consumePendingSyncDoneToast();
   await repo.subscribeRealtime({
     onChange: (evt) => handleRealtimeEvent(evt),
     onStatus: (status) => {
@@ -1283,7 +1484,17 @@ function renderMainApp() {
         <span>サマリー</span>
       </button>
       <button type="button" class="nav-item is-center-tab ${state.activeNav === 'trips' ? 'is-active' : ''}" data-nav="trips">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg>
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg>
+          ${
+            (() => {
+              const cnt = getPendingTripInvitations().length;
+              return cnt > 0
+                ? `<span class="nav-badge-dot" aria-label="旅の招待が${cnt}件届いています">${cnt > 9 ? '9+' : cnt}</span>`
+                : '';
+            })()
+          }
+        </span>
         <span>旅・お出かけ</span>
       </button>
       <button type="button" class="nav-item ${state.activeNav === 'bikes' ? 'is-active' : ''}" data-nav="bikes">
@@ -1307,7 +1518,7 @@ function getNavTitle(nav) {
     case 'summary':
       return '愛車・レンタルの累計コスト・通貨換算';
     case 'trips':
-      return '旅・ツーリングの思い出・燃費・コスト記録';
+      return '旅・ツーリングの思い出・コスト記録';
     case 'bikes':
       return '登録車両の管理（所有 / レンタル）';
     case 'settings':
@@ -3143,6 +3354,7 @@ function combineTripMeta({
   tripOnlyFuels = [],
   costOverrides = [],
   distanceMeta = null,
+  coverMeta = null,
 }) {
   return [
     ...spots,
@@ -3151,6 +3363,7 @@ function combineTripMeta({
     ...tripOnlyFuels,
     ...costOverrides,
     ...(distanceMeta ? [distanceMeta] : []),
+    ...(coverMeta ? [coverMeta] : []),
   ];
 }
 
@@ -3198,20 +3411,27 @@ function buildTripDetailViewHtml(trip) {
     })
     .join('');
 
+  const isMembersExpanded = state.tripMembersExpandedIds.has(trip.id);
+  const pendingInviteCount = getTripMembersForTrip(trip.id).filter(
+    (m) => m.status === 'pending'
+  ).length;
   const participantsCardHtml = `
     <section class="card trip-members-card">
       <div class="care-card-header">
-        <h3 class="care-card-title">👥 参加メンバー (${memberCount}人)</h3>
+        <h3 class="care-card-title">👥 参加メンバー (${memberCount}人${pendingInviteCount > 0 ? ` ・ 招待中 ${pendingInviteCount}` : ''})</h3>
         <button type="button" class="care-mini-btn" data-action="share-trip">
           ${ownerFlag ? '＋ 招待 / 管理' : 'メンバー一覧'}
         </button>
       </div>
-      <div class="trip-members-row">
+      <div class="trip-members-row ${isMembersExpanded ? '' : 'is-collapsed'}" id="trip-members-row" data-trip-members-row="${escapeHtml(trip.id)}">
         ${participantsChipsHtml}
       </div>
+      <button type="button" class="trip-members-toggle-btn" id="trip-members-toggle-btn" data-toggle-trip-members="${escapeHtml(trip.id)}" ${isMembersExpanded ? '' : 'hidden'}>
+        ${isMembersExpanded ? '折りたたむ ▴' : `すべて表示（全${memberCount}人） ▾`}
+      </button>
       ${
-        memberCount === 1
-          ? `<p class="trip-members-hint">招待コードで仲間を招待すると、写真・タイムライン・高速/駐車代を一緒に記録でき、1人あたりの割り勘目安も自動計算されます。</p>`
+        memberCount === 1 && pendingInviteCount === 0
+          ? `<p class="trip-members-hint">仲間を招待すると、写真・タイムライン・高速/駐車代を一緒に記録でき、1人あたりの割り勘目安も自動計算されます。</p>`
           : ''
       }
     </section>
@@ -3550,20 +3770,7 @@ function buildTripDetailViewHtml(trip) {
 
       ${expensesSectionHtml}
 
-      <div class="trip-fuel-kpi-row">
-        <div class="trip-fuel-kpi-item">
-          <span class="kpi-label">旅の平均燃費</span>
-          <strong>${stats.tripAvgKmPerLiter != null ? `${formatNumber(stats.tripAvgKmPerLiter, 1)} <small>km/L</small>` : '-'}</strong>
-          <span class="trip-fuel-kpi-sub">
-            ${
-              stats.avgKmPerLiterSource === 'full_tank'
-                ? '満タン給油から算出'
-                : stats.avgKmPerLiterSource === 'odo_estimate'
-                  ? '走行距離÷給油量（参考値）'
-                  : '給油ログから自動算出'
-            }
-          </span>
-        </div>
+      <div class="trip-fuel-kpi-row is-single">
         <div class="trip-fuel-kpi-item">
           <span class="kpi-label">合計給油量</span>
           <strong>${formatNumber(stats.tripFuelLiters, 2)} <small>L</small></strong>
@@ -3610,22 +3817,15 @@ function buildTripDetailViewHtml(trip) {
     </section>
   `;
 
-  return `
-    <div class="fuel-all-header">
-      <div class="fuel-all-header-left">
-        <button type="button" class="fuel-back-btn" data-action="close-trip-detail">← 旅一覧へ</button>
-        <div class="fuel-all-title-wrap">
-          <h3 class="fuel-all-title">旅の記録詳細</h3>
-          <div class="fuel-all-sub">${escapeHtml(periodLabel)}</div>
-        </div>
-      </div>
-      <div class="trip-detail-header-actions">
-        <button type="button" class="care-mini-btn" data-action="share-trip">👥 ${memberCount > 1 ? `${memberCount}人` : '招待'}</button>
-        <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
-      </div>
-    </div>
+  const tripCoverMeta = stats.coverMeta || null;
+  const tripCoverUrl = tripCoverMeta?.photo_path
+    ? getKeyCachedPhotoUrl(tripCoverMeta.photo_path)
+    : '';
+  const tripCoverStyle = tripCoverMeta
+    ? getImageCropStyle(tripCoverMeta.pos_x, tripCoverMeta.pos_y, tripCoverMeta.scale)
+    : '';
 
-    <section class="bike-hero-card trip-detail-hero">
+  const tripHeroBodyHtml = `
       <div class="trip-hero-vehicle-row">
         <span class="trip-hero-vehicle-pill">
           <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
@@ -3662,7 +3862,47 @@ function buildTripDetailViewHtml(trip) {
       }
 
       ${trip.memo ? `<p class="bike-hero-memo">${escapeHtml(trip.memo)}</p>` : ''}
+  `;
+
+  const tripHeroSectionHtml = tripCoverUrl
+    ? `
+    <section class="bike-hero-banner trip-detail-hero-banner">
+      <img class="bike-hero-banner-img" src="${escapeHtml(tripCoverUrl)}" alt="${escapeHtml(trip.title)}" style="${tripCoverStyle}" />
+      <div class="bike-hero-banner-scrim"></div>
+      <div class="trip-hero-banner-actions">
+        <button type="button" class="hero-zoom-btn" data-adjust-trip-cover="${escapeHtml(trip.id)}" aria-label="カバー写真の表示位置を調整">✂️ 調整</button>
+        <button type="button" class="hero-zoom-btn" data-open-trip-cover-lightbox="${escapeHtml(trip.id)}" aria-label="カバー写真を拡大表示">🔍 拡大</button>
+      </div>
+      <div class="bike-hero-banner-content">
+        ${tripHeroBodyHtml}
+      </div>
     </section>
+  `
+    : `
+    <section class="bike-hero-card trip-detail-hero">
+      <div class="trip-hero-no-cover-top">
+        <button type="button" class="trip-hero-add-cover-btn" data-edit-trip="${escapeHtml(trip.id)}">📷 カバー画像を設定</button>
+      </div>
+      ${tripHeroBodyHtml}
+    </section>
+  `;
+
+  return `
+    <div class="fuel-all-header">
+      <div class="fuel-all-header-left">
+        <button type="button" class="fuel-back-btn" data-action="close-trip-detail">← 旅一覧へ</button>
+        <div class="fuel-all-title-wrap">
+          <h3 class="fuel-all-title">旅の記録詳細</h3>
+          <div class="fuel-all-sub">${escapeHtml(periodLabel)}</div>
+        </div>
+      </div>
+      <div class="trip-detail-header-actions">
+        <button type="button" class="care-mini-btn" data-action="share-trip">👥 ${memberCount > 1 ? `${memberCount}人` : '招待'}</button>
+        <button type="button" class="section-action" data-edit-trip="${escapeHtml(trip.id)}">編集</button>
+      </div>
+    </div>
+
+    ${tripHeroSectionHtml}
 
     <div class="sub-tabs trip-detail-subtabs" role="tablist" aria-label="旅詳細の表示切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'memories' ? 'is-active' : ''}" data-trip-detail-tab="memories" role="tab" aria-selected="${activeTab === 'memories'}">
@@ -3699,9 +3939,52 @@ function buildTripsViewHtml() {
     state.activeTripId = null;
   }
 
+  const pendingInvites = getPendingTripInvitations();
+  const visibleTrips = getVisibleTripsForList();
+
+  const pendingInvitesHtml =
+    pendingInvites.length > 0
+      ? `
+      <section class="card trip-invite-inbox-card" aria-label="届いた旅の招待">
+        <div class="trip-invite-inbox-head">
+          <span class="trip-invite-inbox-title">📩 旅の招待が届いています（${pendingInvites.length}件）</span>
+        </div>
+        <div class="trip-invite-inbox-list">
+          ${pendingInvites
+            .map(({ trip, bike, inviterProfile }) => {
+              const period = formatTripPeriod(trip.start_date, trip.end_date || trip.start_date, null);
+              return `
+                <div class="trip-invite-inbox-item">
+                  <div class="trip-invite-inbox-main">
+                    <div class="trip-invite-sender-row">
+                      ${buildUserAvatarHtml(inviterProfile, 'sm')}
+                      <div class="trip-invite-sender-text">
+                        <strong>${escapeHtml(inviterProfile.displayName)}</strong> さんから招待が届きました
+                      </div>
+                    </div>
+                    <div class="trip-invite-trip-title">${escapeHtml(trip.title || '旅の記録')}</div>
+                    <div class="trip-invite-trip-meta">
+                      ${bike ? `<span>🏍️ ${escapeHtml(bike.name)}</span>` : ''}
+                      ${period ? `<span>📅 ${escapeHtml(period)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="trip-invite-inbox-actions">
+                    <button type="button" class="btn btn-primary btn-sm" data-respond-trip-invite="${escapeHtml(trip.id)}" data-invite-accept="1">参加する</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-respond-trip-invite="${escapeHtml(trip.id)}" data-invite-accept="0">辞退</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+      : '';
+
   const garageBikes = getGarageBikes();
-  if (garageBikes.length === 0 && state.tripLogs.length === 0) {
+  if (garageBikes.length === 0 && visibleTrips.length === 0) {
     return `
+      ${pendingInvitesHtml}
       <div class="empty-state">
         <div class="empty-state-icon">🗺️</div>
         <h3>まずは車両を登録、または旅に参加しましょう</h3>
@@ -3731,7 +4014,7 @@ function buildTripsViewHtml() {
 
   const tripCountByBike = new Map();
   let rentalTripCount = 0;
-  for (const t of state.tripLogs) {
+  for (const t of visibleTrips) {
     tripCountByBike.set(t.bike_id, (tripCountByBike.get(t.bike_id) || 0) + 1);
     if (rentalBikeIdSet.has(t.bike_id)) {
       rentalTripCount += 1;
@@ -3739,7 +4022,7 @@ function buildTripsViewHtml() {
   }
 
   const filterPillsHtml = [
-    `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all">🗺️ すべて (${state.tripLogs.length})</button>`,
+    `<button type="button" class="bike-pill ${filterBikeId === 'all' ? 'is-active' : ''}" data-trip-filter="all">🗺️ すべて (${visibleTrips.length})</button>`,
     ...ownedVehiclesOrdered.map((b) => {
       const bTheme = getThemeColorMeta(b.theme_color);
       const dotBg = getThemeDotBackground(bTheme);
@@ -3762,7 +4045,7 @@ function buildTripsViewHtml() {
       : []),
   ].join('');
 
-  const filteredTrips = [...state.tripLogs]
+  const filteredTrips = [...visibleTrips]
     .filter((t) => {
       if (filterBikeId === 'all') return true;
       if (filterBikeId === '__rental__') return rentalBikeIdSet.has(t.bike_id);
@@ -3795,8 +4078,15 @@ function buildTripsViewHtml() {
             const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
             const photoSpots = stats.spots.filter((s) => Boolean((s.photo_path || '').trim()));
-            const cardPhotoUrl =
-              photoSpots.length > 0 ? getKeyCachedPhotoUrl(photoSpots[0].photo_path) : '';
+            const explicitCover = stats.coverMeta?.photo_path ? stats.coverMeta : null;
+            const cardPhotoUrl = explicitCover
+              ? getKeyCachedPhotoUrl(explicitCover.photo_path)
+              : photoSpots.length > 0
+                ? getKeyCachedPhotoUrl(photoSpots[0].photo_path)
+                : '';
+            const cardCoverStyle = explicitCover
+              ? getImageCropStyle(explicitCover.pos_x, explicitCover.pos_y, explicitCover.scale)
+              : '';
             const participants = getTripParticipants(trip);
             const isSharedTrip = participants.length > 1 || !isTripOwner(trip);
 
@@ -3806,8 +4096,8 @@ function buildTripsViewHtml() {
                   cardPhotoUrl
                     ? `
                   <div class="trip-card-cover-wrap">
-                    <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" loading="lazy" />
-                    <span class="trip-card-photo-count">📸 ${photoSpots.length}枚</span>
+                    <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" ${cardCoverStyle ? `style="${cardCoverStyle}"` : ''} loading="lazy" />
+                    ${photoSpots.length > 0 ? `<span class="trip-card-photo-count">📸 ${photoSpots.length}枚</span>` : ''}
                   </div>
                 `
                     : ''
@@ -3826,14 +4116,10 @@ function buildTripsViewHtml() {
 
                   <h3 class="trip-card-title">${escapeHtml(trip.title)}</h3>
 
-                  <div class="trip-card-metrics">
+                  <div class="trip-card-metrics is-2col">
                     <div>
                       <span>走行距離</span>
                       <strong>${stats.tripDistance != null ? `${formatNumber(stats.tripDistance, 1)} km` : '-'}</strong>
-                    </div>
-                    <div>
-                      <span>旅の平均燃費</span>
-                      <strong>${stats.tripAvgKmPerLiter != null ? `${formatNumber(stats.tripAvgKmPerLiter, 1)} km/L` : '-'}</strong>
                     </div>
                     <div>
                       <span>旅の総費用</span>
@@ -3857,6 +4143,8 @@ function buildTripsViewHtml() {
           .join('');
 
   return `
+    ${pendingInvitesHtml}
+
     <div class="bike-switcher-wrap" aria-label="車両で旅を絞り込み">
       ${filterPillsHtml}
     </div>
@@ -4145,7 +4433,135 @@ function buildSettingsViewHtml() {
     })
     .join('');
 
+  const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+  const draftNickname =
+    state.profileDraftNickname !== null ? state.profileDraftNickname : myProfile.nickname;
+  const previewAvatarUrl = state.profileDraftAvatar
+    ? state.profileDraftAvatar.dataUrl
+    : state.profileDraftRemoveAvatar
+      ? ''
+      : myProfile.avatarUrl;
+  const draftPosX =
+    state.profileDraftPosX !== null ? state.profileDraftPosX : myProfile.avatar_pos_x;
+  const draftPosY =
+    state.profileDraftPosY !== null ? state.profileDraftPosY : myProfile.avatar_pos_y;
+  const draftScale =
+    state.profileDraftScale !== null ? state.profileDraftScale : myProfile.avatar_scale;
+  const draftAvatarStyle = getImageCropStyle(draftPosX, draftPosY, draftScale);
+  const previewInitial = ((draftNickname || myProfile.displayName || '?').slice(0, 1) || '?').toUpperCase();
+  const hasPreviewAvatar = Boolean(previewAvatarUrl);
+
+  const profileSectionHtml = state.isEditingProfile
+    ? `
+      <div class="profile-editor-box is-editing">
+        <div class="profile-editor-head">
+          <div class="profile-avatar-preview-wrap">
+            ${
+              hasPreviewAvatar
+                ? `<button type="button" class="profile-avatar-crop-trigger" id="profile-avatar-crop-trigger" aria-label="プロフィール写真の表示範囲を調整">
+                    <span class="user-avatar is-lg"><img src="${escapeHtml(previewAvatarUrl)}" alt="プロフィール写真" style="${draftAvatarStyle}" /></span>
+                    <span class="profile-avatar-crop-badge">✂️</span>
+                  </button>`
+                : `<span class="user-avatar is-lg is-placeholder" aria-hidden="true">${escapeHtml(previewInitial)}</span>`
+            }
+          </div>
+          <div class="profile-avatar-controls">
+            <div class="profile-display-preview">表示名：<strong>${escapeHtml(draftNickname.trim() || myProfile.displayName)}</strong></div>
+            <div class="profile-avatar-btns">
+              <label class="btn btn-secondary btn-sm profile-avatar-pick-btn" for="profile-avatar-input">
+                📷 写真を選択
+                <input id="profile-avatar-input" type="file" accept="image/*" hidden />
+              </label>
+              ${
+                hasPreviewAvatar
+                  ? `<button type="button" class="btn btn-secondary btn-sm" id="profile-avatar-adjust-btn">✂️ 位置調整</button>
+                     <button type="button" class="btn btn-danger-ghost btn-sm" id="profile-avatar-remove-btn">削除</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        ${
+          state.profilesTableMissing
+            ? `
+          <div class="auth-notice" style="margin:0;">
+            <strong>プロフィール機能のSQLが未適用です</strong>
+            <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行してください。</span>
+          </div>
+        `
+            : ''
+        }
+
+        <form id="profile-form" class="form-stack">
+          <div class="field">
+            <label for="profile-nickname-input">ニックネーム（表示名）</label>
+            <input id="profile-nickname-input" name="nickname" type="text" maxlength="40"
+              placeholder="例: ゆうき（共有・旅ログに表示）"
+              value="${escapeHtml(draftNickname)}" />
+            <span class="field-hint">写真をタップまたは「位置調整」でアイコン位置・拡大を調整できます</span>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" id="cancel-profile-edit-btn" ${state.isSavingProfile ? 'disabled' : ''}>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-grow" id="profile-save-btn" ${state.isSavingProfile || state.profilesTableMissing ? 'disabled' : ''}>
+              ${state.isSavingProfile ? '保存中...' : 'プロフィールを保存'}
+            </button>
+          </div>
+        </form>
+      </div>
+    `
+    : `
+      <div class="profile-summary-card">
+        <div class="profile-summary-left">
+          ${buildUserAvatarHtml(myProfile, 'md')}
+          <div class="profile-summary-meta">
+            <div class="profile-summary-name">${escapeHtml(myProfile.displayName)}</div>
+            <div class="profile-summary-sub">${
+              state.mode === 'supabase'
+                ? escapeHtml(state.user?.email || 'Supabase アカウント')
+                : 'ローカルデモユーザー'
+            }</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs" id="open-profile-edit-btn">プロフィールを編集</button>
+      </div>
+    `;
+
+  const syncAccountCardHtml = `
+    <section class="card settings-group">
+      <div>
+        <h3 class="settings-title">同期・アカウント</h3>
+        <p class="settings-desc">
+          ${
+            state.mode === 'supabase'
+              ? 'Supabase クラウド自動同期（RLS 保護・オフライン対応）'
+              : '現在はローカルデモモードで動作しています（端末内 localStorage 保存）。'
+          }
+        </p>
+      </div>
+
+      ${profileSectionHtml}
+
+      <div class="form-stack">
+        <button type="button" class="btn btn-secondary btn-block" id="manual-sync-btn" ${state.isManualSyncing ? 'disabled' : ''}>
+          ${state.isManualSyncing ? '🔄 同期・キャッシュ更新中...' : '🔄 データを同期'}
+        </button>
+        <button type="button" class="btn btn-secondary btn-block" id="export-json-btn">💾 全データをJSONバックアップ出力</button>
+        ${
+          state.mode === 'demo'
+            ? `<button type="button" class="btn btn-secondary btn-block" id="reset-demo-btn">🧪 デモ用サンプルデータを初期化</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-danger-ghost btn-block" id="logout-btn">
+          ${state.mode === 'supabase' ? 'ログアウト' : 'ログイン画面へ戻る'}
+        </button>
+      </div>
+    </section>
+  `;
+
   return `
+    ${syncAccountCardHtml}
+
     <details class="card care-details-card" id="settings-home-currency-details" ${state.settingsHomeCurrencyOpen ? 'open' : ''}>
       <summary class="care-details-summary">
         <div class="care-details-summary-left">
@@ -4279,97 +4695,6 @@ function buildSettingsViewHtml() {
         </div>
       </div>
     </details>
-      `;
-    })()}
-
-    ${(() => {
-      const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
-      const draftNickname =
-        state.profileDraftNickname !== null ? state.profileDraftNickname : myProfile.nickname;
-      const previewAvatarUrl = state.profileDraftAvatar
-        ? state.profileDraftAvatar.dataUrl
-        : state.profileDraftRemoveAvatar
-          ? ''
-          : myProfile.avatarUrl;
-      const previewInitial = ((draftNickname || myProfile.displayName || '?').slice(0, 1) || '?').toUpperCase();
-      const hasPreviewAvatar = Boolean(previewAvatarUrl);
-
-      return `
-    <section class="card settings-group">
-      <div>
-        <h3 class="settings-title">同期・アカウント</h3>
-        <p class="settings-desc">
-          ${
-            state.mode === 'supabase'
-              ? `Supabase ログイン中: ${escapeHtml(state.user?.email || '')}（RLS 保護・Realtime 自動同期）`
-              : '現在はローカルデモモードで動作しています（端末内 localStorage 保存）。'
-          }
-        </p>
-      </div>
-
-      <div class="profile-editor-box">
-        <div class="profile-editor-head">
-          <div class="profile-avatar-preview-wrap">
-            ${
-              hasPreviewAvatar
-                ? `<span class="user-avatar is-lg"><img src="${escapeHtml(previewAvatarUrl)}" alt="プロフィール写真" /></span>`
-                : `<span class="user-avatar is-lg is-placeholder" aria-hidden="true">${escapeHtml(previewInitial)}</span>`
-            }
-          </div>
-          <div class="profile-avatar-controls">
-            <div class="profile-display-preview">表示名：<strong>${escapeHtml(draftNickname.trim() || myProfile.displayName)}</strong></div>
-            <div class="profile-avatar-btns">
-              <label class="btn btn-secondary btn-sm profile-avatar-pick-btn" for="profile-avatar-input">
-                📷 写真を選択
-                <input id="profile-avatar-input" type="file" accept="image/*" hidden />
-              </label>
-              ${
-                hasPreviewAvatar
-                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="profile-avatar-remove-btn">削除</button>`
-                  : ''
-              }
-            </div>
-          </div>
-        </div>
-
-        ${
-          state.profilesTableMissing
-            ? `
-          <div class="auth-notice" style="margin:0;">
-            <strong>プロフィール機能のSQLが未適用です</strong>
-            <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行してください。</span>
-          </div>
-        `
-            : ''
-        }
-
-        <form id="profile-form" class="form-stack">
-          <div class="field">
-            <label for="profile-nickname-input">ニックネーム（表示名）</label>
-            <input id="profile-nickname-input" name="nickname" type="text" maxlength="40"
-              placeholder="例: ゆうき（共有・旅ログに表示）"
-              value="${escapeHtml(draftNickname)}" />
-            <span class="field-hint">未設定の場合はメールアドレスの先頭部分が仮表示されます</span>
-          </div>
-          <button type="submit" class="btn btn-primary btn-block" id="profile-save-btn" ${state.isSavingProfile || state.profilesTableMissing ? 'disabled' : ''}>
-            ${state.isSavingProfile ? '保存中...' : 'プロフィールを保存'}
-          </button>
-        </form>
-      </div>
-
-      <div class="form-stack">
-        <button type="button" class="btn btn-secondary btn-block" id="manual-sync-btn">🔄 今すぐデータを再同期</button>
-        <button type="button" class="btn btn-secondary btn-block" id="export-json-btn">💾 全データをJSONバックアップ出力</button>
-        ${
-          state.mode === 'demo'
-            ? `<button type="button" class="btn btn-secondary btn-block" id="reset-demo-btn">🧪 デモ用サンプルデータを初期化</button>`
-            : ''
-        }
-        <button type="button" class="btn btn-danger-ghost btn-block" id="logout-btn">
-          ${state.mode === 'supabase' ? 'ログアウト' : 'ログイン画面へ戻る'}
-        </button>
-      </div>
-    </section>
       `;
     })()}
 
@@ -4653,6 +4978,88 @@ function bindMainEvents() {
         state.tripAlbumExpandedIds.add(tid);
       }
       render();
+    });
+  });
+  appRoot.querySelectorAll('[data-toggle-trip-members]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tid = btn.getAttribute('data-toggle-trip-members');
+      if (!tid) return;
+      if (state.tripMembersExpandedIds.has(tid)) {
+        state.tripMembersExpandedIds.delete(tid);
+      } else {
+        state.tripMembersExpandedIds.add(tid);
+      }
+      render();
+    });
+  });
+  // 旅詳細の参加メンバー行が1行内に収まらない場合だけ折りたたみトグルボタンを表示
+  const tripMembersRow = document.getElementById('trip-members-row');
+  const tripMembersToggleBtn = document.getElementById('trip-members-toggle-btn');
+  if (tripMembersRow && tripMembersToggleBtn) {
+    requestAnimationFrame(() => {
+      const isCollapsed = tripMembersRow.classList.contains('is-collapsed');
+      if (isCollapsed) {
+        const overflows = tripMembersRow.scrollHeight > tripMembersRow.clientHeight + 4;
+        tripMembersToggleBtn.hidden = !overflows;
+      } else {
+        // 展開中も実際に2行以上あるか簡易確認（1行に収まるなら不要）
+        const chips = tripMembersRow.querySelectorAll('.trip-member-chip');
+        const firstTop = chips[0]?.offsetTop ?? 0;
+        const hasWrapped = Array.from(chips).some((el) => el.offsetTop > firstTop + 6);
+        tripMembersToggleBtn.hidden = !hasWrapped;
+      }
+    });
+  }
+  appRoot.querySelectorAll('[data-respond-trip-invite]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const tripId = btn.getAttribute('data-respond-trip-invite');
+      const accept = btn.getAttribute('data-invite-accept') === '1';
+      if (!tripId) return;
+      if (!accept && !confirm('この旅への招待を辞退しますか？')) return;
+      btn.disabled = true;
+      try {
+        await repo.respondTripInvitation(tripId, accept);
+        await refreshAllData({ silent: true });
+        if (accept && state.tripLogs.some((t) => String(t.id) === String(tripId))) {
+          state.activeTripId = tripId;
+          state.activeTripDetailTab = 'memories';
+          showToast('旅への招待を承諾して参加しました！', 'success');
+        } else if (accept) {
+          showToast('旅への招待を承諾しました', 'success');
+        } else {
+          showToast('旅への招待を辞退しました');
+        }
+        render();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(`招待への返答に失敗しました: ${err.message}`, 'error');
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-adjust-trip-cover]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find((t) => t.id === btn.getAttribute('data-adjust-trip-cover'));
+      if (trip) openTripEditor(trip, { openCropImmediately: true });
+    });
+  });
+  appRoot.querySelectorAll('[data-open-trip-cover-lightbox]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const trip = state.tripLogs.find(
+        (t) => t.id === btn.getAttribute('data-open-trip-cover-lightbox')
+      );
+      if (!trip) return;
+      const { coverMeta } = splitTripSpotsAndExpenses(trip);
+      if (!coverMeta?.photo_path) return;
+      const resolvedMap = await repo.resolvePhotoUrls([coverMeta.photo_path]);
+      for (const [k, v] of resolvedMap.entries()) {
+        state.photoUrlMap.set(k, v);
+      }
+      const url = getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path);
+      if (url) {
+        lightbox.open([url], 0, `${trip.title}（カバー写真）`);
+      }
     });
   });
   appRoot.querySelectorAll('[data-action="share-trip"]').forEach((btn) => {
@@ -5228,7 +5635,55 @@ function bindMainEvents() {
     state.settingsSharingOpen = settingsSharingDetails.open;
   });
 
-  // 設定画面：プロフィール編集（ニックネーム・丸型プロフィール写真）
+  // 設定画面：プロフィール編集切替・ニックネーム・丸型プロフィール写真＆ドラッグ位置/拡大調整
+  document.getElementById('open-profile-edit-btn')?.addEventListener('click', () => {
+    const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+    state.isEditingProfile = true;
+    state.profileDraftNickname = myProfile.nickname;
+    state.profileDraftAvatar = null;
+    state.profileDraftRemoveAvatar = false;
+    state.profileDraftPosX = myProfile.avatar_pos_x;
+    state.profileDraftPosY = myProfile.avatar_pos_y;
+    state.profileDraftScale = myProfile.avatar_scale;
+    render();
+  });
+  document.getElementById('cancel-profile-edit-btn')?.addEventListener('click', () => {
+    state.isEditingProfile = false;
+    state.profileDraftNickname = null;
+    state.profileDraftAvatar = null;
+    state.profileDraftRemoveAvatar = false;
+    state.profileDraftPosX = null;
+    state.profileDraftPosY = null;
+    state.profileDraftScale = null;
+    render();
+  });
+
+  const openProfileAvatarCrop = () => {
+    const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+    const activeUrl = state.profileDraftAvatar
+      ? state.profileDraftAvatar.dataUrl
+      : state.profileDraftRemoveAvatar
+        ? ''
+        : myProfile.avatarUrl;
+    if (!activeUrl) return;
+    modals.openImageCropDialog({
+      imageUrl: activeUrl,
+      initialPosX: state.profileDraftPosX !== null ? state.profileDraftPosX : myProfile.avatar_pos_x,
+      initialPosY: state.profileDraftPosY !== null ? state.profileDraftPosY : myProfile.avatar_pos_y,
+      initialScale: state.profileDraftScale !== null ? state.profileDraftScale : myProfile.avatar_scale,
+      shape: 'circle',
+      title: 'プロフィールアイコンを調整',
+      onApply: ({ posX, posY, scale }) => {
+        state.profileDraftPosX = posX;
+        state.profileDraftPosY = posY;
+        state.profileDraftScale = scale;
+        render();
+      },
+    });
+  };
+  document.getElementById('profile-avatar-crop-trigger')?.addEventListener('click', openProfileAvatarCrop);
+  document.getElementById('profile-avatar-adjust-btn')?.addEventListener('click', openProfileAvatarCrop);
+
   const profileNicknameInput = document.getElementById('profile-nickname-input');
   profileNicknameInput?.addEventListener('input', () => {
     state.profileDraftNickname = profileNicknameInput.value;
@@ -5244,8 +5699,11 @@ function bindMainEvents() {
       });
       state.profileDraftAvatar = compressed;
       state.profileDraftRemoveAvatar = false;
+      state.profileDraftPosX = 50;
+      state.profileDraftPosY = 50;
+      state.profileDraftScale = 1;
       render();
-      showToast('プロフィール写真を読み込みました。「プロフィールを保存」で反映されます', 'info');
+      showToast('プロフィール写真を読み込みました。写真をタップして位置・拡大を調整できます', 'info');
     } catch (err) {
       showToast(`写真の読み込みに失敗しました: ${err.message}`, 'error');
     } finally {
@@ -5255,6 +5713,9 @@ function bindMainEvents() {
   document.getElementById('profile-avatar-remove-btn')?.addEventListener('click', () => {
     state.profileDraftAvatar = null;
     state.profileDraftRemoveAvatar = true;
+    state.profileDraftPosX = 50;
+    state.profileDraftPosY = 50;
+    state.profileDraftScale = 1;
     render();
   });
   const profileForm = document.getElementById('profile-form');
@@ -5263,6 +5724,9 @@ function bindMainEvents() {
     if (state.isSavingProfile) return;
     const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
     const nextNickname = String(profileNicknameInput?.value || '').trim();
+    const nextPosX = state.profileDraftPosX !== null ? state.profileDraftPosX : myProfile.avatar_pos_x;
+    const nextPosY = state.profileDraftPosY !== null ? state.profileDraftPosY : myProfile.avatar_pos_y;
+    const nextScale = state.profileDraftScale !== null ? state.profileDraftScale : myProfile.avatar_scale;
     state.isSavingProfile = true;
     render();
     try {
@@ -5271,11 +5735,18 @@ function bindMainEvents() {
         newCompressedAvatar: state.profileDraftAvatar,
         removeAvatar: state.profileDraftRemoveAvatar,
         existingAvatarUrl: myProfile.rawAvatarPath,
+        avatar_pos_x: nextPosX,
+        avatar_pos_y: nextPosY,
+        avatar_scale: nextScale,
       });
       upsertById(state.profiles, saved);
+      state.isEditingProfile = false;
       state.profileDraftNickname = null;
       state.profileDraftAvatar = null;
       state.profileDraftRemoveAvatar = false;
+      state.profileDraftPosX = null;
+      state.profileDraftPosY = null;
+      state.profileDraftScale = null;
       state.isSavingProfile = false;
       persistCurrentStateToIndexedDb();
       await hydratePhotoUrls();
@@ -5428,24 +5899,12 @@ function bindMainEvents() {
     render();
   });
 
-  // 設定画面：再同期・エクスポート・デモ初期化・ログアウト
+  // 設定画面：再同期＋キャッシュ更新・エクスポート・デモ初期化・ログアウト
   if (state.activeNav === 'settings') {
     refreshKeyImageCacheStats();
   }
-  document.getElementById('manual-sync-btn')?.addEventListener('click', async () => {
-    if (state.mode === 'supabase' && !repo.isOnline()) {
-      showToast(
-        state.pendingSyncCount > 0
-          ? `オフライン中です（未同期 ${state.pendingSyncCount} 件を端末内に保存中）`
-          : 'オフラインのため端末内キャッシュを表示しています',
-        'warn'
-      );
-      return;
-    }
-    await refreshAllData({ silent: false, announceSynced: true, ensureRealtime: true });
-    if (!state.loadError && state.pendingSyncCount === 0) {
-      showToast('最新データと同期しました', 'success');
-    }
+  document.getElementById('manual-sync-btn')?.addEventListener('click', () => {
+    runFullSyncAndCacheReset();
   });
 
   document.getElementById('export-json-btn')?.addEventListener('click', () => {
@@ -5664,6 +6123,7 @@ function openJoinSharedBikeEditor() {
 async function openTripShareEditor(trip) {
   if (!trip) return;
   const ownerFlag = isTripOwner(trip);
+  const bike = state.bikes.find((b) => String(b.id) === String(trip.bike_id)) || null;
   let info = {
     members: getTripMembersForTrip(trip.id),
     invite: null,
@@ -5682,15 +6142,35 @@ async function openTripShareEditor(trip) {
     showToast(`旅の共有情報の読み込みに失敗しました: ${err.message}`, 'error');
   }
 
+  const directInviteCandidates = ownerFlag ? getDirectInviteCandidatesForTrip(trip) : [];
+
   modals.openTripShareModal({
     trip,
+    bikeName: bike?.name || '',
     isOwner: ownerFlag,
     currentUserId: state.user?.id || '',
     initialMembers: info.members || [],
     initialInvite: info.invite || null,
+    directInviteCandidates,
     tripSharingTableMissing: Boolean(info.missingTable),
     isDemoMode: state.mode !== 'supabase',
     resolveMemberProfile: (uid, email) => getProfileDisplay(uid, email),
+    onDirectInvite: async (targetUserId) => {
+      const res = await repo.inviteUserToTrip(trip.id, targetUserId);
+      const refreshed = await repo.getTripSharingInfo(trip.id, true).catch(() => null);
+      if (refreshed && !refreshed.missingTable) {
+        state.tripMembers = [
+          ...state.tripMembers.filter((m) => String(m.trip_id) !== String(trip.id)),
+          ...(refreshed.members || []),
+        ];
+      }
+      persistCurrentStateToIndexedDb();
+      render();
+      return {
+        ...res,
+        members: refreshed?.members || null,
+      };
+    },
     onCreateInvite: async (tripId) => {
       const created = await repo.createTripInvite(tripId, 168);
       showToast(`旅の招待コード「${created.code}」を発行しました`, 'success');
@@ -5703,7 +6183,8 @@ async function openTripShareEditor(trip) {
     onRemoveMember: async (memberRowId) => {
       await repo.removeTripMember(memberRowId);
       state.tripMembers = state.tripMembers.filter((m) => String(m.id) !== String(memberRowId));
-      showToast('参加メンバーを外しました');
+      persistCurrentStateToIndexedDb();
+      showToast('メンバー・招待を更新しました');
       render();
     },
     onLeaveShare: async (memberRowId) => {
@@ -5786,7 +6267,7 @@ function openVehicleSortEditor(ownershipType = 'owned') {
 async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === tripId);
   if (!latestTrip || !fuelLogId) return null;
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   if (linkedFuels.some((lf) => String(lf.fuel_log_id) === String(fuelLogId))) {
     return latestTrip;
@@ -5797,7 +6278,15 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
   ];
   const updated = await repo.updateTripSpots(
     tripId,
-    combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
+    combineTripMeta({
+      spots,
+      expenses,
+      linkedFuels: nextLinkedFuels,
+      tripOnlyFuels,
+      costOverrides,
+      distanceMeta,
+      coverMeta,
+    }),
     []
   );
   upsertById(state.tripLogs, updated);
@@ -5806,13 +6295,21 @@ async function linkExistingFuelLogToTrip(tripId, fuelLogId) {
 
 async function unlinkOutOfRangeTripFuel(trip, fuelLogId) {
   const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   const nextLinkedFuels = linkedFuels.filter((lf) => String(lf.fuel_log_id) !== String(fuelLogId));
   try {
     const updated = await repo.updateTripSpots(
       latestTrip.id,
-      combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
+      combineTripMeta({
+        spots,
+        expenses,
+        linkedFuels: nextLinkedFuels,
+        tripOnlyFuels,
+        costOverrides,
+        distanceMeta,
+        coverMeta,
+      }),
       []
     );
     upsertById(state.tripLogs, updated);
@@ -5837,7 +6334,8 @@ function openTripFuelLinkEditor(trip) {
     linkedFuelIds: tripStats.linkedFuelIds,
     onSave: async (nextLinkedIds) => {
       const latestTrip = state.tripLogs.find((t) => t.id === trip.id) || trip;
-      const { spots, expenses, tripOnlyFuels, costOverrides, distanceMeta } = splitTripSpotsAndExpenses(latestTrip);
+      const { spots, expenses, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
+        splitTripSpotsAndExpenses(latestTrip);
       const nextLinkedFuels = nextLinkedIds.map((fid) => ({
         id: `link-fuel-${fid}`,
         entry_type: 'linked_fuel',
@@ -5845,7 +6343,15 @@ function openTripFuelLinkEditor(trip) {
       }));
       const updated = await repo.updateTripSpots(
         latestTrip.id,
-        combineTripMeta({ spots, expenses, linkedFuels: nextLinkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
+        combineTripMeta({
+          spots,
+          expenses,
+          linkedFuels: nextLinkedFuels,
+          tripOnlyFuels,
+          costOverrides,
+          distanceMeta,
+          coverMeta,
+        }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -5888,7 +6394,7 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onSave: async (payload, options = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
 
       // 編集中に「給油履歴にも反映する」を ON に切り替えた場合：本体 fuel_logs へ追加し旅専用から移行
@@ -5916,6 +6422,7 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
             tripOnlyFuels: nextTripOnly,
             costOverrides,
             distanceMeta,
+            coverMeta,
           }),
           []
         );
@@ -5950,7 +6457,15 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
       );
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides, distanceMeta }),
+        combineTripMeta({
+          spots,
+          expenses,
+          linkedFuels,
+          tripOnlyFuels: nextTripOnly,
+          costOverrides,
+          distanceMeta,
+          coverMeta,
+        }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -5959,12 +6474,20 @@ function openEditTripOnlyFuelModal(trip, tripFuel) {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextTripOnly = tripOnlyFuels.filter((tf) => String(tf.id) !== String(target.id));
       const updated = await repo.updateTripSpots(
         tripId,
-        combineTripMeta({ spots, expenses, linkedFuels, tripOnlyFuels: nextTripOnly, costOverrides, distanceMeta }),
+        combineTripMeta({
+          spots,
+          expenses,
+          linkedFuels,
+          tripOnlyFuels: nextTripOnly,
+          costOverrides,
+          distanceMeta,
+          coverMeta,
+        }),
         []
       );
       upsertById(state.tripLogs, updated);
@@ -6034,7 +6557,7 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
       // 旅ページから「給油履歴にも反映する」OFF で保存 → この旅専用としてのみ保存
       if (fromTrip && options.syncToFuelHistory === false) {
         const latestTrip = state.tripLogs.find((t) => t.id === fromTrip.id) || fromTrip;
-        const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+        const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
           splitTripSpotsAndExpenses(latestTrip);
         const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
         const newTripFuel = {
@@ -6059,6 +6582,7 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
             tripOnlyFuels: [...tripOnlyFuels, newTripFuel],
             costOverrides,
             distanceMeta,
+            coverMeta,
           }),
           []
         );
@@ -6173,7 +6697,7 @@ async function createTripFromActiveRental() {
   }
 }
 
-function openTripEditor(trip) {
+function openTripEditor(trip, { openCropImmediately = false } = {}) {
   const orderedVehicles = [
     ...getVehiclesByOwnership('owned'),
     ...getVehiclesByOwnership('rental'),
@@ -6198,11 +6722,28 @@ function openTripEditor(trip) {
     orderedVehicles[0]?.id ||
     '';
 
+  const parsedMeta = trip ? splitTripSpotsAndExpenses(trip) : null;
+  const existingCoverPath = parsedMeta?.coverMeta?.photo_path || '';
+  const existingCoverUrl = existingCoverPath
+    ? getKeyCachedPhotoUrl(existingCoverPath) || getResolvedPhotoUrl(existingCoverPath)
+    : '';
+  const timelinePhotos = (parsedMeta?.spots || [])
+    .filter((s) => Boolean((s?.photo_path || '').trim()))
+    .map((s) => ({
+      photo_path: s.photo_path.trim(),
+      url: getResolvedPhotoUrl(s.photo_path) || getKeyCachedPhotoUrl(s.photo_path),
+      label: s.place_name || s.memo || 'タイムライン写真',
+    }))
+    .filter((p) => Boolean(p.url));
+
   modals.openTripModal({
     bikes: orderedVehicles,
     defaultBikeId,
     trip,
     isOwner: trip ? isTripOwner(trip) : true,
+    existingCoverUrl,
+    timelinePhotos,
+    openCropImmediately,
     getOdoCandidates: (bikeId, targetDate, mode) => {
       const b = state.bikes.find((item) => item.id === bikeId);
       return buildOdoCandidatesForBike({
@@ -6214,7 +6755,7 @@ function openTripEditor(trip) {
         mode,
       });
     },
-    onSave: async (payload) => {
+    onSave: async (payload, coverOptions = {}) => {
       const targetBike = state.bikes.find((b) => b.id === payload.bike_id);
       const prevLatestOdo = targetBike
         ? calculateBikeStats(targetBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs).latestOdometer
@@ -6222,10 +6763,15 @@ function openTripEditor(trip) {
 
       let savedTrip;
       if (trip) {
-        savedTrip = await repo.updateTripLog(trip.id, payload);
+        savedTrip = await repo.updateTripLog(trip.id, payload, {
+          deferredCoverPhoto: coverOptions.deferredCoverPhoto || null,
+          removedCoverPath: coverOptions.removedCoverPath || '',
+        });
         upsertById(state.tripLogs, savedTrip);
       } else {
-        savedTrip = await repo.createTripLog(payload);
+        savedTrip = await repo.createTripLog(payload, {
+          deferredCoverPhoto: coverOptions.deferredCoverPhoto || null,
+        });
         upsertById(state.tripLogs, savedTrip);
         state.activeTripId = savedTrip.id;
       }
@@ -6285,7 +6831,7 @@ async function clearTripCostOverride(tripId, expenseType = 'toll') {
   const isFuel = expenseType === 'fuel';
   const isParking = expenseType === 'parking';
   const isRental = expenseType === 'rental';
-  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+  const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
     splitTripSpotsAndExpenses(latestTrip);
   const nextOverrides = costOverrides.filter((ov) => ov.cost_type !== expenseType);
 
@@ -6310,6 +6856,7 @@ async function clearTripCostOverride(tripId, expenseType = 'toll') {
         tripOnlyFuels,
         costOverrides: nextOverrides,
         distanceMeta,
+        coverMeta,
       }),
       patchColumns
     );
@@ -6384,7 +6931,7 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
       }
 
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       // 個別明細（expenses）は一切消さず保留のまま保持し、cost_override のみ更新して優先させる
       const nextOverrides = [
@@ -6412,6 +6959,7 @@ function openTripCostTotalEditor(trip, expenseType = 'toll') {
           tripOnlyFuels,
           costOverrides: nextOverrides,
           distanceMeta,
+          coverMeta,
         }),
         patchColumns
       );
@@ -6434,7 +6982,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
     defaultType,
     onSave: async (item) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       let nextExpenses = [...expenses];
       const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
@@ -6508,6 +7056,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
           tripOnlyFuels,
           costOverrides,
           distanceMeta,
+          coverMeta,
         }),
         patchColumns
       );
@@ -6528,7 +7077,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta } =
+      const { spots, expenses, linkedFuels, tripOnlyFuels, costOverrides, costOverrideMap, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextExpenses = expenses.filter((ex) => String(ex.id) !== String(target.id));
       const targetType = target.expense_type === 'parking' ? 'parking' : 'toll';
@@ -6550,6 +7099,7 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
           tripOnlyFuels,
           costOverrides,
           distanceMeta,
+          coverMeta,
         }),
         patchColumns
       );
@@ -6570,7 +7120,7 @@ function openTripSpotEditor(trip, spot) {
     existingPhotoUrl,
     onSave: async (item, photoOptions = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const removedPaths = [];
       const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
@@ -6601,11 +7151,11 @@ function openTripSpotEditor(trip, spot) {
               throw uploadErr;
             }
           }
-          if (photoOptions.existingPhotoPath) {
+          if (photoOptions.existingPhotoPath && photoOptions.existingPhotoPath !== coverMeta?.photo_path) {
             removedPaths.push(photoOptions.existingPhotoPath);
           }
         } else if (photoOptions.removeExistingPhoto) {
-          if (photoOptions.existingPhotoPath) {
+          if (photoOptions.existingPhotoPath && photoOptions.existingPhotoPath !== coverMeta?.photo_path) {
             removedPaths.push(photoOptions.existingPhotoPath);
           }
           nextPhotoPath = '';
@@ -6675,7 +7225,7 @@ function openTripSpotEditor(trip, spot) {
         }
       }
 
-      // 費用明細・期間外給油連携・旅専用給油・手入力上書き・手動走行距離をすべて保持して保存
+      // 費用明細・期間外給油連携・旅専用給油・手入力上書き・手動走行距離・カバー画像をすべて保持して保存
       const hasDeferredPhotos = Object.keys(deferredSpotPhotos).length > 0;
       const updated = await repo.updateTripSpots(
         tripId,
@@ -6686,6 +7236,7 @@ function openTripSpotEditor(trip, spot) {
           tripOnlyFuels,
           costOverrides,
           distanceMeta,
+          coverMeta,
         }),
         removedPaths,
         {
@@ -6713,10 +7264,11 @@ function openTripSpotEditor(trip, spot) {
     },
     onDelete: async (target) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
-      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+      const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextSpots = list.filter((s) => String(s.id) !== String(target.id));
-      const removed = target.photo_path ? [target.photo_path] : [];
+      const removed =
+        target.photo_path && target.photo_path !== coverMeta?.photo_path ? [target.photo_path] : [];
       const updated = await repo.updateTripSpots(
         tripId,
         combineTripMeta({
@@ -6726,6 +7278,7 @@ function openTripSpotEditor(trip, spot) {
           tripOnlyFuels,
           costOverrides,
           distanceMeta,
+          coverMeta,
         }),
         removed
       );
@@ -6737,7 +7290,7 @@ function openTripSpotEditor(trip, spot) {
 }
 
 async function moveTripSpot(trip, index, direction) {
-  const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta } =
+  const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
     splitTripSpotsAndExpenses(trip);
   const nextIndex = index + direction;
   if (nextIndex < 0 || nextIndex >= list.length) return;
@@ -6746,7 +7299,15 @@ async function moveTripSpot(trip, index, direction) {
   try {
     const updated = await repo.updateTripSpots(
       trip.id,
-      combineTripMeta({ spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta }),
+      combineTripMeta({
+        spots: list,
+        expenses,
+        linkedFuels,
+        tripOnlyFuels,
+        costOverrides,
+        distanceMeta,
+        coverMeta,
+      }),
       []
     );
     upsertById(state.tripLogs, updated);

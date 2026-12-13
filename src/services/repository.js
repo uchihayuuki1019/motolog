@@ -780,9 +780,22 @@ function normalizeTripSpots(list) {
   const seenLinkedFuelIds = new Set();
   const costOverrideByType = new Map();
   let distanceMeta = null;
+  let coverMeta = null;
   for (const item of src) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'distance_meta') {
+    if (item.entry_type === 'cover_meta') {
+      const photoPath = String(item.photo_path || '').trim();
+      if (photoPath) {
+        coverMeta = {
+          id: String(item.id || 'trip-cover-meta'),
+          entry_type: 'cover_meta',
+          photo_path: photoPath,
+          pos_x: Math.max(0, Math.min(100, Math.round(Number(item.pos_x ?? 50)))),
+          pos_y: Math.max(0, Math.min(100, Math.round(Number(item.pos_y ?? 50)))),
+          scale: Math.max(1, Math.min(2.5, Number(item.scale ?? 1) || 1)),
+        };
+      }
+    } else if (item.entry_type === 'distance_meta') {
       const distRaw = item.distance_km;
       if (distRaw !== '' && distRaw != null && Number.isFinite(Number(distRaw))) {
         distanceMeta = {
@@ -885,6 +898,9 @@ function normalizeTripSpots(list) {
   }
   if (distanceMeta) {
     result.push(distanceMeta);
+  }
+  if (coverMeta) {
+    result.push(coverMeta);
   }
   return result;
 }
@@ -1007,6 +1023,32 @@ function isMissingTripSharingTableError(error) {
       code === '42883' ||
       code === 'PGRST202' ||
       code === 'PGRST205' ||
+      /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+function isMissingTripDirectInviteError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /invite_user_to_trip|respond_trip_invitation|trip_members.*status|column .*status/i.test(msg) &&
+    (code === '42P01' ||
+      code === '42703' ||
+      code === '42883' ||
+      code === 'PGRST202' ||
+      code === 'PGRST204' ||
+      code === 'PGRST205' ||
+      /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+function isMissingAvatarCropColumnError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /avatar_pos_x|avatar_pos_y|avatar_scale/i.test(msg) &&
+    (code === '42703' ||
+      code === 'PGRST204' ||
       /does not exist|schema cache|Could not find/i.test(msg))
   );
 }
@@ -2383,7 +2425,60 @@ export class MotoRepository {
   }
 
   // --- Trip Logs（旅・ツーリングログ） ---
-  async createTripLog(input, { fromQueue = false, forcedId = null } = {}) {
+  async uploadTripCoverPhoto(bikeId, tripId, compressedPhoto) {
+    if (!compressedPhoto) return '';
+    if (!this.isSupabase()) {
+      return compressedPhoto.dataUrl;
+    }
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのためカバー写真をアップロードできません');
+    }
+    const path = `${this.user.id}/${bikeId || 'trip'}/trips/${tripId}/cover_${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}.jpg`;
+
+    const { error } = await client.storage
+      .from(APP_CONFIG.STORAGE_BUCKET)
+      .upload(path, compressedPhoto.blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (error) {
+      throw new Error(`旅のカバー写真のアップロードに失敗しました: ${error.message}`);
+    }
+    return path;
+  }
+
+  _replaceTripCoverPath(spots, nextPhotoPath) {
+    const normalized = normalizeTripSpots(spots);
+    let replaced = false;
+    const mapped = normalized.map((item) => {
+      if (item.entry_type === 'cover_meta') {
+        replaced = true;
+        return { ...item, photo_path: nextPhotoPath };
+      }
+      return item;
+    });
+    if (!replaced && nextPhotoPath) {
+      mapped.push({
+        id: 'trip-cover-meta',
+        entry_type: 'cover_meta',
+        photo_path: nextPhotoPath,
+        pos_x: 50,
+        pos_y: 50,
+        scale: 1,
+      });
+    }
+    return mapped;
+  }
+
+  async createTripLog(
+    input,
+    { fromQueue = false, forcedId = null, deferredCoverPhoto = null } = {}
+  ) {
     const tripId = forcedId || input?.id || generateId();
     const payload = {
       id: tripId,
@@ -2391,6 +2486,14 @@ export class MotoRepository {
     };
 
     if (!this.isSupabase()) {
+      if (deferredCoverPhoto) {
+        const dataUrl = await this.uploadTripCoverPhoto(
+          payload.bike_id || 'trip',
+          tripId,
+          deferredCoverPhoto
+        );
+        payload.spots = this._replaceTripCoverPath(payload.spots, dataUrl);
+      }
       const db = readDemoDb();
       if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
       const record = {
@@ -2407,14 +2510,21 @@ export class MotoRepository {
 
     const queueFallback = async () => {
       const nowIso = new Date().toISOString();
+      const localSpots = deferredCoverPhoto?.dataUrl
+        ? this._replaceTripCoverPath(payload.spots, deferredCoverPhoto.dataUrl)
+        : payload.spots;
       if (!fromQueue) {
         await this._queueOfflineOp('createTripLog', {
           entityId: tripId,
           payload: { ...input, id: tripId },
+          options: {
+            deferredCoverPhoto: serializePhotoForOutbox(deferredCoverPhoto),
+          },
         });
       }
       return {
         ...payload,
+        spots: localSpots,
         user_id: this.user.id,
         created_at: nowIso,
         updated_at: nowIso,
@@ -2428,26 +2538,55 @@ export class MotoRepository {
       return queueFallback();
     }
 
+    let uploadedCoverPath = '';
     try {
+      let spotsToSave = payload.spots;
+      if (deferredCoverPhoto?.blob) {
+        uploadedCoverPath = await this.uploadTripCoverPhoto(
+          payload.bike_id || 'trip',
+          tripId,
+          deferredCoverPhoto
+        );
+        spotsToSave = this._replaceTripCoverPath(spotsToSave, uploadedCoverPath);
+      }
+      const writePayload = { ...payload, spots: spotsToSave, user_id: this.user.id };
       const query = fromQueue
-        ? client.from('trip_logs').upsert({ ...payload, user_id: this.user.id }, { onConflict: 'id' }).select().single()
-        : client.from('trip_logs').insert({ ...payload, user_id: this.user.id }).select().single();
+        ? client.from('trip_logs').upsert(writePayload, { onConflict: 'id' }).select().single()
+        : client.from('trip_logs').insert(writePayload).select().single();
       const { data, error } = await query;
       if (error) {
+        if (uploadedCoverPath && !uploadedCoverPath.startsWith('data:')) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedCoverPath]).catch(() => {});
+        }
         if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
         throw error;
       }
       return data;
     } catch (err) {
+      if (uploadedCoverPath && !uploadedCoverPath.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedCoverPath]).catch(() => {});
+      }
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       throw err;
     }
   }
 
-  async updateTripLog(id, input, { fromQueue = false } = {}) {
+  async updateTripLog(
+    id,
+    input,
+    { fromQueue = false, deferredCoverPhoto = null, removedCoverPath = '' } = {}
+  ) {
     const payload = buildTripPayload(input);
 
     if (!this.isSupabase()) {
+      if (deferredCoverPhoto) {
+        const dataUrl = await this.uploadTripCoverPhoto(
+          payload.bike_id || 'trip',
+          id,
+          deferredCoverPhoto
+        );
+        payload.spots = this._replaceTripCoverPath(payload.spots, dataUrl);
+      }
       const db = readDemoDb();
       if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
       const idx = db.trip_logs.findIndex((t) => t.id === id);
@@ -2463,12 +2602,26 @@ export class MotoRepository {
     }
 
     const queueFallback = async () => {
+      const localSpots = deferredCoverPhoto?.dataUrl
+        ? this._replaceTripCoverPath(payload.spots, deferredCoverPhoto.dataUrl)
+        : payload.spots;
       if (!fromQueue) {
-        await this._queueOfflineOp('updateTripLog', { entityId: id, payload: input });
+        await this._queueOfflineOp('updateTripLog', {
+          entityId: id,
+          payload: input,
+          options: {
+            deferredCoverPhoto: serializePhotoForOutbox(deferredCoverPhoto),
+            removedCoverPath:
+              typeof removedCoverPath === 'string' && !removedCoverPath.startsWith('data:')
+                ? removedCoverPath
+                : '',
+          },
+        });
       }
       return {
         id,
         ...payload,
+        spots: localSpots,
         updated_at: new Date().toISOString(),
         _offlineQueued: true,
       };
@@ -2480,19 +2633,48 @@ export class MotoRepository {
       return queueFallback();
     }
 
+    let uploadedCoverPath = '';
     try {
+      let spotsToSave = payload.spots;
+      if (deferredCoverPhoto?.blob) {
+        uploadedCoverPath = await this.uploadTripCoverPhoto(
+          payload.bike_id || 'trip',
+          id,
+          deferredCoverPhoto
+        );
+        spotsToSave = this._replaceTripCoverPath(spotsToSave, uploadedCoverPath);
+      }
+      const writePayload = { ...payload, spots: spotsToSave };
       const { data, error } = await client
         .from('trip_logs')
-        .update(payload)
+        .update(writePayload)
         .eq('id', id)
         .select()
         .single();
       if (error) {
+        if (uploadedCoverPath && !uploadedCoverPath.startsWith('data:')) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedCoverPath]).catch(() => {});
+        }
         if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
         throw error;
       }
+
+      if (
+        removedCoverPath &&
+        typeof removedCoverPath === 'string' &&
+        !removedCoverPath.startsWith('data:') &&
+        !removedCoverPath.startsWith('http')
+      ) {
+        const stillReferenced = spotsToSave.some((item) => item?.photo_path === removedCoverPath);
+        if (!stillReferenced) {
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([removedCoverPath]).catch(() => {});
+        }
+      }
       return data;
     } catch (err) {
+      if (uploadedCoverPath && !uploadedCoverPath.startsWith('data:')) {
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedCoverPath]).catch(() => {});
+      }
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       throw err;
     }
@@ -2819,9 +3001,16 @@ export class MotoRepository {
     }
 
     try {
-      const paths = normalizeTripSpots(trip.spots)
-        .map((s) => s.photo_path)
-        .filter((p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http'));
+      const paths = [
+        ...new Set(
+          normalizeTripSpots(trip.spots)
+            .map((s) => s.photo_path)
+            .filter(
+              (p) =>
+                typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')
+            )
+        ),
+      ];
 
       const { error } = await client.from('trip_logs').delete().eq('id', trip.id);
       if (error) {
@@ -3096,10 +3285,16 @@ export class MotoRepository {
       newCompressedAvatar = null,
       removeAvatar = false,
       existingAvatarUrl = '',
+      avatar_pos_x = 50,
+      avatar_pos_y = 50,
+      avatar_scale = 1,
     } = {},
     { fromQueue = false } = {}
   ) {
     const cleanNickname = String(nickname || '').trim().slice(0, 40);
+    const posX = Math.max(0, Math.min(100, Math.round(Number(avatar_pos_x ?? 50))));
+    const posY = Math.max(0, Math.min(100, Math.round(Number(avatar_pos_y ?? 50))));
+    const scale = Math.max(1, Math.min(2.5, Number(avatar_scale ?? 1) || 1));
 
     if (!this.isSupabase()) {
       let nextAvatarUrl = String(existingAvatarUrl || '').trim();
@@ -3117,6 +3312,9 @@ export class MotoRepository {
         id: userId,
         nickname: cleanNickname,
         avatar_url: nextAvatarUrl,
+        avatar_pos_x: posX,
+        avatar_pos_y: posY,
+        avatar_scale: scale,
         email: 'demo@motolog.local',
         created_at: idx >= 0 ? db.profiles[idx].created_at : nowIso,
         updated_at: nowIso,
@@ -3143,6 +3341,9 @@ export class MotoRepository {
             existingAvatarUrl: String(existingAvatarUrl || '').startsWith('data:')
               ? ''
               : String(existingAvatarUrl || '').trim(),
+            avatar_pos_x: posX,
+            avatar_pos_y: posY,
+            avatar_scale: scale,
           },
           options: {
             newCompressedAvatar: serializePhotoForOutbox(newCompressedAvatar),
@@ -3153,6 +3354,9 @@ export class MotoRepository {
         id: this.user.id,
         nickname: cleanNickname,
         avatar_url: localAvatar,
+        avatar_pos_x: posX,
+        avatar_pos_y: posY,
+        avatar_scale: scale,
         email: String(this.user.email || '').trim(),
         updated_at: new Date().toISOString(),
         _offlineQueued: true,
@@ -3182,14 +3386,30 @@ export class MotoRepository {
         id: this.user.id,
         nickname: cleanNickname,
         avatar_url: nextAvatarUrl.startsWith('data:') ? '' : nextAvatarUrl,
+        avatar_pos_x: posX,
+        avatar_pos_y: posY,
+        avatar_scale: scale,
         email: String(this.user.email || '').trim(),
       };
 
-      const { data, error } = await client
+      let { data, error } = await client
         .from('profiles')
         .upsert(payload, { onConflict: 'id' })
         .select()
         .single();
+
+      if (error && isMissingAvatarCropColumnError(error)) {
+        const { avatar_pos_x: _x, avatar_pos_y: _y, avatar_scale: _s, ...legacyPayload } = payload;
+        const retry = await client
+          .from('profiles')
+          .upsert(legacyPayload, { onConflict: 'id' })
+          .select()
+          .single();
+        data = retry.data
+          ? { ...retry.data, avatar_pos_x: posX, avatar_pos_y: posY, avatar_scale: scale }
+          : null;
+        error = retry.error;
+      }
 
       if (error) {
         if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
@@ -3212,7 +3432,12 @@ export class MotoRepository {
       ) {
         await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingAvatarUrl]).catch(() => {});
       }
-      return data;
+      return {
+        ...data,
+        avatar_pos_x: data?.avatar_pos_x ?? posX,
+        avatar_pos_y: data?.avatar_pos_y ?? posY,
+        avatar_scale: data?.avatar_scale ?? scale,
+      };
     } catch (err) {
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       if (uploadedAvatarPath && !uploadedAvatarPath.startsWith('data:')) {
@@ -3362,9 +3587,90 @@ export class MotoRepository {
     return data;
   }
 
-  /**
-   * オフライン未同期キュー（outbox）を FIFO 順で Supabase へ自動送信する
-   */
+  async inviteUserToTrip(tripId, targetUserId) {
+    if (!tripId || !targetUserId) {
+      throw new Error('招待先のユーザー情報が不正です');
+    }
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_members)) db.trip_members = [];
+      const existing = db.trip_members.find(
+        (m) => String(m.trip_id) === String(tripId) && String(m.user_id) === String(targetUserId)
+      );
+      if (existing) {
+        return {
+          status: existing.status === 'pending' ? 'already_invited' : 'already_member',
+          trip_id: tripId,
+        };
+      }
+      const next = {
+        id: generateId(),
+        trip_id: tripId,
+        user_id: targetUserId,
+        user_email: '',
+        role: 'editor',
+        status: 'pending',
+        invited_by: 'demo-user',
+        created_at: new Date().toISOString(),
+      };
+      db.trip_members.push(next);
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_members');
+      return { status: 'invited', trip_id: tripId, member_id: next.id };
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('invite_user_to_trip', {
+      p_trip_id: tripId,
+      p_target_user_id: targetUserId,
+    });
+    if (error) {
+      if (isMissingTripDirectInviteError(error) || isMissingTripSharingTableError(error)) {
+        throw new Error(
+          'ダイレクト招待機能のデータベース設定が未適用です。Supabase の SQL Editor で add_trip_direct_invites_and_avatar_crop.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  async respondTripInvitation(tripId, accept = true) {
+    if (!tripId) throw new Error('対象の旅が見つかりません');
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_members)) db.trip_members = [];
+      if (accept) {
+        db.trip_members = db.trip_members.map((m) =>
+          String(m.trip_id) === String(tripId) && String(m.user_id) === 'demo-user'
+            ? { ...m, status: 'accepted' }
+            : m
+        );
+      } else {
+        db.trip_members = db.trip_members.filter(
+          (m) => !(String(m.trip_id) === String(tripId) && String(m.user_id) === 'demo-user')
+        );
+      }
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_members');
+      return { status: accept ? 'accepted' : 'declined', trip_id: tripId };
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('respond_trip_invitation', {
+      p_trip_id: tripId,
+      p_accept: Boolean(accept),
+    });
+    if (error) {
+      if (isMissingTripDirectInviteError(error) || isMissingTripSharingTableError(error)) {
+        throw new Error(
+          '旅招待への返答機能のデータベース設定が未適用です。Supabase の SQL Editor で add_trip_direct_invites_and_avatar_crop.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
   async flushOfflineQueue() {
     if (!this.isSupabase()) {
       return { synced: 0, remaining: 0, failed: 0, skipped: true };
@@ -3469,9 +3775,14 @@ export class MotoRepository {
         return this.createTripLog(payload || {}, {
           fromQueue: true,
           forcedId: entityId || payload?.id,
+          deferredCoverPhoto: options?.deferredCoverPhoto || null,
         });
       case 'updateTripLog':
-        return this.updateTripLog(entityId, payload || {}, { fromQueue: true });
+        return this.updateTripLog(entityId, payload || {}, {
+          fromQueue: true,
+          deferredCoverPhoto: options?.deferredCoverPhoto || null,
+          removedCoverPath: options?.removedCoverPath || '',
+        });
       case 'updateTripSpots':
         return this.updateTripSpots(
           entityId,

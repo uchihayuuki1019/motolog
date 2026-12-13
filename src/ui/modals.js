@@ -18,13 +18,15 @@ import {
   escapeHtml,
   formatCurrency,
   formatNumber,
+  getAvatarImageStyle,
   getCurrencyMeta,
   getFuelTypePlaceholderByCurrency,
   getFuelTypePresetsByCurrency,
+  getImageCropStyle,
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=39';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=40';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -32,7 +34,7 @@ function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const avatarUrl = String(profile?.avatarUrl || '').trim();
   const initial = String(profile?.initial || name.slice(0, 1) || '?').toUpperCase();
   if (avatarUrl) {
-    return `<span class="user-avatar ${sizeClass}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" /></span>`;
+    return `<span class="user-avatar ${sizeClass}"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" style="${getAvatarImageStyle(profile)}" /></span>`;
   }
   return `<span class="user-avatar ${sizeClass} is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
@@ -474,14 +476,34 @@ export class ModalManager {
   }
 
   /**
-   * カバー写真の表示範囲・拡大縮小を専用ポップアップウィンドウで調整する
+   * カバー写真・プロフィールアイコンの表示範囲・拡大縮小を専用ポップアップウィンドウで調整する
    * - 背面モーダルのスワイプダウン終了とは完全に分離し誤操作を防止
    * - iPhone / Android 共通の2本指ピンチ拡大縮小＋1本指ドラッグ＋下部ズームバー＋PCマウス/ホイール対応
+   * - shape: 'rect'（カバー画像） | 'circle'（プロフィールアイコン丸型）
    */
-  _openCoverCropDialog({ imageUrl, initialPosX = 50, initialPosY = 50, initialScale = 1, onApply }) {
+  _openCoverCropDialog(options) {
+    return this.openImageCropDialog(options);
+  }
+
+  openImageCropDialog({
+    imageUrl,
+    initialPosX = 50,
+    initialPosY = 50,
+    initialScale = 1,
+    shape = 'rect',
+    title = '',
+    subtitle = '',
+    onApply,
+  }) {
     if (!imageUrl) return;
     this._cleanupCoverCrop?.();
     this._cleanupCoverCrop = null;
+
+    const isCircle = shape === 'circle';
+    const dialogTitle =
+      title || (isCircle ? 'プロフィール写真の表示範囲を調整' : 'カバー写真の表示範囲を調整');
+    const dialogSub =
+      subtitle || '1本指で位置移動・2本指ピンチまたは下のバーで拡大縮小';
 
     const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
     let draftPosX = clamp(Number(initialPosX ?? 50), 0, 100);
@@ -492,22 +514,25 @@ export class ModalManager {
     overlay.className = 'cover-crop-overlay';
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'カバー写真の表示範囲を調整');
+    overlay.setAttribute('aria-label', dialogTitle);
     overlay.innerHTML = `
       <div class="cover-crop-backdrop" data-crop-cancel></div>
       <div class="cover-crop-dialog">
         <div class="cover-crop-header">
           <div>
-            <h3 class="cover-crop-title">カバー写真の表示範囲を調整</h3>
-            <p class="cover-crop-sub">1本指で位置移動・2本指ピンチまたは下のバーで拡大縮小</p>
+            <h3 class="cover-crop-title">${escapeHtml(dialogTitle)}</h3>
+            <p class="cover-crop-sub">${escapeHtml(dialogSub)}</p>
           </div>
           <button type="button" class="icon-btn" data-crop-cancel aria-label="閉じる">✕</button>
         </div>
         <div class="cover-crop-body">
-          <div class="cover-crop-stage" id="cover-crop-stage">
-            <img class="cover-crop-img" id="cover-crop-img" src="${escapeHtml(imageUrl)}" alt="カバー画像調整プレビュー" draggable="false" />
-            <div class="cover-preview-scrim"></div>
-            <div class="cover-crop-grid" aria-hidden="true"></div>
+          <div class="cover-crop-stage ${isCircle ? 'is-circle' : ''}" id="cover-crop-stage">
+            <img class="cover-crop-img" id="cover-crop-img" src="${escapeHtml(imageUrl)}" alt="画像調整プレビュー" draggable="false" />
+            ${
+              isCircle
+                ? '<div class="cover-crop-circle-mask" aria-hidden="true"></div>'
+                : '<div class="cover-preview-scrim"></div><div class="cover-crop-grid" aria-hidden="true"></div>'
+            }
             <span class="cover-crop-stage-badge" id="cover-crop-scale-badge">1.00×</span>
           </div>
           <div class="cover-crop-controls">
@@ -3515,6 +3540,9 @@ export class ModalManager {
     defaultBikeId = '',
     trip = null,
     isOwner = true,
+    existingCoverUrl = '',
+    timelinePhotos = [],
+    openCropImmediately = false,
     getOdoCandidates = null,
     onSave,
     onDelete,
@@ -3535,6 +3563,17 @@ export class ModalManager {
       : initialRental?.end_date || '';
     const existingTripMeta = trip ? splitTripSpotsAndExpenses(trip) : null;
     const existingManualDistance = existingTripMeta?.manualDistance ?? null;
+    const existingCoverMeta = existingTripMeta?.coverMeta || null;
+    const initialCoverPath = existingCoverMeta?.photo_path || '';
+    let selectedExistingPath = initialCoverPath;
+    let selectedExistingUrl =
+      existingCoverUrl || (initialCoverPath.startsWith('data:') ? initialCoverPath : '');
+    let newCompressedCover = null;
+    let removeCover = false;
+    let coverPosX = Number(existingCoverMeta?.pos_x ?? 50);
+    let coverPosY = Number(existingCoverMeta?.pos_y ?? 50);
+    let coverScale = Math.max(1, Math.min(2.5, Number(existingCoverMeta?.scale ?? 1) || 1));
+    let isCoverCompressing = false;
     let distanceMode =
       isEdit &&
       existingManualDistance != null &&
@@ -3561,9 +3600,46 @@ export class ModalManager {
 
     this._openShell({
       title: isEdit ? '旅・お出かけ記録を編集' : '新しい旅・お出かけを記録',
-      subtitle: '高速・駐車代や思い出の写真は詳細ページで記録・共有できます',
+      subtitle: 'カバー画像・距離・ルート・総括メモを編集できます',
       bodyHtml: `
         <form id="trip-form" class="form-stack">
+          <!-- 旅のカバー画像（任意・一番上） -->
+          <div class="field" id="trip-cover-field">
+            <label>カバー画像（任意）</label>
+            <div class="cover-preview-slot" id="trip-cover-preview"></div>
+            <div class="photo-picker-row">
+              <label class="photo-picker-btn" for="trip-cover-library">
+                <span>🖼️ 写真を選択</span>
+                <input id="trip-cover-library" type="file" accept="image/*" hidden />
+              </label>
+              <label class="photo-picker-btn" for="trip-cover-camera">
+                <span>📷 カメラで撮影</span>
+                <input id="trip-cover-camera" type="file" accept="image/*" capture="environment" hidden />
+              </label>
+            </div>
+            ${
+              Array.isArray(timelinePhotos) && timelinePhotos.length > 0
+                ? `
+              <div class="trip-cover-timeline-picker">
+                <span class="trip-cover-timeline-label">タイムラインの写真からカバーに選ぶ</span>
+                <div class="trip-cover-timeline-strip" id="trip-cover-timeline-strip">
+                  ${timelinePhotos
+                    .map(
+                      (p, idx) => `
+                    <button type="button" class="trip-cover-timeline-thumb" data-pick-timeline-cover="${idx}" title="${escapeHtml(p.label || '写真を選択')}">
+                      <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.label || 'タイムライン写真')}" loading="lazy" />
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+            <div class="compression-status" id="trip-cover-compress-status" hidden></div>
+          </div>
+
           <div class="field">
             <label for="trip-title">タイトル <span class="req">*</span></label>
             <input id="trip-title" name="title" type="text" required maxlength="80"
@@ -3666,6 +3742,10 @@ export class ModalManager {
       `,
       onMount: (root) => {
         const form = root.querySelector('#trip-form');
+        const coverPreviewSlot = root.querySelector('#trip-cover-preview');
+        const coverLibraryInput = root.querySelector('#trip-cover-library');
+        const coverCameraInput = root.querySelector('#trip-cover-camera');
+        const coverStatusEl = root.querySelector('#trip-cover-compress-status');
         const bikeSelect = root.querySelector('#trip-bike-id');
         const startDateEl = root.querySelector('#trip-start-date');
         const endDateEl = root.querySelector('#trip-end-date');
@@ -3681,6 +3761,177 @@ export class ModalManager {
         const distPreviewEl = root.querySelector('#trip-distance-preview');
         const errEl = root.querySelector('#trip-form-error');
         const submitBtn = root.querySelector('#trip-submit-btn');
+
+        const openTripCoverAdjust = (activeUrl) => {
+          if (!activeUrl) return;
+          this.openImageCropDialog({
+            imageUrl: activeUrl,
+            initialPosX: coverPosX,
+            initialPosY: coverPosY,
+            initialScale: coverScale,
+            shape: 'rect',
+            title: '旅カバー写真の表示範囲を調整',
+            onApply: ({ posX: nextX, posY: nextY, scale: nextScale }) => {
+              coverPosX = nextX;
+              coverPosY = nextY;
+              coverScale = nextScale;
+              renderTripCoverPreview();
+            },
+          });
+        };
+
+        const syncTimelineThumbSelection = () => {
+          root.querySelectorAll('[data-pick-timeline-cover]').forEach((btn) => {
+            const idx = Number(btn.getAttribute('data-pick-timeline-cover'));
+            const item = timelinePhotos[idx];
+            const isActive =
+              !newCompressedCover &&
+              !removeCover &&
+              Boolean(item?.photo_path && item.photo_path === selectedExistingPath);
+            btn.classList.toggle('is-active', isActive);
+          });
+        };
+
+        const renderTripCoverPreview = () => {
+          const activeUrl = newCompressedCover
+            ? newCompressedCover.dataUrl
+            : !removeCover && selectedExistingPath
+              ? selectedExistingUrl ||
+                (selectedExistingPath.startsWith('data:') ? selectedExistingPath : '')
+              : '';
+          const hasCover = Boolean(newCompressedCover || (!removeCover && selectedExistingPath));
+
+          if (!hasCover) {
+            coverPreviewSlot.innerHTML = `
+              <div class="cover-preview-empty">
+                <span>🖼️ 旅のカバー画像未設定（設定すると詳細ヒーロー＆一覧カードに表示）</span>
+              </div>
+            `;
+            syncTimelineThumbSelection();
+            return;
+          }
+
+          const badgeHtml = newCompressedCover
+            ? `<span class="photo-badge is-compressed">${newCompressedCover.width}×${newCompressedCover.height}</span><span class="cover-preview-size">${formatBytes(newCompressedCover.originalSize)} → ${formatBytes(newCompressedCover.compressedSize)}</span>`
+            : `<span class="photo-badge">設定中のカバー画像</span>`;
+          const scaleLabel = coverScale > 1.01 ? ` (${coverScale.toFixed(2)}×)` : '';
+
+          coverPreviewSlot.innerHTML = `
+            <div class="cover-editor-wrap">
+              <div class="cover-preview-box is-tappable" id="trip-cover-preview-trigger" role="button" tabindex="0" aria-label="旅カバー写真の表示範囲と拡大率を調整">
+                ${
+                  activeUrl
+                    ? `<img class="cover-preview-img" src="${escapeHtml(activeUrl)}" alt="旅カバー画像プレビュー" style="${getImageCropStyle(coverPosX, coverPosY, coverScale)}" draggable="false" />`
+                    : '<div class="cover-preview-empty">保存済み画像を読み込み中...</div>'
+                }
+                <div class="cover-preview-scrim"></div>
+                <span class="cover-drag-hint">✂️ タップして位置・拡大を調整${scaleLabel}</span>
+                <div class="cover-preview-overlay">${badgeHtml}</div>
+                <button type="button" class="photo-remove-btn" id="trip-remove-cover-btn" aria-label="カバー写真を外す">✕</button>
+              </div>
+            </div>
+          `;
+
+          coverPreviewSlot
+            .querySelector('#trip-remove-cover-btn')
+            ?.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (newCompressedCover) {
+                newCompressedCover = null;
+                if (coverStatusEl) coverStatusEl.hidden = true;
+              } else if (selectedExistingPath) {
+                removeCover = true;
+                selectedExistingPath = '';
+                selectedExistingUrl = '';
+              }
+              coverPosX = 50;
+              coverPosY = 50;
+              coverScale = 1;
+              renderTripCoverPreview();
+            });
+
+          const trigger = coverPreviewSlot.querySelector('#trip-cover-preview-trigger');
+          if (trigger && activeUrl) {
+            trigger.addEventListener('click', (e) => {
+              if (e.target.closest('button')) return;
+              openTripCoverAdjust(activeUrl);
+            });
+            trigger.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openTripCoverAdjust(activeUrl);
+              }
+            });
+          }
+          syncTimelineThumbSelection();
+        };
+
+        const handleTripCoverSelect = async (fileList) => {
+          const file = fileList && fileList[0];
+          if (!file) return;
+
+          isCoverCompressing = true;
+          submitBtn.disabled = true;
+          errEl.hidden = true;
+          coverStatusEl.hidden = false;
+          coverStatusEl.className = 'compression-status is-working';
+          coverStatusEl.textContent = 'カバー画像を圧縮しています...';
+
+          try {
+            const compressed = await compressImageFile(file, {
+              maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+              quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+            });
+            newCompressedCover = compressed;
+            removeCover = false;
+            coverPosX = 50;
+            coverPosY = 50;
+            coverScale = 1;
+            coverStatusEl.className = 'compression-status is-done';
+            coverStatusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
+          } catch (err) {
+            coverStatusEl.hidden = true;
+            errEl.textContent = err.message || 'カバー画像の圧縮に失敗しました。';
+            errEl.hidden = false;
+          } finally {
+            isCoverCompressing = false;
+            submitBtn.disabled = false;
+            if (coverLibraryInput) coverLibraryInput.value = '';
+            if (coverCameraInput) coverCameraInput.value = '';
+            renderTripCoverPreview();
+          }
+        };
+
+        coverLibraryInput?.addEventListener('change', (e) => handleTripCoverSelect(e.target.files));
+        coverCameraInput?.addEventListener('change', (e) => handleTripCoverSelect(e.target.files));
+
+        root.querySelectorAll('[data-pick-timeline-cover]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.getAttribute('data-pick-timeline-cover'));
+            const picked = timelinePhotos[idx];
+            if (!picked?.photo_path) return;
+            newCompressedCover = null;
+            removeCover = false;
+            selectedExistingPath = picked.photo_path;
+            selectedExistingUrl = picked.url || '';
+            coverPosX = 50;
+            coverPosY = 50;
+            coverScale = 1;
+            if (coverStatusEl) coverStatusEl.hidden = true;
+            renderTripCoverPreview();
+          });
+        });
+
+        renderTripCoverPreview();
+        if (openCropImmediately) {
+          const initUrl = !removeCover && selectedExistingPath
+            ? selectedExistingUrl ||
+              (selectedExistingPath.startsWith('data:') ? selectedExistingPath : '')
+            : '';
+          if (initUrl) {
+            setTimeout(() => openTripCoverAdjust(initUrl), 60);
+          }
+        }
 
         let userEditedStartOdo = isEdit && trip?.start_odo != null;
         let userEditedEndOdo = isEdit && trip?.end_odo != null;
@@ -3836,7 +4087,7 @@ export class ModalManager {
 
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          if (isSubmitting) return;
+          if (isSubmitting || isCoverCompressing) return;
           errEl.hidden = true;
           const fd = new FormData(form);
           const startDate = String(fd.get('start_date') || '').trim();
@@ -3866,10 +4117,37 @@ export class ModalManager {
 
           let startOdo = null;
           let endOdo = null;
-          const existingNonDistanceSpots = (Array.isArray(trip?.spots) ? trip.spots : []).filter(
-            (item) => item?.entry_type !== 'distance_meta'
+          const existingNonMetaSpots = (Array.isArray(trip?.spots) ? trip.spots : []).filter(
+            (item) => item?.entry_type !== 'distance_meta' && item?.entry_type !== 'cover_meta'
           );
-          let nextSpots = [...existingNonDistanceSpots];
+          let nextSpots = [...existingNonMetaSpots];
+
+          let removedCoverPath = '';
+          if (newCompressedCover) {
+            nextSpots.push({
+              id: 'trip-cover-meta',
+              entry_type: 'cover_meta',
+              photo_path: newCompressedCover.dataUrl || '__pending_trip_cover__',
+              pos_x: Math.round(coverPosX),
+              pos_y: Math.round(coverPosY),
+              scale: Number(coverScale.toFixed(2)),
+            });
+            if (initialCoverPath) removedCoverPath = initialCoverPath;
+          } else if (!removeCover && selectedExistingPath) {
+            nextSpots.push({
+              id: 'trip-cover-meta',
+              entry_type: 'cover_meta',
+              photo_path: selectedExistingPath,
+              pos_x: Math.round(coverPosX),
+              pos_y: Math.round(coverPosY),
+              scale: Number(coverScale.toFixed(2)),
+            });
+            if (initialCoverPath && initialCoverPath !== selectedExistingPath) {
+              removedCoverPath = initialCoverPath;
+            }
+          } else if (initialCoverPath) {
+            removedCoverPath = initialCoverPath;
+          }
 
           if (distanceMode === 'manual') {
             const manualRaw = String(fd.get('manual_distance') || '').trim();
@@ -3926,9 +4204,12 @@ export class ModalManager {
 
           isSubmitting = true;
           submitBtn.disabled = true;
-          submitBtn.textContent = '保存中...';
+          submitBtn.textContent = newCompressedCover ? 'カバー写真アップロード＆保存中...' : '保存中...';
           try {
-            await onSave(payload);
+            await onSave(payload, {
+              deferredCoverPhoto: newCompressedCover,
+              removedCoverPath,
+            });
             this.close();
           } catch (err) {
             isSubmitting = false;
@@ -5528,17 +5809,20 @@ export class ModalManager {
   }
 
   /**
-   * 旅・ツーリング共有（招待コード発行＆参加メンバー管理）モーダル
+   * 旅・ツーリング共有（車両共有メンバー直接招待・招待コード発行＆参加メンバー管理）モーダル
    */
   openTripShareModal({
     trip,
+    bikeName = '',
     isOwner = true,
     currentUserId = '',
     initialMembers = [],
     initialInvite = null,
+    directInviteCandidates = [],
     tripSharingTableMissing = false,
     isDemoMode = false,
     resolveMemberProfile = null,
+    onDirectInvite = null,
     onCreateInvite,
     onRevokeInvite,
     onRemoveMember,
@@ -5546,6 +5830,9 @@ export class ModalManager {
   }) {
     let members = Array.isArray(initialMembers) ? [...initialMembers] : [];
     let invite = initialInvite || null;
+    const candidates = Array.isArray(directInviteCandidates)
+      ? directInviteCandidates.map((c) => ({ ...c }))
+      : [];
     let isBusy = false;
 
     const formatExpiry = (iso) => {
@@ -5570,10 +5857,16 @@ export class ModalManager {
             initial: fallbackDisplayFromEmail(email, uid).slice(0, 1),
           };
 
+    const getMemberStatusForUser = (uid) => {
+      const m = members.find((row) => String(row.user_id) === String(uid));
+      if (!m) return 'none';
+      return m.status === 'pending' ? 'pending' : 'accepted';
+    };
+
     this._openShell({
       title: isOwner ? `👥 「${trip.title}」にメンバーを招待` : `👥 「${trip.title}」の参加メンバー`,
       subtitle: isOwner
-        ? '招待コードで仲間と旅の写真・タイムライン・高速/駐車代を共同編集'
+        ? '仲間と旅の写真・タイムライン・高速/駐車代を共同編集'
         : '招待されて参加中の旅ログです（写真投稿・費用の追加と編集が可能）',
       bodyHtml: `<div id="trip-share-root" class="form-stack"></div>`,
       onMount: (root) => {
@@ -5586,18 +5879,63 @@ export class ModalManager {
             : null;
           const ownerProfile = getProfile(trip.user_id, '');
           const isOwnerSelf = String(trip.user_id) === String(currentUserId);
+          const acceptedMembers = members.filter((m) => (m.status || 'accepted') === 'accepted');
+          const pendingMembers = members.filter((m) => m.status === 'pending');
 
           const noticeHtml = tripSharingTableMissing
             ? `
               <div class="auth-notice" style="margin:0;">
                 <strong>旅の共有機能のデータベース設定が未適用です</strong>
-                <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行すると、旅への招待コード発行と共同編集が有効になります。</span>
+                <span>Supabase の SQL Editor で <code>supabase/add_profiles_and_trip_sharing.sql</code> を実行すると、旅への招待と共同編集が有効になります。</span>
               </div>
             `
             : isDemoMode
               ? `
               <div class="auth-hint-box" style="margin:0;">
-                現在はローカルデモモードです。他ユーザーとのリアルタイム共同編集には Supabase アカウントでログインしてください（コード発行UIはお試しいただけます）。
+                現在はローカルデモモードです。他ユーザーとのリアルタイム共同編集には Supabase アカウントでログインしてください（招待UIはお試しいただけます）。
+              </div>
+            `
+              : '';
+
+          const directInviteSectionHtml =
+            isOwner && candidates.length > 0 && typeof onDirectInvite === 'function'
+              ? `
+              <div class="form-section-box">
+                <div class="form-section-title">🤝 車両の共有メンバーを直接招待（コード不要）</div>
+                <p class="settings-desc" style="margin-top:4px;">
+                  ${
+                    bikeName
+                      ? `「${escapeHtml(bikeName)}」を共有中のアカウントへ、招待コードなしでそのまま招待通知を送れます。`
+                      : 'この車両を共有中のアカウントへ、招待コードなしでそのまま招待通知を送れます。'
+                  }
+                </p>
+                <div class="trip-direct-invite-list">
+                  ${candidates
+                    .map((cand) => {
+                      const st = getMemberStatusForUser(cand.userId);
+                      const profile = cand.profile || getProfile(cand.userId, cand.email);
+                      const label = profile.displayName;
+                      const actionHtml =
+                        st === 'accepted'
+                          ? '<span class="trip-direct-status is-accepted">参加済み</span>'
+                          : st === 'pending'
+                            ? '<span class="trip-direct-status is-pending">招待中</span>'
+                            : `<button type="button" class="btn btn-primary btn-sm" data-direct-invite-uid="${escapeHtml(cand.userId)}" data-direct-invite-label="${escapeHtml(label)}" ${tripSharingTableMissing ? 'disabled' : ''}>招待を送る</button>`;
+                      return `
+                        <div class="trip-direct-invite-row">
+                          <div class="share-member-identity">
+                            ${renderModalAvatarHtml(profile, 'is-sm')}
+                            <div class="share-member-info">
+                              <span class="share-member-name">${escapeHtml(label)}</span>
+                              <span class="share-member-meta">${cand.isBikeOwner ? '車両オーナー' : '車両共有メンバー'}</span>
+                            </div>
+                          </div>
+                          ${actionHtml}
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
               </div>
             `
               : '';
@@ -5637,7 +5975,8 @@ export class ModalManager {
               </div>
             `;
 
-          const totalMemberCount = 1 + members.length;
+          const totalAcceptedCount = 1 + acceptedMembers.length;
+          const orderedMembers = [...acceptedMembers, ...pendingMembers];
           const membersListHtml = `
             <div class="share-members-list">
               <div class="share-member-row">
@@ -5649,24 +5988,33 @@ export class ModalManager {
                   </div>
                 </div>
               </div>
-              ${members
+              ${orderedMembers
                 .map((m) => {
                   const isSelf = String(m.user_id) === String(currentUserId);
-                  const profile = getProfile(m.user_id, m.member_email);
+                  const isPending = m.status === 'pending';
+                  const profile = getProfile(m.user_id, m.member_email || m.user_email);
                   const label = profile.displayName;
                   const joinedDate = m.created_at ? toDateInputValue(m.created_at).replace(/-/g, '/') : '';
                   return `
-                    <div class="share-member-row">
+                    <div class="share-member-row ${isPending ? 'is-pending-row' : ''}">
                       <div class="share-member-identity">
                         ${renderModalAvatarHtml(profile, 'is-sm')}
                         <div class="share-member-info">
-                          <span class="share-member-name">${escapeHtml(label)}${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
-                          <span class="share-member-meta">共同編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}</span>
+                          <span class="share-member-name">
+                            ${escapeHtml(label)}
+                            ${isPending ? ' <span class="log-tag is-pending-invite">招待中</span>' : ''}
+                            ${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}
+                          </span>
+                          <span class="share-member-meta">${
+                            isPending
+                              ? '相手の承諾待ち（相手の旅タブに通知中）'
+                              : `共同編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}`
+                          }</span>
                         </div>
                       </div>
                       ${
                         isOwner
-                          ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-remove-trip-member="${escapeHtml(m.id)}" data-member-label="${escapeHtml(label)}">外す</button>`
+                          ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-remove-trip-member="${escapeHtml(m.id)}" data-member-label="${escapeHtml(label)}" data-is-pending="${isPending ? '1' : '0'}">${isPending ? '招待取消' : '外す'}</button>`
                           : ''
                       }
                     </div>
@@ -5678,9 +6026,10 @@ export class ModalManager {
 
           container.innerHTML = `
             ${noticeHtml}
+            ${directInviteSectionHtml}
             ${inviteSectionHtml}
             <div class="form-section-box">
-              <div class="form-section-title" style="margin-bottom:8px;">👥 参加メンバー (${totalMemberCount}人)</div>
+              <div class="form-section-title" style="margin-bottom:8px;">👥 参加メンバー (${totalAcceptedCount}人${pendingMembers.length > 0 ? ` ・ 招待中 ${pendingMembers.length}人` : ''})</div>
               ${membersListHtml}
             </div>
             ${statusMsg ? `<div class="${statusType === 'error' ? 'form-error' : 'auth-hint-box'}" style="margin:0;">${escapeHtml(statusMsg)}</div>` : ''}
@@ -5695,6 +6044,51 @@ export class ModalManager {
           `;
 
           container.querySelector('#trip-share-close-btn')?.addEventListener('click', () => this.close());
+
+          container.querySelectorAll('[data-direct-invite-uid]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (isBusy || !onDirectInvite) return;
+              const targetUid = btn.getAttribute('data-direct-invite-uid');
+              const label = btn.getAttribute('data-direct-invite-label') || 'メンバー';
+              isBusy = true;
+              btn.disabled = true;
+              btn.textContent = '送信中...';
+              try {
+                const res = await onDirectInvite(targetUid);
+                if (Array.isArray(res?.members)) {
+                  members = res.members;
+                } else if (res?.member) {
+                  members = [
+                    ...members.filter((m) => String(m.user_id) !== String(targetUid)),
+                    res.member,
+                  ];
+                } else {
+                  members = [
+                    ...members.filter((m) => String(m.user_id) !== String(targetUid)),
+                    {
+                      id: res?.member_id || `pending-${targetUid}`,
+                      trip_id: trip.id,
+                      user_id: targetUid,
+                      role: 'editor',
+                      status: res?.status === 'already_member' ? 'accepted' : 'pending',
+                      created_at: new Date().toISOString(),
+                    },
+                  ];
+                }
+                isBusy = false;
+                if (res?.status === 'already_member') {
+                  renderContent(`${label} はすでにこの旅に参加しています。`, 'info');
+                } else if (res?.status === 'already_invited') {
+                  renderContent(`${label} にはすでに招待を送信済みです。`, 'info');
+                } else {
+                  renderContent(`${label} に旅の招待を送りました！相手の「旅・お出かけ」タブに通知が表示されます。`, 'info');
+                }
+              } catch (err) {
+                isBusy = false;
+                renderContent(err.message || '直接招待の送信に失敗しました。', 'error');
+              }
+            });
+          });
 
           const runInviteCreate = async (isRegen = false) => {
             if (isBusy || !onCreateInvite) return;
@@ -5745,13 +6139,20 @@ export class ModalManager {
               if (isBusy || !onRemoveMember) return;
               const rowId = btn.getAttribute('data-remove-trip-member');
               const label = btn.getAttribute('data-member-label') || 'このメンバー';
-              if (!confirm(`${label} をこの旅の参加メンバーから外しますか？`)) return;
+              const isPending = btn.getAttribute('data-is-pending') === '1';
+              const confirmMsg = isPending
+                ? `${label} への招待を取り消しますか？`
+                : `${label} をこの旅の参加メンバーから外しますか？`;
+              if (!confirm(confirmMsg)) return;
               isBusy = true;
               try {
                 await onRemoveMember(rowId);
                 members = members.filter((m) => String(m.id) !== String(rowId));
                 isBusy = false;
-                renderContent(`${label} を参加メンバーから外しました。`, 'info');
+                renderContent(
+                  isPending ? `${label} への招待を取り消しました。` : `${label} を参加メンバーから外しました。`,
+                  'info'
+                );
               } catch (err) {
                 isBusy = false;
                 renderContent(err.message || '削除に失敗しました。', 'error');
