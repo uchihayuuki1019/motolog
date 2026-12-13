@@ -240,14 +240,14 @@ export const BIKE_THEME_COLORS = [
     category: 'metallic_unique',
     name: 'ビビッドマゼンタメタリック',
     primary: '#272b33',
-    accent: '#c21566',
-    accentHighlight: '#db2777',
+    accent: '#e11d7c',
+    accentHighlight: '#f43f97',
     darkEnd: '#343944',
     finish: 'metallic',
     swatch: '#272b33',
-    swatchEnd: '#c21566',
+    swatchEnd: '#e11d7c',
     swatchBorder: '#343944',
-    summaryColor: '#be185d',
+    summaryColor: '#d61b74',
   },
   {
     id: 'midnight_purple',
@@ -732,49 +732,49 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       cardEnd = '#0f2863';
       summaryColor = '#0b2c7a';
     } else if (isVividMagenta) {
-      // マットブラック／チャコール主体 × ビビッドマゼンタメタリック差し色チューニング
-      btnBg = 'linear-gradient(135deg, #1d2026 0%, #2c313b 64%, #4c1937 100%)';
-      btnText = '#f8fafc';
-      btnBorder = '1.5px solid #c21566';
+      // マットブラック／チャコール主体 × 鮮やかなビビッドマゼンタメタリックのグラデーションチューニング
+      btnBg = 'linear-gradient(135deg, #1e2128 0%, #2d323e 38%, #7d1750 74%, #d61b74 100%)';
+      btnText = '#ffffff';
+      btnBorder = '1.5px solid #e11d7c';
       btnShadow =
-        '0 6px 16px rgba(24, 27, 34, 0.34), 0 0 0 1px rgba(194, 21, 102, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12)';
+        '0 6px 16px rgba(24, 27, 34, 0.3), 0 2px 10px rgba(225, 29, 124, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16)';
 
-      barBg = 'linear-gradient(90deg, #272b33 0%, #272b33 50%, #c21566 50%, #c21566 100%)';
-      barBgActive = 'linear-gradient(90deg, #23272f 0%, #343944 46%, #c21566 54%, #e11d74 100%)';
-      barGlow = 'rgba(194, 21, 102, 0.48)';
+      barBg = 'linear-gradient(90deg, #272b33 0%, #272b33 46%, #e11d7c 46%, #e11d7c 100%)';
+      barBgActive = 'linear-gradient(90deg, #23272f 0%, #343944 42%, #e11d7c 52%, #f43f97 100%)';
+      barGlow = 'rgba(225, 29, 124, 0.54)';
 
-      pillBorderIdle = 'rgba(39, 43, 51, 0.56)';
-      pillBgIdle = 'linear-gradient(135deg, rgba(39, 43, 51, 0.08) 0%, rgba(194, 21, 102, 0.09) 100%)';
+      pillBorderIdle = 'rgba(39, 43, 51, 0.54)';
+      pillBgIdle = 'linear-gradient(135deg, rgba(39, 43, 51, 0.08) 0%, rgba(225, 29, 124, 0.11) 100%)';
       pillTextIdle = '#1e293b';
-      pillBorder = '#c21566';
-      pillBg = 'linear-gradient(135deg, #1f232a 0%, #313640 72%, #471a35 100%)';
+      pillBorder = '#e11d7c';
+      pillBg = 'linear-gradient(135deg, #1f232a 0%, #2f3440 48%, #7c1851 100%)';
       pillText = '#ffffff';
       pillShadow =
-        '0 0 0 3px rgba(194, 21, 102, 0.22), 0 4px 12px rgba(24, 27, 34, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12)';
+        '0 0 0 3px rgba(225, 29, 124, 0.24), 0 4px 12px rgba(24, 27, 34, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)';
 
-      pillUBg = 'linear-gradient(135deg, #1f232a 0%, #303540 100%)';
-      pillUBorder = '#c21566';
+      pillUBg = 'linear-gradient(135deg, #1f232a 0%, #2f3440 54%, #6a1747 100%)';
+      pillUBorder = '#e11d7c';
       pillUText = '#ffffff';
       pillUShadow =
-        '0 4px 12px rgba(24, 27, 34, 0.36), 0 0 0 2px rgba(194, 21, 102, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1)';
+        '0 4px 12px rgba(24, 27, 34, 0.34), 0 0 0 2px rgba(225, 29, 124, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.12)';
 
-      cardAccent = '#c21566';
-      cardAccentBright = '#f472b6';
-      graphStroke = '#9d174d';
-      graphFill = '#be185d';
-      uiAccent = '#9d174d';
+      cardAccent = '#e11d7c';
+      cardAccentBright = '#f972b6';
+      graphStroke = '#c8176a';
+      graphFill = '#e11d7c';
+      uiAccent = '#c8176a';
       uiAccentDark = '#272b33';
-      uiAccentSoft = '#f6eef3';
-      uiAccentBorder = '#d8b4c8';
-      headerLine = 'linear-gradient(90deg, #343944 0%, #9d174d 50%, #db2777 82%, #881349 100%)';
-      cardMakerColor = '#9d174d';
-      cardDividerLine = 'linear-gradient(90deg, #1e2128 0%, #2d323c 52%, #9d174d 78%, #db2777 100%)';
+      uiAccentSoft = '#fdf0f6';
+      uiAccentBorder = '#f1b3d2';
+      headerLine = 'linear-gradient(90deg, #343944 0%, #c8176a 46%, #f43f97 80%, #be185d 100%)';
+      cardMakerColor = '#c8176a';
+      cardDividerLine = 'linear-gradient(90deg, #1e2128 0%, #2e333f 44%, #c2156a 74%, #f02d8c 100%)';
       heroStart = '#181b21';
       heroEnd = '#232730';
       heroMid = '#2c313d';
       cardStart = '#181b21';
       cardEnd = '#262b35';
-      summaryColor = '#be185d';
+      summaryColor = '#d61b74';
     } else {
       btnBg = `linear-gradient(135deg, ${darkTone} 0%, ${primary} 36%, ${sheenTone} 52%, ${primary} 70%, ${deepTone} 100%)`;
       btnText = primaryYiq >= 165 ? '#111827' : '#ffffff';
