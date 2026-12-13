@@ -1,5 +1,10 @@
 import { APP_CONFIG } from '../../config.js';
-import { getThemeColorMeta } from '../utils/bikeKnowledge.js?v=48';
+import {
+  getThemeColorMeta,
+  normalizeThemeFinish,
+  normalizeThemeHex,
+  resolveBikeTheme,
+} from '../utils/bikeKnowledge.js?v=49';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -969,6 +974,14 @@ function normalizeRentalInfo(raw) {
   const fallbackOwnedEnd = cleanDate(src.owned_end_date);
   if (fallbackOwnedStart) out.owned_start_date = fallbackOwnedStart;
   if (fallbackOwnedEnd) out.owned_end_date = fallbackOwnedEnd;
+  if (src.__theme_v2 && typeof src.__theme_v2 === 'object') {
+    out.__theme_v2 = {
+      theme_preset: src.__theme_v2.theme_preset ?? null,
+      theme_primary: normalizeThemeHex(src.__theme_v2.theme_primary, '#1e293b'),
+      theme_accent: normalizeThemeHex(src.__theme_v2.theme_accent, '#3b82f6'),
+      theme_finish: normalizeThemeFinish(src.__theme_v2.theme_finish, 'gloss'),
+    };
+  }
   return out;
 }
 
@@ -979,11 +992,42 @@ function hydrateBikeOwnershipDates(bike) {
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
   };
   const r = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
+  const fallbackTheme = r.__theme_v2 && typeof r.__theme_v2 === 'object' ? r.__theme_v2 : null;
+  const hasNativeThemeCols =
+    bike.theme_preset !== undefined ||
+    (bike.theme_primary &&
+      !(
+        bike.theme_preset == null &&
+        bike.theme_color &&
+        bike.theme_color !== 'custom' &&
+        normalizeThemeHex(bike.theme_primary, '') === '#1e293b' &&
+        normalizeThemeHex(bike.theme_accent, '') === '#3b82f6' &&
+        normalizeThemeFinish(bike.theme_finish, 'gloss') === 'gloss'
+      ));
+  const hydratedTheme =
+    !hasNativeThemeCols && fallbackTheme
+      ? {
+          theme_preset: fallbackTheme.theme_preset ?? null,
+          theme_primary: normalizeThemeHex(fallbackTheme.theme_primary, '#1e293b'),
+          theme_accent: normalizeThemeHex(fallbackTheme.theme_accent, '#3b82f6'),
+          theme_finish: normalizeThemeFinish(fallbackTheme.theme_finish, 'gloss'),
+        }
+      : {};
   return {
     ...bike,
+    ...hydratedTheme,
     owned_start_date: cleanDate(bike.owned_start_date) || cleanDate(r.owned_start_date),
     owned_end_date: cleanDate(bike.owned_end_date) || cleanDate(r.owned_end_date),
   };
+}
+
+function isMissingThemeColumnsError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /theme_preset|theme_primary|theme_accent|theme_finish/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache|Could not find/i.test(msg))
+  );
 }
 
 function isMissingOwnedDateColumnError(error) {
@@ -1107,12 +1151,24 @@ function buildBikePayload(input, extra = {}) {
   const normalizedRental = normalizeRentalInfo(input.rental_info);
   delete normalizedRental.owned_start_date;
   delete normalizedRental.owned_end_date;
+  delete normalizedRental.__theme_v2;
+
+  const resolvedTheme = resolveBikeTheme(input);
+  const themePreset = resolvedTheme.isCustom ? null : resolvedTheme.preset;
+  const themePrimary = normalizeThemeHex(resolvedTheme.primary, '#1e293b');
+  const themeAccent = normalizeThemeHex(resolvedTheme.accent, '#3b82f6');
+  const themeFinish = normalizeThemeFinish(resolvedTheme.finish, 'gloss');
+  const legacyThemeColor = themePreset || (input.theme_color === 'custom' ? 'custom' : getThemeColorMeta(resolvedTheme).id);
 
   return {
     name: input.name.trim(),
     manufacturer: (input.manufacturer || '').trim(),
     model_year_code: (input.model_year_code || '').trim(),
-    theme_color: getThemeColorMeta(input.theme_color).id,
+    theme_color: legacyThemeColor,
+    theme_preset: themePreset,
+    theme_primary: themePrimary,
+    theme_accent: themeAccent,
+    theme_finish: themeFinish,
     vehicle_type: vehicleType,
     ownership_type: ownershipType,
     license_plate: (input.license_plate || '').trim(),
@@ -1643,7 +1699,12 @@ export class MotoRepository {
 
       let { data, error } = await writeQuery(payload);
 
-      if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+      if (
+        error &&
+        (isMissingOwnedDateColumnError(error) ||
+          isMissingSortOrderColumnError(error) ||
+          isMissingThemeColumnsError(error))
+      ) {
         const rest = { ...payload };
         if (isMissingSortOrderColumnError(error)) {
           delete rest.sort_order;
@@ -1655,6 +1716,21 @@ export class MotoRepository {
           const fallbackRental = { ...(rest.rental_info || {}) };
           if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
           if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+          rest.rental_info = fallbackRental;
+        }
+        if (isMissingThemeColumnsError(error)) {
+          const { theme_preset, theme_primary, theme_accent, theme_finish } = rest;
+          delete rest.theme_preset;
+          delete rest.theme_primary;
+          delete rest.theme_accent;
+          delete rest.theme_finish;
+          const fallbackRental = { ...(rest.rental_info || {}) };
+          fallbackRental.__theme_v2 = {
+            theme_preset: theme_preset ?? null,
+            theme_primary,
+            theme_accent,
+            theme_finish,
+          };
           rest.rental_info = fallbackRental;
         }
         const retry = await writeQuery(rest);
@@ -1763,7 +1839,12 @@ export class MotoRepository {
         .select()
         .single();
 
-      if (error && (isMissingOwnedDateColumnError(error) || isMissingSortOrderColumnError(error))) {
+      if (
+        error &&
+        (isMissingOwnedDateColumnError(error) ||
+          isMissingSortOrderColumnError(error) ||
+          isMissingThemeColumnsError(error))
+      ) {
         const rest = { ...payload };
         if (isMissingSortOrderColumnError(error)) {
           delete rest.sort_order;
@@ -1775,6 +1856,21 @@ export class MotoRepository {
           const fallbackRental = { ...(rest.rental_info || {}) };
           if (owned_start_date) fallbackRental.owned_start_date = owned_start_date;
           if (owned_end_date) fallbackRental.owned_end_date = owned_end_date;
+          rest.rental_info = fallbackRental;
+        }
+        if (isMissingThemeColumnsError(error)) {
+          const { theme_preset, theme_primary, theme_accent, theme_finish } = rest;
+          delete rest.theme_preset;
+          delete rest.theme_primary;
+          delete rest.theme_accent;
+          delete rest.theme_finish;
+          const fallbackRental = { ...(rest.rental_info || {}) };
+          fallbackRental.__theme_v2 = {
+            theme_preset: theme_preset ?? null,
+            theme_primary,
+            theme_accent,
+            theme_finish,
+          };
           rest.rental_info = fallbackRental;
         }
         const retry = await client

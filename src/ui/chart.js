@@ -201,14 +201,14 @@ export function renderFuelChart(container, { points = [], avgKmPerLiter = null, 
         <svg class="fuel-chart-plot" width="${plotTotalWidth}" height="${height}" viewBox="0 0 ${plotTotalWidth} ${height}" role="img" aria-label="燃費推移折れ線グラフ">
           <defs>
             <linearGradient id="fuelAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" style="stop-color:var(--theme-ui-accent, var(--accent));stop-opacity:0.30" />
-              <stop offset="100%" style="stop-color:var(--theme-ui-accent, var(--accent));stop-opacity:0.02" />
+              <stop offset="0%" style="stop-color:var(--v-graph-fill, var(--theme-ui-accent, var(--accent)));stop-opacity:0.30" />
+              <stop offset="100%" style="stop-color:var(--v-graph-fill, var(--theme-ui-accent, var(--accent)));stop-opacity:0.02" />
             </linearGradient>
           </defs>
           ${plotGridSvg}
           ${areaPath ? `<path d="${areaPath}" fill="url(#fuelAreaGrad)" />` : ''}
           ${avgLineSvg}
-          ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--theme-ui-accent, var(--accent))" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+          ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--v-graph-stroke, var(--theme-ui-accent, var(--accent)))" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ''}
           ${xLabelsSvg}
           ${pointsSvg}
         </svg>

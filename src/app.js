@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=48';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=48';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=49';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=49';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=48';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=48';
+} from './services/offlineStore.js?v=49';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=49';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,19 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=48';
-import { renderFuelChart } from './ui/chart.js?v=48';
-import { PhotoLightbox } from './ui/lightbox.js?v=48';
-import { ModalManager } from './ui/modals.js?v=48';
+} from './services/supabaseClient.js?v=49';
+import { renderFuelChart } from './ui/chart.js?v=49';
+import { PhotoLightbox } from './ui/lightbox.js?v=49';
+import { ModalManager } from './ui/modals.js?v=49';
 import {
+  buildInlinePillStyleAttr,
+  computeVehicleThemeTokens,
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=48';
+  resolveBikeTheme,
+} from './utils/bikeKnowledge.js?v=49';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +47,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=48';
+} from './utils/currency.js?v=49';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +55,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=48';
-import { compressImageFile } from './utils/imageCompressor.js?v=48';
+} from './utils/fuelCalculator.js?v=49';
+import { compressImageFile } from './utils/imageCompressor.js?v=49';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -176,17 +179,6 @@ function upsertById(list, record) {
   return list;
 }
 
-function lightenHexForDarkBg(hex, factor = 0.36) {
-  const rgb = parseHexRgb(hex);
-  if (!rgb) return '#60a5fa';
-  const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-  if (lum >= 0.46) return hex;
-  const r = Math.min(255, Math.round(rgb.r + (255 - rgb.r) * factor));
-  const g = Math.min(255, Math.round(rgb.g + (255 - rgb.g) * factor));
-  const b = Math.min(255, Math.round(rgb.b + (255 - rgb.b) * factor));
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-}
-
 function renderUiIcon(name, className = 'ui-accent-svg') {
   const cls = escapeHtml(className);
   switch (name) {
@@ -206,42 +198,23 @@ function renderUiIcon(name, className = 'ui-accent-svg') {
 }
 
 /**
- * 車両ごとのテーマカラーをルートCSS変数とPWAステータスバーへ適用
+ * 選択中車両のカラー＆塗装質感（theme_primary / theme_accent / theme_finish）から
+ * :root の動的 CSS カスタムプロパティと PWA ステータスバーを一括更新する
  */
-function applyThemeColor(colorId) {
-  const theme = getThemeColorMeta(colorId);
+function applyThemeColor(bikeOrThemeInput) {
+  const tokens = computeVehicleThemeTokens(bikeOrThemeInput);
   const rootEl = document.documentElement;
   const root = rootEl.style;
-  const isLightPreset = Boolean(theme.isLightHero);
 
-  // 白系プリセット時は視認性確保のためレーシングブルー(#0057D9)をUI連動アクセントとして使用
-  const uiAccent = isLightPreset ? '#0057d9' : theme.accent;
-  const uiAccentBright = isLightPreset
-    ? '#4d94ff'
-    : theme.accentBright || lightenHexForDarkBg(theme.accent, 0.36);
-  const uiAccentSoft = isLightPreset ? '#eaf2ff' : theme.accentSoft;
-  const uiCardStart = isLightPreset ? '#111827' : theme.heroStart;
-  const uiCardEnd = isLightPreset ? '#1e293b' : theme.heroMid || theme.heroEnd;
-
-  root.setProperty('--accent', theme.accent);
-  root.setProperty('--accent-dark', theme.accentDark);
-  root.setProperty('--accent-soft', theme.accentSoft);
-  root.setProperty('--accent-border', theme.accentBorder);
-  root.setProperty('--theme-ui-accent', uiAccent);
-  root.setProperty('--theme-ui-accent-bright', uiAccentBright);
-  root.setProperty('--theme-ui-accent-soft', uiAccentSoft);
-  root.setProperty('--theme-ui-card-start', uiCardStart);
-  root.setProperty('--theme-ui-card-end', uiCardEnd);
-  root.setProperty('--bg-hero-start', theme.heroStart);
-  root.setProperty('--bg-hero-end', theme.heroEnd);
-  root.setProperty('--bg-hero-mid', theme.heroMid);
-  root.setProperty('--shadow-fab', `0 8px 24px ${theme.fabShadow}`);
-  root.setProperty('--focus-ring', theme.focusRing);
-  rootEl.classList.toggle('is-light-hero', isLightPreset);
+  for (const [prop, val] of Object.entries(tokens.cssVars)) {
+    root.setProperty(prop, val);
+  }
+  rootEl.classList.toggle('is-light-hero', Boolean(tokens.isLightHero));
+  rootEl.dataset.themeFinish = tokens.finish;
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', theme.heroStart);
+    metaTheme.setAttribute('content', tokens.cssVars['--bg-hero-start']);
   }
 }
 
@@ -264,7 +237,7 @@ function syncActiveBikeTheme() {
     }
   }
   const activeBike = themeBike || state.bikes.find((b) => b.id === state.activeBikeId) || state.bikes[0];
-  applyThemeColor(activeBike?.theme_color || 'orange');
+  applyThemeColor(activeBike || 'orange');
 }
 
 function compareBikesInGroup(a, b) {
@@ -1692,129 +1665,11 @@ function getSummaryThemeColor(theme) {
   return getThemeDotBackground(theme);
 }
 
-function parseHexRgb(hex) {
-  const raw = String(hex || '').trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(raw)) return null;
-  return {
-    r: parseInt(raw.slice(0, 2), 16),
-    g: parseInt(raw.slice(2, 4), 16),
-    b: parseInt(raw.slice(4, 6), 16),
-  };
-}
-
-function isVeryLightHex(hex) {
-  const rgb = parseHexRgb(hex);
-  if (!rgb) return false;
-  const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-  return lum >= 0.82;
-}
-
 function getBikePillThemeConfig(bike) {
-  const theme = getThemeColorMeta(bike?.theme_color);
-
-  // H2 ミラーブラック × ディープグリーン（重厚ダークベース＋ダークレーシンググリーン）
-  if (theme.id === 'h2_mirror_green') {
-    return {
-      className: 'is-theme-h2',
-      styleAttr: [
-        '--pill-color:#006b38',
-        '--pill-border-idle:rgba(0, 107, 56, 0.66)',
-        '--pill-bg-idle:linear-gradient(135deg, rgba(17, 22, 27, 0.08) 0%, rgba(0, 107, 56, 0.11) 100%)',
-        '--pill-text-idle:#11161b',
-        '--pill-bg-active:linear-gradient(135deg, #11161b 0%, #1b222a 100%)',
-        '--pill-text-active:#ffffff',
-        '--pill-glow:rgba(0, 143, 76, 0.28)',
-        '--pill-shadow-active:rgba(17, 22, 27, 0.42)',
-        '--pill-bar:#006b38',
-        '--pill-bar-active:#008f4c',
-        '--pill-bar-glow:rgba(0, 143, 76, 0.72)',
-        '--pill-bg-underline-active:linear-gradient(135deg, #11161b 0%, #1b222a 100%)',
-        '--pill-border-underline-active:#006b38',
-        '--pill-text-underline-active:#ffffff',
-      ].join(';'),
-    };
-  }
-
-  // パールホワイト × レーシングブルー（立体パールベース＋鮮やかな青枠・アイスブルーハイライト）
-  if (theme.id === 'white_racing_blue') {
-    return {
-      className: 'is-theme-white-blue',
-      styleAttr: [
-        '--pill-color:#0057d9',
-        '--pill-border-idle:rgba(0, 87, 217, 0.62)',
-        '--pill-bg-idle:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
-        '--pill-text-idle:#0042a8',
-        '--pill-bg-active:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
-        '--pill-text-active:#003da0',
-        '--pill-glow:rgba(0, 87, 217, 0.2)',
-        '--pill-shadow-active:rgba(0, 87, 217, 0.24)',
-        '--pill-bar:#0057d9',
-        '--pill-bar-glow:rgba(0, 87, 217, 0.62)',
-        '--pill-bg-underline-active:linear-gradient(180deg, #ffffff 0%, #eaf2ff 100%)',
-        '--pill-border-underline-active:#0057d9',
-        '--pill-text-underline-active:#003da0',
-      ].join(';'),
-    };
-  }
-
-  // 白系・極めて薄い色は視認性確保のためライトグレー / スレートグレー系に自動補正
-  const isWhiteLike =
-    theme.id === 'pearl_white' ||
-    (!theme.swatchEnd && isVeryLightHex(theme.swatch || theme.accent));
-
-  if (isWhiteLike) {
-    return {
-      className: 'is-theme-pearl-white',
-      styleAttr: [
-        '--pill-color:#475569',
-        '--pill-border-idle:#94a3b8',
-        '--pill-bg-idle:#f8fafc',
-        '--pill-text-idle:#334155',
-        '--pill-bg-active:linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%)',
-        '--pill-text-active:#0f172a',
-        '--pill-glow:rgba(100, 116, 139, 0.22)',
-        '--pill-shadow-active:rgba(15, 23, 42, 0.16)',
-        '--pill-bar:#475569',
-        '--pill-bar-glow:rgba(71, 85, 105, 0.5)',
-        '--pill-bg-underline-active:#f8fafc',
-        '--pill-border-underline-active:#334155',
-        '--pill-text-underline-active:#0f172a',
-      ].join(';'),
-    };
-  }
-
-  const baseHex = theme.accent || theme.swatch || '#64748b';
-  const rgb = parseHexRgb(baseHex);
-  const idleBorder = rgb
-    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.56)`
-    : theme.accentBorder || '#cbd5e1';
-  const idleBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)` : theme.accentSoft || '#f8fafc';
-  const activeBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.19)` : theme.accentSoft || '#f1f5f9';
-  const activeText = theme.accentDark || baseHex;
-  const glow = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22)` : 'rgba(100, 116, 139, 0.2)';
-  const shadowActive = rgb
-    ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22)`
-    : 'rgba(15, 23, 42, 0.14)';
-  const barGlow = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.6)` : 'rgba(100, 116, 139, 0.5)';
-  const underlineActiveBg = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.08)` : '#f8fafc';
-
+  const resolved = resolveBikeTheme(bike);
   return {
-    className: '',
-    styleAttr: [
-      `--pill-color:${baseHex}`,
-      `--pill-border-idle:${idleBorder}`,
-      `--pill-bg-idle:${idleBg}`,
-      '--pill-text-idle:#1e293b',
-      `--pill-bg-active:${activeBg}`,
-      `--pill-text-active:${activeText}`,
-      `--pill-glow:${glow}`,
-      `--pill-shadow-active:${shadowActive}`,
-      `--pill-bar:${baseHex}`,
-      `--pill-bar-glow:${barGlow}`,
-      `--pill-bg-underline-active:${underlineActiveBg}`,
-      '--pill-border-underline-active:#0f172a',
-      '--pill-text-underline-active:#0f172a',
-    ].join(';'),
+    className: `is-finish-${resolved.finish}`,
+    styleAttr: buildInlinePillStyleAttr(resolved),
   };
 }
 
@@ -3429,7 +3284,7 @@ function buildSummaryViewHtml() {
                     }
                     <div style="min-width:0;flex:1;">
                       <h3 class="summary-bike-name">
-                        <span class="bike-pill-dot" style="background:${getSummaryThemeColor(getThemeColorMeta(item.bike.theme_color))};margin-right:5px;vertical-align:middle;"></span>
+                        <span class="bike-pill-dot" style="background:${getSummaryThemeColor(getThemeColorMeta(item.bike))};margin-right:5px;vertical-align:middle;"></span>
                         ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
                       </h3>
                       <div class="log-meta-strip" style="margin-top:3px;">
@@ -3642,7 +3497,7 @@ function buildTripDetailViewHtml(trip) {
   }
   const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
   const currency = bike?.currency || 'JPY';
-  const bikeTheme = getThemeColorMeta(bike?.theme_color);
+  const bikeTheme = getThemeColorMeta(bike);
   const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
   const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
   const bikeDisplayName = bike
@@ -4371,7 +4226,7 @@ function buildTripsViewHtml() {
           .map((trip) => {
             const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
             const currency = bike?.currency || 'JPY';
-            const bikeTheme = getThemeColorMeta(bike?.theme_color);
+            const bikeTheme = getThemeColorMeta(bike);
             const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
             const allSpotPhotoPaths = stats.spots.flatMap((s) => getSpotPhotoPaths(s));
@@ -4463,7 +4318,7 @@ function buildManageVehicleCardHtml(bike) {
   const coverUrl = getBikeCoverUrl(bike);
   const oilInterval =
     Number(bike.oil_change_interval_km) || (bike.vehicle_type === 'car' ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000);
-  const bikeTheme = getThemeColorMeta(bike.theme_color);
+  const bikeTheme = getThemeColorMeta(bike);
   const bikeSubHeader = [bike.manufacturer, bike.model_year_code]
     .filter((s) => Boolean((s || '').trim()))
     .join(' • ');
@@ -4871,13 +4726,13 @@ function buildSettingsViewHtml() {
     {
       id: 'ninja_h2',
       name: 'Ninja H2',
-      pillTheme: getBikePillThemeConfig({ theme_color: 'h2_mirror_green' }),
+      pillTheme: getBikePillThemeConfig('h2_mirror_green'),
       active: activePreviewId === 'ninja_h2',
     },
     {
       id: 'hayabusa',
       name: '隼',
-      pillTheme: getBikePillThemeConfig({ theme_color: 'white_racing_blue' }),
+      pillTheme: getBikePillThemeConfig('white_racing_blue'),
       active: activePreviewId === 'hayabusa',
     },
   ];
@@ -6382,7 +6237,7 @@ function openBikeEditor(bike, defaults = {}) {
     isShared: sharedFlag,
     sharedMemberCount: memberCount,
     onOpenShare: bike ? (targetBike) => openBikeShareEditor(targetBike) : null,
-    onPreviewTheme: (colorId) => applyThemeColor(colorId),
+    onPreviewTheme: (themeDraft) => applyThemeColor(themeDraft),
     onCancelTheme: () => syncActiveBikeTheme(),
     onSave: async (payload, photoOptions = {}) => {
       if (bike) {

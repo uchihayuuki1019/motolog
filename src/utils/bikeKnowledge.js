@@ -67,323 +67,920 @@ export function getCategoriesByVehicleType(vehicleType = 'bike') {
 }
 
 /**
- * 車両ごとの 16 色テーマカラーパレット（実車バイクの定番色を網羅・シンプル＆高視認性設計）
+ * 車両テーマカラー＆塗装質感（CSS変数アーキテクチャ）
+ */
+export const THEME_FINISH_META = {
+  pearl: { id: 'pearl', label: 'パール', desc: '真珠光沢とメタリックシルバーの立体感' },
+  metallic: { id: 'metallic', label: 'メタリック', desc: '斜め45度の艶ハイライトと深み' },
+  gloss: { id: 'gloss', label: 'グロス', desc: '鮮やかなソリッド発色とクリア感' },
+  matte: { id: 'matte', label: 'マット', desc: '光沢を抑えたフラット質感とシャープ枠' },
+  twotone: { id: 'twotone', label: 'ツートン', desc: '2色分割バーとベース×アクセント枠' },
+  mirror: { id: 'mirror', label: 'ミラー', desc: '鏡面ダークベース×重厚アクセント光彩' },
+};
+
+export const VALID_THEME_FINISHES = new Set(Object.keys(THEME_FINISH_META));
+
+// カスタムカラー作成時の質感セレクター（5択）
+export const CUSTOM_THEME_FINISH_OPTIONS = [
+  THEME_FINISH_META.pearl,
+  THEME_FINISH_META.metallic,
+  THEME_FINISH_META.gloss,
+  THEME_FINISH_META.matte,
+  THEME_FINISH_META.twotone,
+];
+
+export const THEME_PRESET_CATEGORIES = [
+  { id: 'monotone', label: 'パール・モノトーン' },
+  { id: 'maker', label: '定番メーカーカラー' },
+  { id: 'special', label: 'ツートン・スペシャル' },
+  { id: 'metallic_unique', label: '個性派・メタリック' },
+];
+
+/**
+ * カテゴリ別 15 種類の車両テーマカラープリセット
  */
 export const BIKE_THEME_COLORS = [
+  // パール・モノトーン（4色）
   {
     id: 'pearl_white',
+    category: 'monotone',
     name: 'パールホワイト',
-    swatch: '#f8fafc',
+    primary: '#ffffff',
+    accent: '#cbd5e1',
+    finish: 'pearl',
+    swatch: '#ffffff',
+    swatchEnd: '#e2e8f0',
     swatchBorder: '#cbd5e1',
-    accent: '#475569',
-    accentDark: '#334155',
-    accentSoft: '#f1f5f9',
-    accentBorder: '#cbd5e1',
-    heroStart: '#f8fafc',
-    heroEnd: '#e2e8f0',
-    heroMid: '#cbd5e1',
+    summaryColor: '#94a3b8',
     isLightHero: true,
-    fabShadow: 'rgba(71, 85, 105, 0.32)',
-    focusRing: 'rgba(71, 85, 105, 0.18)',
+  },
+  {
+    id: 'jet_black',
+    category: 'monotone',
+    name: 'ジェットブラック',
+    primary: '#111827',
+    accent: '#374151',
+    finish: 'gloss',
+    swatch: '#111827',
+    swatchEnd: '#374151',
+    summaryColor: '#1f2937',
   },
   {
     id: 'matte_black',
+    category: 'monotone',
     name: 'マットブラック',
-    swatch: '#383c44',
-    accent: '#424750',
-    accentDark: '#2c3037',
-    accentSoft: '#f3f4f6',
-    accentBorder: '#d1d5db',
-    heroStart: '#282c32',
-    heroEnd: '#373c44',
-    heroMid: '#484e58',
-    fabShadow: 'rgba(55, 60, 68, 0.34)',
-    focusRing: 'rgba(66, 71, 80, 0.18)',
+    primary: '#2e323a',
+    accent: '#4b5563',
+    finish: 'matte',
+    swatch: '#2e323a',
+    swatchEnd: '#2e323a',
+    summaryColor: '#374151',
   },
   {
-    id: 'silver',
-    name: 'メタリックシルバー',
+    id: 'gunmetal_silver',
+    category: 'monotone',
+    name: 'ガンメタリックシルバー',
+    primary: '#64748b',
+    accent: '#94a3b8',
+    finish: 'metallic',
     swatch: '#94a3b8',
-    accent: '#64748b',
-    accentDark: '#475569',
-    accentSoft: '#f1f5f9',
-    accentBorder: '#cbd5e1',
-    heroStart: '#1e293b',
-    heroEnd: '#334155',
-    heroMid: '#475569',
-    fabShadow: 'rgba(100, 116, 139, 0.36)',
-    focusRing: 'rgba(100, 116, 139, 0.18)',
+    swatchEnd: '#475569',
+    summaryColor: '#64748b',
   },
-  {
-    id: 'gunmetal',
-    name: 'ガンメタリック',
-    swatch: '#4b5563',
-    accent: '#374151',
-    accentDark: '#1f2937',
-    accentSoft: '#f3f4f6',
-    accentBorder: '#d1d5db',
-    heroStart: '#111827',
-    heroEnd: '#1f2937',
-    heroMid: '#374151',
-    fabShadow: 'rgba(55, 65, 81, 0.36)',
-    focusRing: 'rgba(55, 65, 81, 0.18)',
-  },
+
+  // 定番メーカーカラー（5色）
   {
     id: 'yamaha_blue',
-    name: 'レーシングブルー',
-    swatch: '#2563eb',
-    accent: '#2563eb',
-    accentDark: '#1d4ed8',
-    accentSoft: '#eff6ff',
-    accentBorder: '#bfdbfe',
-    heroStart: '#0b1736',
-    heroEnd: '#172554',
-    heroMid: '#1e3a8a',
-    fabShadow: 'rgba(37, 99, 235, 0.38)',
-    focusRing: 'rgba(37, 99, 235, 0.16)',
+    category: 'maker',
+    name: 'ヤマハブルー',
+    primary: '#1d4ed8',
+    accent: '#3b82f6',
+    finish: 'gloss',
+    swatch: '#1d4ed8',
+    swatchEnd: '#1e3a8a',
+    summaryColor: '#1d4ed8',
   },
   {
-    id: 'navy_blue',
-    name: 'ディープネイビー',
-    swatch: '#1e3a8a',
-    accent: '#1e40af',
-    accentDark: '#1e3a8a',
-    accentSoft: '#eff6ff',
-    accentBorder: '#bfdbfe',
-    heroStart: '#0a1229',
-    heroEnd: '#142042',
-    heroMid: '#1e305e',
-    fabShadow: 'rgba(30, 64, 175, 0.36)',
-    focusRing: 'rgba(30, 64, 175, 0.16)',
-  },
-  {
-    id: 'sky_blue',
-    name: 'スカイブルー',
-    swatch: '#0284c7',
-    accent: '#0284c7',
-    accentDark: '#0369a1',
-    accentSoft: '#f0f9ff',
-    accentBorder: '#bae6fd',
-    heroStart: '#0a1e2e',
-    heroEnd: '#0f2f47',
-    heroMid: '#154363',
-    fabShadow: 'rgba(2, 132, 199, 0.36)',
-    focusRing: 'rgba(2, 132, 199, 0.16)',
+    id: 'kawasaki_lime',
+    category: 'maker',
+    name: 'カワサキライムグリーン',
+    primary: '#65d000',
+    accent: '#4d9e00',
+    finish: 'gloss',
+    swatch: '#65d000',
+    swatchEnd: '#4d9e00',
+    summaryColor: '#4d9e00',
   },
   {
     id: 'honda_red',
+    category: 'maker',
     name: 'レーシングレッド',
+    primary: '#dc2626',
+    accent: '#ef4444',
+    finish: 'gloss',
     swatch: '#dc2626',
-    accent: '#dc2626',
-    accentDark: '#b91c1c',
-    accentSoft: '#fef2f2',
-    accentBorder: '#fecaca',
-    heroStart: '#230c10',
-    heroEnd: '#3b1116',
-    heroMid: '#5c1922',
-    fabShadow: 'rgba(220, 38, 38, 0.36)',
-    focusRing: 'rgba(220, 38, 38, 0.16)',
+    swatchEnd: '#991b1b',
+    summaryColor: '#dc2626',
   },
   {
-    id: 'crimson',
-    name: 'ワインレッド',
-    swatch: '#9f1239',
-    accent: '#9f1239',
-    accentDark: '#881337',
-    accentSoft: '#fff1f2',
-    accentBorder: '#fecdd3',
-    heroStart: '#210a11',
-    heroEnd: '#36101c',
-    heroMid: '#52182b',
-    fabShadow: 'rgba(159, 18, 57, 0.36)',
-    focusRing: 'rgba(159, 18, 57, 0.16)',
+    id: 'champion_yellow',
+    category: 'maker',
+    name: 'チャンピオンイエロー',
+    primary: '#facc15',
+    accent: '#eab308',
+    finish: 'gloss',
+    swatch: '#facc15',
+    swatchEnd: '#ca8a04',
+    summaryColor: '#ca8a04',
   },
   {
     id: 'orange',
-    name: 'レーシングオレンジ',
+    category: 'maker',
+    name: 'スポーツオレンジ',
+    primary: '#f97316',
+    accent: '#ea580c',
+    finish: 'gloss',
     swatch: '#f97316',
-    accent: '#f97316',
-    accentDark: '#ea580c',
-    accentSoft: '#fff7ed',
-    accentBorder: '#fed7aa',
-    heroStart: '#0f172a',
-    heroEnd: '#1e293b',
-    heroMid: '#334155',
-    fabShadow: 'rgba(249, 115, 22, 0.38)',
-    focusRing: 'rgba(249, 115, 22, 0.16)',
+    swatchEnd: '#c2410c',
+    summaryColor: '#f97316',
   },
-  {
-    id: 'yellow',
-    name: 'ストロボイエロー',
-    swatch: '#eab308',
-    accent: '#ca8a04',
-    accentDark: '#a16207',
-    accentSoft: '#fefce8',
-    accentBorder: '#fef08a',
-    heroStart: '#1f1909',
-    heroEnd: '#33280d',
-    heroMid: '#4a3a14',
-    fabShadow: 'rgba(202, 138, 4, 0.36)',
-    focusRing: 'rgba(202, 138, 4, 0.18)',
-  },
-  {
-    id: 'gold',
-    name: 'シャンパンゴールド',
-    swatch: '#d97706',
-    accent: '#b45309',
-    accentDark: '#92400e',
-    accentSoft: '#fffbeb',
-    accentBorder: '#fde68a',
-    heroStart: '#21180b',
-    heroEnd: '#362712',
-    heroMid: '#4f3a1a',
-    fabShadow: 'rgba(180, 83, 9, 0.34)',
-    focusRing: 'rgba(180, 83, 9, 0.16)',
-  },
-  {
-    id: 'kawasaki_green',
-    name: 'ライムグリーン',
-    swatch: '#16a34a',
-    accent: '#16a34a',
-    accentDark: '#15803d',
-    accentSoft: '#f0fdf4',
-    accentBorder: '#bbf7d0',
-    heroStart: '#0b2014',
-    heroEnd: '#123320',
-    heroMid: '#1a472d',
-    fabShadow: 'rgba(22, 163, 74, 0.36)',
-    focusRing: 'rgba(22, 163, 74, 0.16)',
-  },
-  {
-    id: 'emerald',
-    name: 'ダークグリーン',
-    swatch: '#047857',
-    accent: '#059669',
-    accentDark: '#047857',
-    accentSoft: '#ecfdf5',
-    accentBorder: '#a7f3d0',
-    heroStart: '#081f1a',
-    heroEnd: '#0f332a',
-    heroMid: '#164a3d',
-    fabShadow: 'rgba(5, 150, 105, 0.36)',
-    focusRing: 'rgba(5, 150, 105, 0.16)',
-  },
-  {
-    id: 'brown',
-    name: 'クラシックブラウン',
-    swatch: '#78350f',
-    accent: '#78350f',
-    accentDark: '#5c280b',
-    accentSoft: '#fef7ed',
-    accentBorder: '#fed7aa',
-    heroStart: '#1f120a',
-    heroEnd: '#331d10',
-    heroMid: '#4a2a17',
-    fabShadow: 'rgba(120, 53, 15, 0.34)',
-    focusRing: 'rgba(120, 53, 15, 0.16)',
-  },
-  {
-    id: 'purple',
-    name: 'ディープパープル',
-    swatch: '#7c3aed',
-    accent: '#7c3aed',
-    accentDark: '#6d28d9',
-    accentSoft: '#f5f3ff',
-    accentBorder: '#ddd6fe',
-    heroStart: '#1b1130',
-    heroEnd: '#2c1b4d',
-    heroMid: '#3e256e',
-    fabShadow: 'rgba(124, 58, 237, 0.36)',
-    focusRing: 'rgba(124, 58, 237, 0.16)',
-  },
-  {
-    id: 'r25_white_blue',
-    name: 'ホワイト×ブルー',
-    swatch: '#ffffff',
-    swatchEnd: '#2563eb',
-    swatchBorder: '#cbd5e1',
-    accent: '#2563eb',
-    accentDark: '#1d4ed8',
-    accentSoft: '#eff6ff',
-    accentBorder: '#bfdbfe',
-    heroStart: '#ffffff',
-    heroEnd: '#eff6ff',
-    heroMid: '#dbeafe',
-    isLightHero: true,
-    fabShadow: 'rgba(37, 99, 235, 0.34)',
-    focusRing: 'rgba(37, 99, 235, 0.18)',
-  },
-  {
-    id: 'r15_matte_pink',
-    name: 'マットブラック×ピンク',
-    swatch: '#30343c',
-    swatchEnd: '#b83b6e',
-    accent: '#b83b6e',
-    accentDark: '#912a55',
-    accentSoft: '#faf0f4',
-    accentBorder: '#e8c4d3',
-    heroStart: '#262930',
-    heroEnd: '#343842',
-    heroMid: '#434854',
-    fabShadow: 'rgba(184, 59, 110, 0.34)',
-    focusRing: 'rgba(184, 59, 110, 0.18)',
-  },
+
+  // ツートン・スペシャル（2色）
   {
     id: 'h2_mirror_green',
+    category: 'special',
     name: 'H2 ミラーブラック×ディープグリーン',
+    primary: '#11161b',
+    accent: '#006b38',
+    accentHighlight: '#008f4c',
+    darkEnd: '#1b222a',
+    finish: 'mirror',
     swatch: '#11161b',
     swatchEnd: '#006b38',
     swatchBorder: '#1b222a',
-    accent: '#006b38',
-    accentBright: '#008f4c',
-    accentDark: '#00522b',
-    accentSoft: '#edf7f2',
-    accentBorder: '#86cbb0',
     summaryColor: '#006b38',
-    heroStart: '#11161b',
-    heroEnd: '#161c22',
-    heroMid: '#1b222a',
-    fabShadow: 'rgba(0, 107, 56, 0.38)',
-    focusRing: 'rgba(0, 143, 76, 0.24)',
   },
   {
     id: 'white_racing_blue',
+    category: 'special',
     name: 'パールホワイト×レーシングブルー',
+    primary: '#ffffff',
+    accent: '#0057d9',
+    finish: 'twotone',
     swatch: '#ffffff',
     swatchEnd: '#0057d9',
     swatchBorder: '#cbd5e1',
-    accent: '#0057d9',
-    accentDark: '#0042a8',
-    accentSoft: '#eaf2ff',
-    accentBorder: '#93c5fd',
     summaryColor: '#0057d9',
-    heroStart: '#ffffff',
-    heroEnd: '#eaf2ff',
-    heroMid: '#dbeafe',
     isLightHero: true,
-    fabShadow: 'rgba(0, 87, 217, 0.34)',
-    focusRing: 'rgba(0, 87, 217, 0.2)',
+  },
+
+  // 個性派・メタリック（4色）
+  {
+    id: 'vivid_magenta',
+    category: 'metallic_unique',
+    name: 'ビビッドマゼンタメタリック',
+    primary: '#c2006b',
+    accent: '#e11d84',
+    finish: 'metallic',
+    swatch: '#e11d84',
+    swatchEnd: '#88004b',
+    summaryColor: '#c2006b',
+  },
+  {
+    id: 'midnight_purple',
+    category: 'metallic_unique',
+    name: 'ミッドナイトパープル',
+    primary: '#581c87',
+    accent: '#7e22ce',
+    finish: 'metallic',
+    swatch: '#7e22ce',
+    swatchEnd: '#3b0764',
+    summaryColor: '#6b21a8',
+  },
+  {
+    id: 'turquoise_metallic',
+    category: 'metallic_unique',
+    name: 'ターコイズメタリック',
+    primary: '#0891b2',
+    accent: '#06b6d4',
+    finish: 'metallic',
+    swatch: '#06b6d4',
+    swatchEnd: '#0e7490',
+    summaryColor: '#0891b2',
+  },
+  {
+    id: 'olive_khaki',
+    category: 'metallic_unique',
+    name: 'オリーブカーキ',
+    primary: '#3f6212',
+    accent: '#4d7c0f',
+    finish: 'matte',
+    swatch: '#3f6212',
+    swatchEnd: '#3f6212',
+    summaryColor: '#3f6212',
   },
 ];
 
-// 旧カラーIDとの後方互換マッピング
-const LEGACY_THEME_MAP = {
-  suzuki_cyan: 'sky_blue',
-  teal: 'sky_blue',
-  indigo: 'navy_blue',
-  magenta: 'crimson',
-  bronze: 'gold',
-  olive: 'emerald',
-  slate: 'matte_black',
+// 旧 theme_color ID からの互換フォールバック定義（既存車両の色味を壊さず移行）
+const LEGACY_THEME_FALLBACKS = {
+  silver: { preset: 'gunmetal_silver' },
+  gunmetal: { preset: 'gunmetal_silver' },
+  slate: { preset: 'matte_black' },
+  navy_blue: {
+    preset: null,
+    name: 'ディープネイビー',
+    primary: '#1e3a8a',
+    accent: '#2563eb',
+    finish: 'gloss',
+  },
+  sky_blue: { preset: 'turquoise_metallic' },
+  suzuki_cyan: { preset: 'turquoise_metallic' },
+  teal: { preset: 'turquoise_metallic' },
+  indigo: {
+    preset: null,
+    name: 'ディープネイビー',
+    primary: '#1e3a8a',
+    accent: '#2563eb',
+    finish: 'gloss',
+  },
+  crimson: {
+    preset: null,
+    name: 'ワインレッド',
+    primary: '#9f1239',
+    accent: '#be123c',
+    finish: 'metallic',
+  },
+  magenta: { preset: 'vivid_magenta' },
+  yellow: { preset: 'champion_yellow' },
+  gold: {
+    preset: null,
+    name: 'シャンパンゴールド',
+    primary: '#d97706',
+    accent: '#f59e0b',
+    finish: 'metallic',
+  },
+  bronze: {
+    preset: null,
+    name: 'シャンパンゴールド',
+    primary: '#b45309',
+    accent: '#d97706',
+    finish: 'metallic',
+  },
+  kawasaki_green: { preset: 'kawasaki_lime' },
+  emerald: {
+    preset: null,
+    name: 'ダークグリーン',
+    primary: '#047857',
+    accent: '#059669',
+    finish: 'metallic',
+  },
+  olive: { preset: 'olive_khaki' },
+  brown: {
+    preset: null,
+    name: 'クラシックブラウン',
+    primary: '#78350f',
+    accent: '#92400e',
+    finish: 'gloss',
+  },
+  purple: { preset: 'midnight_purple' },
+  r25_white_blue: { preset: 'white_racing_blue' },
+  r15_matte_pink: {
+    preset: null,
+    name: 'マットブラック×ピンク',
+    primary: '#30343c',
+    accent: '#b83b6e',
+    finish: 'twotone',
+  },
 };
 
-export function getThemeColorMeta(colorId) {
-  const mappedId = LEGACY_THEME_MAP[colorId] || colorId;
-  return (
-    BIKE_THEME_COLORS.find((c) => c.id === mappedId) ||
-    BIKE_THEME_COLORS.find((c) => c.id === 'orange') ||
-    BIKE_THEME_COLORS[0]
-  );
+export function normalizeThemeHex(hex, fallback = '#1e293b') {
+  const s = String(hex || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+  }
+  return fallback;
+}
+
+export function normalizeThemeFinish(finish, fallback = 'gloss') {
+  const f = String(finish || '').trim().toLowerCase();
+  return VALID_THEME_FINISHES.has(f) ? f : fallback;
+}
+
+function parseHexToRgb(hex) {
+  const h = normalizeThemeHex(hex, '#1e293b').slice(1);
+  return {
+    r: parseInt(h.slice(0, 2), 16),
+    g: parseInt(h.slice(2, 4), 16),
+    b: parseInt(h.slice(4, 6), 16),
+  };
+}
+
+function rgbToHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return `#${c(r)}${c(g)}${c(b)}`;
+}
+
+function mixHex(hexA, hexB, ratioB = 0.5) {
+  const a = parseHexToRgb(hexA);
+  const b = parseHexToRgb(hexB);
+  const t = Math.max(0, Math.min(1, ratioB));
+  return rgbToHex(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+}
+
+function hexAlpha(hex, alpha) {
+  const { r, g, b } = parseHexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function getYiq(hex) {
+  const { r, g, b } = parseHexToRgb(hex);
+  return (r * 299 + g * 587 + b * 114) / 1000;
+}
+
+function getChroma(hex) {
+  const { r, g, b } = parseHexToRgb(hex);
+  return Math.max(r, g, b) - Math.min(r, g, b);
+}
+
+export function getPresetById(presetId) {
+  if (!presetId) return null;
+  return BIKE_THEME_COLORS.find((c) => c.id === presetId) || null;
+}
+
+/**
+ * 車両オブジェクトまたはプリセットIDから、統一されたテーマ設定を解決する
+ * - 新 4 カラム（theme_preset / theme_primary / theme_accent / theme_finish）を優先
+ * - 未設定の既存車両は旧 theme_color から安全にフォールバック
+ */
+export function resolveBikeTheme(bikeOrInput) {
+  const defaultPreset = getPresetById('orange') || BIKE_THEME_COLORS[0];
+
+  if (!bikeOrInput) {
+    return {
+      preset: defaultPreset.id,
+      primary: defaultPreset.primary,
+      accent: defaultPreset.accent,
+      accentHighlight: defaultPreset.accentHighlight || defaultPreset.accent,
+      darkEnd: defaultPreset.darkEnd || null,
+      finish: defaultPreset.finish,
+      name: defaultPreset.name,
+      isCustom: false,
+      legacyId: defaultPreset.id,
+      summaryColor: defaultPreset.summaryColor || defaultPreset.primary,
+      isLightHero: Boolean(defaultPreset.isLightHero),
+    };
+  }
+
+  // 文字列（プリセットID or 旧 theme_color）で渡された場合
+  if (typeof bikeOrInput === 'string') {
+    const direct = getPresetById(bikeOrInput);
+    if (direct) {
+      return {
+        preset: direct.id,
+        primary: direct.primary,
+        accent: direct.accent,
+        accentHighlight: direct.accentHighlight || direct.accent,
+        darkEnd: direct.darkEnd || null,
+        finish: direct.finish,
+        name: direct.name,
+        isCustom: false,
+        legacyId: direct.id,
+        summaryColor: direct.summaryColor || direct.primary,
+        isLightHero: Boolean(direct.isLightHero),
+      };
+    }
+    const leg = LEGACY_THEME_FALLBACKS[bikeOrInput];
+    if (leg) {
+      if (leg.preset) return resolveBikeTheme(leg.preset);
+      return {
+        preset: null,
+        primary: normalizeThemeHex(leg.primary),
+        accent: normalizeThemeHex(leg.accent),
+        accentHighlight: normalizeThemeHex(leg.accent),
+        darkEnd: null,
+        finish: normalizeThemeFinish(leg.finish),
+        name: leg.name || 'カスタム',
+        isCustom: true,
+        legacyId: bikeOrInput,
+        summaryColor: leg.finish === 'twotone' || leg.finish === 'mirror' ? leg.accent : leg.primary,
+        isLightHero: getYiq(leg.primary) >= 210,
+      };
+    }
+    return resolveBikeTheme(defaultPreset.id);
+  }
+
+  // オブジェクト（bike レコードまたはカスタム設定オブジェクト）
+  const presetObj = getPresetById(bikeOrInput.theme_preset || bikeOrInput.preset);
+  const rawPrimary = bikeOrInput.theme_primary ?? bikeOrInput.primary;
+  const rawAccent = bikeOrInput.theme_accent ?? bikeOrInput.accent;
+  const rawFinish = bikeOrInput.theme_finish ?? bikeOrInput.finish;
+  const hasExplicitHex = Boolean(rawPrimary && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(rawPrimary).trim()));
+
+  if (presetObj) {
+    return {
+      preset: presetObj.id,
+      primary: hasExplicitHex ? normalizeThemeHex(rawPrimary) : presetObj.primary,
+      accent:
+        rawAccent && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(rawAccent).trim())
+          ? normalizeThemeHex(rawAccent)
+          : presetObj.accent,
+      accentHighlight: presetObj.accentHighlight || presetObj.accent,
+      darkEnd: presetObj.darkEnd || null,
+      finish: rawFinish ? normalizeThemeFinish(rawFinish, presetObj.finish) : presetObj.finish,
+      name: presetObj.name,
+      isCustom: false,
+      legacyId: presetObj.id,
+      summaryColor: presetObj.summaryColor || presetObj.primary,
+      isLightHero: Boolean(presetObj.isLightHero),
+    };
+  }
+
+  // theme_preset === null かつ明示的なカスタムカラーがある場合（カスタム扱い）
+  // ※既存DBでカラム追加直後は default ('#1e293b' / '#3b82f6' / 'gloss') が自動で入るため、
+  //   theme_preset が null かつ theme_color に既存IDがある場合は旧 theme_color 互換を優先する！
+  const isDbDefaultPlaceholder =
+    (bikeOrInput.theme_preset === null || bikeOrInput.theme_preset === undefined || bikeOrInput.theme_preset === '') &&
+    bikeOrInput.theme_color &&
+    bikeOrInput.theme_color !== 'custom' &&
+    normalizeThemeHex(rawPrimary, '') === '#1e293b' &&
+    normalizeThemeHex(rawAccent, '') === '#3b82f6' &&
+    normalizeThemeFinish(rawFinish, 'gloss') === 'gloss';
+
+  if (hasExplicitHex && !isDbDefaultPlaceholder) {
+    const primary = normalizeThemeHex(rawPrimary);
+    const accent = normalizeThemeHex(rawAccent, primary);
+    const finish = normalizeThemeFinish(rawFinish, 'gloss');
+    const finishLabel = THEME_FINISH_META[finish]?.label || 'グロス';
+    const isLight = finish === 'pearl' || (finish === 'twotone' && getYiq(primary) >= 210);
+    return {
+      preset: null,
+      primary,
+      accent,
+      accentHighlight: mixHex(accent, '#ffffff', 0.16),
+      darkEnd: null,
+      finish,
+      name: `カスタム（${finishLabel}）`,
+      isCustom: true,
+      legacyId: 'custom',
+      summaryColor: finish === 'twotone' || finish === 'mirror' ? accent : primary,
+      isLightHero: isLight,
+    };
+  }
+
+  // 旧 theme_color カラムからの互換フォールバック
+  if (bikeOrInput.theme_color) {
+    return resolveBikeTheme(String(bikeOrInput.theme_color));
+  }
+
+  return resolveBikeTheme(defaultPreset.id);
+}
+
+/**
+ * 選択中車両のテーマ設定から、アプリ全体＆ピル＆ボタンで使う CSS カスタムプロパティ群を動的算出する
+ */
+export function computeVehicleThemeTokens(bikeOrInput) {
+  const resolved = resolveBikeTheme(bikeOrInput);
+  const { primary, accent, finish } = resolved;
+  const accentHighlight = resolved.accentHighlight || mixHex(accent, '#ffffff', 0.16);
+  const primaryYiq = getYiq(primary);
+  const accentYiq = getYiq(accent);
+  const primaryChroma = getChroma(primary);
+  const accentChroma = getChroma(accent);
+
+  // ダーク背景上でくっきり光らせる明るい色（カード左ライン・メーカー名・km単位用）
+  const brightenForDark = (hex) => {
+    const y = getYiq(hex);
+    if (y >= 135) return hex;
+    if (y >= 95) return mixHex(hex, '#ffffff', 0.24);
+    return mixHex(hex, '#ffffff', 0.44);
+  };
+
+  // 白背景のグラフ線・サブタブアイコン上で薄すぎる色を視認性確保のために引き締める
+  const readableOnWhite = (hex) => {
+    const y = getYiq(hex);
+    if (y <= 155) return hex;
+    if (y <= 195) return mixHex(hex, '#111827', 0.28);
+    return mixHex(hex, '#1e293b', 0.48);
+  };
+
+  const isLightHero =
+    finish === 'pearl'
+      ? primaryYiq >= 180
+      : finish === 'twotone'
+        ? primaryYiq >= 210
+        : Boolean(resolved.isLightHero);
+
+  // ---- 質感別の各種トークン計算 ----
+  let btnBg = '';
+  let btnText = '#ffffff';
+  let btnBorder = '1px solid transparent';
+  let btnShadow = '';
+
+  let barBg = '';
+  let barBgActive = '';
+  let barGlow = '';
+
+  let pillBorderIdle = '';
+  let pillBgIdle = '';
+  let pillTextIdle = '#1e293b';
+  let pillBorder = '';
+  let pillBg = '';
+  let pillText = '#0f172a';
+  let pillShadow = '';
+
+  let pillUBg = '';
+  let pillUBorder = '#0f172a';
+  let pillUText = '#0f172a';
+  let pillUShadow = '';
+
+  let cardAccent = '';
+  let cardAccentBright = '';
+  let graphStroke = '';
+  let graphFill = '';
+  let uiAccent = '';
+  let uiAccentDark = '';
+  let uiAccentSoft = '';
+  let uiAccentBorder = '';
+  let heroStart = '';
+  let heroEnd = '';
+  let heroMid = '';
+  let cardStart = '';
+  let cardEnd = '';
+  let summaryColor = resolved.summaryColor || primary;
+
+  if (finish === 'pearl') {
+    // パール質感：黒系への変換を完全廃止し、真珠光沢の白グラデーション＋メタリックシルバー枠＋立体シャドウ
+    const isWhitePearl = primaryYiq >= 200;
+    const pearlTop = isWhitePearl ? '#ffffff' : mixHex(primary, '#ffffff', 0.52);
+    const pearlMid = isWhitePearl ? '#f1f5f9' : primary;
+    const pearlBottom = isWhitePearl ? '#e2e8f0' : mixHex(primary, '#94a3b8', 0.24);
+    const silverBorder = accentChroma >= 35 ? accent : '#cbd5e1';
+    const strongSilverBorder = accentChroma >= 35 ? accent : '#94a3b8';
+
+    btnBg = `linear-gradient(145deg, ${pearlTop} 0%, ${pearlMid} 58%, ${pearlBottom} 100%)`;
+    btnText = primaryYiq >= 145 ? '#0f172a' : '#ffffff';
+    btnBorder = `1.5px solid ${silverBorder}`;
+    btnShadow =
+      '0 8px 22px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.95)';
+
+    // アンダーバー：プラチナシルバー〜白の艶グラデーション
+    const barEnd = accentChroma >= 35 ? accent : '#94a3b8';
+    barBg = `linear-gradient(90deg, ${barEnd} 0%, #cbd5e1 44%, #f8fafc 76%, ${barEnd} 100%)`;
+    barBgActive = `linear-gradient(90deg, ${strongSilverBorder} 0%, #e2e8f0 48%, #ffffff 78%, ${strongSilverBorder} 100%)`;
+    barGlow = hexAlpha(strongSilverBorder, 0.65);
+
+    pillBorderIdle = silverBorder;
+    pillBgIdle = `linear-gradient(180deg, ${pearlTop} 0%, ${pearlMid} 100%)`;
+    pillTextIdle = '#334155';
+    pillBorder = strongSilverBorder;
+    pillBg = `linear-gradient(145deg, ${pearlTop} 0%, ${pearlMid} 62%, ${pearlBottom} 100%)`;
+    pillText = '#0f172a';
+    pillShadow = `0 0 0 3px ${hexAlpha(strongSilverBorder, 0.24)}, 0 4px 12px rgba(15, 23, 42, 0.16), inset 0 1px 0 #ffffff`;
+
+    pillUBg = `linear-gradient(180deg, ${pearlTop} 0%, ${pearlMid} 100%)`;
+    pillUBorder = strongSilverBorder;
+    pillUText = '#0f172a';
+    pillUShadow = `0 3px 10px rgba(15, 23, 42, 0.14), 0 0 0 2px ${hexAlpha(strongSilverBorder, 0.18)}, inset 0 1px 0 #ffffff`;
+
+    const effectiveAccent = accentChroma >= 35 ? accent : '#475569';
+    cardAccent = accentChroma >= 35 ? accent : '#cbd5e1';
+    cardAccentBright = accentChroma >= 35 ? brightenForDark(accent) : '#e2e8f0';
+    graphStroke = readableOnWhite(effectiveAccent);
+    graphFill = accentChroma >= 35 ? accent : '#64748b';
+    uiAccent = readableOnWhite(effectiveAccent);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+    uiAccentSoft = accentChroma >= 35 ? mixHex(accent, '#ffffff', 0.9) : '#f1f5f9';
+    uiAccentBorder = silverBorder;
+    heroStart = isLightHero ? '#ffffff' : mixHex(primary, '#0f172a', 0.7);
+    heroEnd = isLightHero ? '#f1f5f9' : mixHex(primary, '#0f172a', 0.55);
+    heroMid = isLightHero ? '#e2e8f0' : mixHex(primary, '#0f172a', 0.42);
+    cardStart = '#111827';
+    cardEnd = '#1e293b';
+    summaryColor = accentChroma >= 35 ? accent : '#94a3b8';
+  } else if (finish === 'metallic') {
+    // メタリック質感：斜め45度のメタリックハイライトグラデーション
+    const darkTone = mixHex(primary, '#0b0f17', 0.34);
+    const sheenTone = mixHex(primary, '#ffffff', 0.3);
+    const deepTone = mixHex(primary, '#0b0f17', 0.2);
+
+    btnBg = `linear-gradient(135deg, ${darkTone} 0%, ${primary} 36%, ${sheenTone} 52%, ${primary} 70%, ${deepTone} 100%)`;
+    btnText = primaryYiq >= 165 ? '#111827' : '#ffffff';
+    btnBorder =
+      primaryYiq >= 165
+        ? '1.5px solid #111827'
+        : `1px solid ${hexAlpha(sheenTone, 0.42)}`;
+    btnShadow = `0 8px 22px ${hexAlpha(primary, 0.38)}, inset 0 1px 0 ${hexAlpha('#ffffff', 0.34)}`;
+
+    barBg = `linear-gradient(135deg, ${darkTone} 0%, ${sheenTone} 48%, ${primary} 100%)`;
+    barBgActive = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#ffffff', 0.42)} 50%, ${accent} 100%)`;
+    barGlow = hexAlpha(primary, 0.66);
+
+    pillBorderIdle = hexAlpha(primary, 0.6);
+    pillBgIdle = `linear-gradient(135deg, ${hexAlpha(darkTone, 0.08)} 0%, ${hexAlpha(primary, 0.13)} 100%)`;
+    pillTextIdle = '#1e293b';
+    pillBorder = primary;
+    pillBg = `linear-gradient(135deg, ${hexAlpha(primary, 0.14)} 0%, ${hexAlpha(sheenTone, 0.26)} 52%, ${hexAlpha(primary, 0.2)} 100%)`;
+    pillText = readableOnWhite(mixHex(primary, '#0f172a', 0.22));
+    pillShadow = `0 0 0 3px ${hexAlpha(primary, 0.24)}, 0 4px 12px ${hexAlpha(primary, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`;
+
+    pillUBg = `linear-gradient(135deg, #ffffff 0%, ${hexAlpha(primary, 0.1)} 100%)`;
+    pillUBorder = darkTone;
+    pillUText = '#0f172a';
+    pillUShadow = `0 3px 10px ${hexAlpha(primary, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
+
+    cardAccent = primary;
+    cardAccentBright = brightenForDark(accentChroma >= 20 ? accent : primary);
+    graphStroke = readableOnWhite(primary);
+    graphFill = primary;
+    uiAccent = readableOnWhite(primary);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+    uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
+    uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
+    heroStart = mixHex(primary, '#0b0f17', 0.72);
+    heroEnd = mixHex(primary, '#0b0f17', 0.58);
+    heroMid = mixHex(primary, '#0b0f17', 0.46);
+    cardStart = heroStart;
+    cardEnd = heroMid;
+    summaryColor = resolved.summaryColor || primary;
+  } else if (finish === 'twotone' || finish === 'mirror') {
+    // ツートン / ミラー質感：アンダーバーは左35%メイン×右65%アクセント、ボタンはベース背景＋アクセント枠＆光彩
+    const isMirror = finish === 'mirror';
+    const isLightBase = primaryYiq >= 200;
+    const baseDarkEnd = resolved.darkEnd || mixHex(primary, '#1e293b', 0.28);
+    const activeAccent = isMirror ? accentHighlight : accent;
+
+    if (isMirror) {
+      const mirrorSpec = mixHex(baseDarkEnd, '#ffffff', 0.14);
+      btnBg = `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 46%, ${mirrorSpec} 58%, ${primary} 100%)`;
+      btnText = '#ffffff';
+      btnBorder = `2px solid ${activeAccent}`;
+      btnShadow = `0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, 0 8px 22px ${hexAlpha(primary, 0.46)}, inset 0 1px 0 rgba(255, 255, 255, 0.16)`;
+    } else if (isLightBase) {
+      const iceTint = mixHex(accent, '#ffffff', 0.91);
+      btnBg = `linear-gradient(145deg, ${primary} 0%, ${iceTint} 100%)`;
+      btnText = mixHex(accent, '#0f172a', 0.24);
+      btnBorder = `2px solid ${accent}`;
+      btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.18)}, 0 8px 20px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`;
+    } else {
+      btnBg = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#0f172a', 0.22)} 100%)`;
+      btnText = primaryYiq >= 152 ? '#111827' : '#ffffff';
+      btnBorder = `2px solid ${accent}`;
+      btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
+    }
+
+    // 2色ツートンアンダーバー（左35%メイン色・右65%アクセント色）
+    const barLeftColor = isLightBase ? '#e2e8f0' : primary;
+    barBg = `linear-gradient(90deg, ${barLeftColor} 0%, ${barLeftColor} 35%, ${accent} 35%, ${accent} 100%)`;
+    barBgActive = `linear-gradient(90deg, ${barLeftColor} 0%, ${barLeftColor} 35%, ${activeAccent} 35%, ${activeAccent} 100%)`;
+    barGlow = hexAlpha(activeAccent, 0.68);
+
+    const lightIce = mixHex(accent, '#ffffff', 0.91);
+    pillBorderIdle = hexAlpha(accent, 0.66);
+    pillBgIdle = isLightBase
+      ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
+      : `linear-gradient(135deg, ${hexAlpha(primary, 0.09)} 0%, ${hexAlpha(accent, 0.12)} 100%)`;
+    pillTextIdle = isLightBase ? mixHex(accent, '#0f172a', 0.22) : '#11161b';
+
+    pillBorder = accent;
+    pillBg = isLightBase
+      ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
+      : `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 100%)`;
+    pillText = isLightBase ? mixHex(accent, '#0f172a', 0.26) : primaryYiq >= 152 ? '#111827' : '#ffffff';
+    pillShadow = isLightBase
+      ? `0 0 0 3px ${hexAlpha(accent, 0.2)}, 0 4px 12px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`
+      : `0 0 0 3px ${hexAlpha(activeAccent, 0.28)}, 0 4px 12px ${hexAlpha(primary, 0.42)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+
+    pillUBg = pillBg;
+    pillUBorder = accent;
+    pillUText = pillText;
+    pillUShadow = isLightBase
+      ? `0 3px 10px ${hexAlpha(accent, 0.22)}, 0 0 0 2px ${hexAlpha(accent, 0.16)}, inset 0 1px 0 #ffffff`
+      : `0 4px 12px ${hexAlpha(primary, 0.42)}, 0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.12)`;
+
+    cardAccent = accent;
+    cardAccentBright = isMirror ? accentHighlight : brightenForDark(accent);
+    graphStroke = readableOnWhite(accent);
+    graphFill = accent;
+    uiAccent = readableOnWhite(accent);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+    uiAccentSoft = mixHex(accent, '#ffffff', 0.91);
+    uiAccentBorder = mixHex(accent, '#ffffff', 0.6);
+
+    if (isLightBase) {
+      heroStart = '#ffffff';
+      heroEnd = lightIce;
+      heroMid = mixHex(accent, '#ffffff', 0.84);
+      cardStart = '#111827';
+      cardEnd = '#1e293b';
+    } else {
+      heroStart = primary;
+      heroEnd = mixHex(primary, baseDarkEnd, 0.5);
+      heroMid = baseDarkEnd;
+      cardStart = primary;
+      cardEnd = baseDarkEnd;
+    }
+    summaryColor = resolved.summaryColor || accent;
+  } else if (finish === 'matte') {
+    // マット質感：光沢グラデーションを排した完全フラット質感＋シャープなボーダー
+    const borderTone = accentChroma >= 15 || accent !== primary ? accent : mixHex(primary, '#ffffff', 0.24);
+    const isLightMatte = primaryYiq >= 152;
+
+    btnBg = primary;
+    btnText = isLightMatte ? '#111827' : '#f8fafc';
+    btnBorder = isLightMatte ? '1.5px solid #111827' : `1.5px solid ${borderTone}`;
+    btnShadow = '0 4px 12px rgba(15, 23, 42, 0.24)';
+
+    barBg = primary;
+    barBgActive = primary;
+    barGlow = hexAlpha(primary, 0.28);
+
+    pillBorderIdle = hexAlpha(primary, 0.62);
+    pillBgIdle = hexAlpha(primary, 0.1);
+    pillTextIdle = '#1e293b';
+    pillBorder = primary;
+    pillBg = hexAlpha(primary, 0.2);
+    pillText = readableOnWhite(primary);
+    pillShadow = `0 0 0 2px ${hexAlpha(primary, 0.2)}, 0 3px 8px rgba(15, 23, 42, 0.14)`;
+
+    pillUBg = '#f8fafc';
+    pillUBorder = primary;
+    pillUText = '#0f172a';
+    pillUShadow = '0 2px 6px rgba(15, 23, 42, 0.14)';
+
+    cardAccent = primary;
+    cardAccentBright = brightenForDark(accentChroma >= 25 ? accent : primary);
+    graphStroke = readableOnWhite(primary);
+    graphFill = primary;
+    uiAccent = readableOnWhite(primary);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.2);
+    uiAccentSoft = mixHex(primary, '#ffffff', 0.91);
+    uiAccentBorder = mixHex(primary, '#ffffff', 0.65);
+    heroStart = mixHex(primary, '#0f172a', 0.36);
+    heroEnd = mixHex(primary, '#0f172a', 0.24);
+    heroMid = mixHex(primary, '#0f172a', 0.16);
+    cardStart = heroStart;
+    cardEnd = heroEnd;
+    summaryColor = resolved.summaryColor || primary;
+  } else {
+    // グロス質感（デフォルト）：鮮やかなソリッド発色＋YIQ輝度による自動濃黒文字＆引き締め枠線
+    const isBrightGloss = primaryYiq >= 150;
+    const glossTop = mixHex(primary, '#ffffff', 0.08);
+    const glossBottom = mixHex(primary, '#0f172a', 0.1);
+
+    btnBg = `linear-gradient(180deg, ${glossTop} 0%, ${primary} 55%, ${glossBottom} 100%)`;
+    btnText = isBrightGloss ? '#111827' : '#ffffff';
+    btnBorder = isBrightGloss
+      ? '1.5px solid #111827'
+      : `1px solid ${hexAlpha('#ffffff', 0.18)}`;
+    btnShadow = isBrightGloss
+      ? `0 6px 18px ${hexAlpha(primary, 0.36)}, inset 0 1px 0 rgba(255, 255, 255, 0.42)`
+      : `0 8px 22px ${hexAlpha(primary, 0.38)}, inset 0 1px 0 rgba(255, 255, 255, 0.2)`;
+
+    barBg = primary;
+    barBgActive = primary;
+    barGlow = hexAlpha(primary, 0.62);
+
+    pillBorderIdle = isBrightGloss ? hexAlpha(mixHex(primary, '#111827', 0.28), 0.72) : hexAlpha(primary, 0.58);
+    pillBgIdle = hexAlpha(primary, isBrightGloss ? 0.14 : 0.1);
+    pillTextIdle = '#111827';
+    pillBorder = isBrightGloss ? '#111827' : primary;
+    pillBg = isBrightGloss ? hexAlpha(primary, 0.28) : hexAlpha(primary, 0.19);
+    pillText = isBrightGloss ? '#111827' : readableOnWhite(mixHex(primary, '#0f172a', 0.18));
+    pillShadow = `0 0 0 3px ${hexAlpha(primary, isBrightGloss ? 0.3 : 0.22)}, 0 4px 12px ${hexAlpha(primary, 0.24)}`;
+
+    pillUBg = hexAlpha(primary, isBrightGloss ? 0.14 : 0.08);
+    pillUBorder = isBrightGloss ? '#111827' : '#0f172a';
+    pillUText = '#111827';
+    pillUShadow = `0 3px 10px ${hexAlpha(primary, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
+
+    cardAccent = primary;
+    cardAccentBright = brightenForDark(primary);
+    graphStroke = readableOnWhite(primary);
+    graphFill = primary;
+    uiAccent = readableOnWhite(primary);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.2);
+    uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
+    uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
+
+    heroStart = mixHex(primary, '#0b0f17', 0.78);
+    heroEnd = mixHex(primary, '#0b0f17', 0.66);
+    heroMid = mixHex(primary, '#0b0f17', 0.54);
+    cardStart = heroStart;
+    cardEnd = heroMid;
+    summaryColor = resolved.summaryColor || primary;
+  }
+
+  return {
+    resolved,
+    isLightHero,
+    finish,
+    summaryColor,
+    cssVars: {
+      // 新規仕様の動的テーマトークン（:root & コンポーネント共通）
+      '--v-btn-bg': btnBg,
+      '--v-btn-text': btnText,
+      '--v-btn-border': btnBorder,
+      '--v-btn-shadow': btnShadow,
+      '--v-bar-bg': barBg,
+      '--v-bar-bg-active': barBgActive,
+      '--v-bar-glow': barGlow,
+      '--v-pill-border': pillBorder,
+      '--v-pill-border-idle': pillBorderIdle,
+      '--v-pill-bg': pillBg,
+      '--v-pill-bg-idle': pillBgIdle,
+      '--v-pill-text': pillText,
+      '--v-pill-text-idle': pillTextIdle,
+      '--v-pill-shadow': pillShadow,
+      '--v-pill-u-bg': pillUBg,
+      '--v-pill-u-border': pillUBorder,
+      '--v-pill-u-text': pillUText,
+      '--v-pill-u-shadow': pillUShadow,
+      '--v-card-accent': cardAccent,
+      '--v-card-accent-bright': cardAccentBright,
+      '--v-graph-stroke': graphStroke,
+      '--v-graph-fill': graphFill,
+      '--v-ui-accent': uiAccent,
+      '--v-ui-accent-soft': uiAccentSoft,
+      '--v-ui-accent-border': uiAccentBorder,
+      // 既存 CSS とのシームレス互換変数
+      '--accent': uiAccent,
+      '--accent-dark': uiAccentDark,
+      '--accent-soft': uiAccentSoft,
+      '--accent-border': uiAccentBorder,
+      '--theme-ui-accent': uiAccent,
+      '--theme-ui-accent-bright': cardAccentBright,
+      '--theme-ui-accent-soft': uiAccentSoft,
+      '--theme-ui-card-start': cardStart,
+      '--theme-ui-card-end': cardEnd,
+      '--bg-hero-start': heroStart,
+      '--bg-hero-end': heroEnd,
+      '--bg-hero-mid': heroMid,
+      '--shadow-fab': btnShadow,
+      '--focus-ring': hexAlpha(uiAccent, 0.2),
+    },
+  };
+}
+
+/**
+ * 車両切り替えピル単体へ適用するインライン CSS 変数文字列を生成
+ */
+export function buildInlinePillStyleAttr(bikeOrInput) {
+  const { cssVars } = computeVehicleThemeTokens(bikeOrInput);
+  const keys = [
+    '--v-pill-border',
+    '--v-pill-border-idle',
+    '--v-pill-bg',
+    '--v-pill-bg-idle',
+    '--v-pill-text',
+    '--v-pill-text-idle',
+    '--v-pill-shadow',
+    '--v-pill-u-bg',
+    '--v-pill-u-border',
+    '--v-pill-u-text',
+    '--v-pill-u-shadow',
+    '--v-bar-bg',
+    '--v-bar-bg-active',
+    '--v-bar-glow',
+  ];
+  return keys.map((k) => `${k}:${cssVars[k]}`).join(';');
+}
+
+/**
+ * 後方互換ヘルパー：ID または bike オブジェクトからテーマメタを返す
+ */
+export function getThemeColorMeta(colorOrBike) {
+  const resolved = resolveBikeTheme(colorOrBike);
+  const tokens = computeVehicleThemeTokens(resolved);
+  const presetObj = getPresetById(resolved.preset);
+  return {
+    id: resolved.preset || resolved.legacyId || 'custom',
+    preset: resolved.preset,
+    name: resolved.name,
+    primary: resolved.primary,
+    accent: tokens.cssVars['--accent'],
+    accentDark: tokens.cssVars['--accent-dark'],
+    accentSoft: tokens.cssVars['--accent-soft'],
+    accentBorder: tokens.cssVars['--accent-border'],
+    accentBright: tokens.cssVars['--v-card-accent-bright'],
+    finish: resolved.finish,
+    swatch: presetObj?.swatch || resolved.primary,
+    swatchEnd:
+      presetObj?.swatchEnd ||
+      (resolved.finish === 'twotone' || resolved.finish === 'mirror'
+        ? resolved.accent
+        : resolved.finish === 'matte'
+          ? resolved.primary
+          : undefined),
+    swatchBorder: presetObj?.swatchBorder || (resolved.finish === 'pearl' ? '#cbd5e1' : undefined),
+    summaryColor: tokens.summaryColor,
+    heroStart: tokens.cssVars['--bg-hero-start'],
+    heroEnd: tokens.cssVars['--bg-hero-end'],
+    heroMid: tokens.cssVars['--bg-hero-mid'],
+    isLightHero: tokens.isLightHero,
+    fabShadow: tokens.cssVars['--shadow-fab'],
+    focusRing: tokens.cssVars['--focus-ring'],
+  };
 }
 
 export const DEADLINE_PRESETS_BY_CURRENCY = {

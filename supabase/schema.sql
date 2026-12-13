@@ -105,6 +105,13 @@ create table if not exists public.bikes (
   manufacturer text not null default '',
   model_year_code text not null default '',
   theme_color text not null default 'orange',
+  theme_preset text,
+  theme_primary text default '#1e293b',
+  theme_accent text default '#3b82f6',
+  theme_finish text default 'gloss' check (
+    theme_finish is null
+    or theme_finish in ('pearl', 'metallic', 'gloss', 'matte', 'twotone', 'mirror')
+  ),
   vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
   ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
   license_plate text not null default '',
@@ -139,6 +146,10 @@ alter table public.bikes
   add column if not exists manufacturer text not null default '',
   add column if not exists model_year_code text not null default '',
   add column if not exists theme_color text not null default 'orange',
+  add column if not exists theme_preset text,
+  add column if not exists theme_primary text default '#1e293b',
+  add column if not exists theme_accent text default '#3b82f6',
+  add column if not exists theme_finish text default 'gloss',
   add column if not exists vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
   add column if not exists ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
   add column if not exists license_plate text not null default '',
@@ -191,6 +202,29 @@ $$;
 alter table public.bikes
   add constraint bikes_currency_check
   check (currency in ('JPY', 'NTD', 'USD', 'EUR', 'KRW', 'THB'));
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.bikes'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%theme_finish%'
+  loop
+    execute format('alter table public.bikes drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.bikes
+  add constraint bikes_theme_finish_check
+  check (
+    theme_finish is null
+    or theme_finish in ('pearl', 'metallic', 'gloss', 'matte', 'twotone', 'mirror')
+  );
 
 create index if not exists idx_bikes_user_created
   on public.bikes (user_id, created_at asc);

@@ -2,12 +2,21 @@ import { APP_CONFIG } from '../../config.js';
 import {
   BIKE_THEME_COLORS,
   COOLING_TYPES,
+  CUSTOM_THEME_FINISH_OPTIONS,
+  THEME_FINISH_META,
+  THEME_PRESET_CATEGORIES,
+  buildInlinePillStyleAttr,
+  computeVehicleThemeTokens,
   getCategoriesByVehicleType,
   getDeadlinePresetsByCurrency,
   getManufacturerPresets,
+  getPresetById,
   getThemeColorMeta,
   getTrackerMatchingCategories,
-} from '../utils/bikeKnowledge.js?v=48';
+  normalizeThemeFinish,
+  normalizeThemeHex,
+  resolveBikeTheme,
+} from '../utils/bikeKnowledge.js?v=49';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -26,7 +35,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=48';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=49';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -823,7 +832,12 @@ export class ModalManager {
     const defaultFuelType = bike?.default_fuel_type || '';
     const selectedCooling = bike?.cooling_type || '';
     let selectedCategory = bike?.bike_category || '';
-    let selectedThemeColor = getThemeColorMeta(bike?.theme_color).id;
+    const initialTheme = resolveBikeTheme(bike || 'yamaha_blue');
+    let selectedThemePreset = initialTheme.preset; // string | null (null = custom)
+    let selectedThemePrimary = initialTheme.primary;
+    let selectedThemeAccent = initialTheme.accent;
+    let selectedThemeFinish = initialTheme.finish;
+    const isInitiallyCustomTheme = initialTheme.isCustom;
     let isSubmitting = false;
 
     const showPlateChecked = bike ? bike.show_license_plate !== false : true;
@@ -876,19 +890,58 @@ export class ModalManager {
     let posY = Math.max(0, Math.min(100, Number(bike?.photo_pos_y ?? 50)));
     let photoScale = Math.max(1, Math.min(2.5, Number(bike?.photo_scale ?? 1) || 1));
 
-    const themeSwatchesHtml = BIKE_THEME_COLORS.map((c) => {
-      const swatchColor = c.swatch || c.accent;
-      const swatchEnd = c.swatchEnd || (c.isLightHero ? '#cbd5e1' : c.heroStart);
-      const ringBorder = c.swatchBorder ? `box-shadow:inset 0 0 0 1px ${c.swatchBorder};` : '';
+    const buildSwatchDotBg = (c) => {
+      if (c.finish === 'pearl') {
+        return 'linear-gradient(145deg, #ffffff 0%, #f1f5f9 58%, #cbd5e1 100%)';
+      }
+      if (c.finish === 'matte') {
+        return c.primary;
+      }
+      if (c.finish === 'twotone' || c.finish === 'mirror') {
+        return `linear-gradient(135deg, ${c.primary} 0%, ${c.primary} 48%, ${c.accent} 52%, ${c.accent} 100%)`;
+      }
+      if (c.finish === 'metallic') {
+        return `linear-gradient(135deg, ${c.swatchEnd || c.primary} 0%, ${c.swatch || c.primary} 48%, #ffffff 56%, ${c.primary} 74%, ${c.swatchEnd || c.primary} 100%)`;
+      }
+      return `linear-gradient(135deg, ${c.swatch || c.primary} 0%, ${c.swatchEnd || c.primary} 100%)`;
+    };
+
+    const themeCategoriesHtml = THEME_PRESET_CATEGORIES.map((cat) => {
+      const items = BIKE_THEME_COLORS.filter((c) => c.category === cat.id);
+      if (items.length === 0) return '';
       return `
-      <button type="button" class="color-swatch-btn ${c.id === selectedThemeColor ? 'is-active' : ''}"
-        data-theme-color="${c.id}"
-        aria-label="${escapeHtml(c.name)}"
-        title="${escapeHtml(c.name)}"
-        style="--swatch:${swatchColor};--swatch-dark:${swatchEnd};">
-        <span class="color-swatch-dot" style="${ringBorder}"></span>
-      </button>
-    `;
+        <div class="theme-category-block">
+          <div class="theme-category-label">${escapeHtml(cat.label)}</div>
+          <div class="color-swatch-grid is-categorized" role="radiogroup" aria-label="${escapeHtml(cat.label)}">
+            ${items
+              .map((c) => {
+                const bg = buildSwatchDotBg(c);
+                const ringBorder = c.swatchBorder
+                  ? `box-shadow:inset 0 0 0 1px ${c.swatchBorder};`
+                  : '';
+                return `
+                  <button type="button" class="color-swatch-btn is-finish-${c.finish} ${c.id === selectedThemePreset ? 'is-active' : ''}"
+                    data-theme-preset="${c.id}"
+                    aria-label="${escapeHtml(c.name)}"
+                    title="${escapeHtml(c.name)}（${escapeHtml(THEME_FINISH_META[c.finish]?.label || c.finish)}）">
+                    <span class="color-swatch-dot" style="background:${bg};${ringBorder}"></span>
+                    <span class="color-swatch-caption">${escapeHtml(c.name)}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const customFinishOptionsHtml = CUSTOM_THEME_FINISH_OPTIONS.map((f) => {
+      const isSelected = selectedThemeFinish === f.id || (selectedThemeFinish === 'mirror' && f.id === 'twotone');
+      return `
+        <button type="button" class="custom-finish-chip ${isSelected ? 'is-active' : ''}" data-custom-finish="${f.id}">
+          ${escapeHtml(f.label)}
+        </button>
+      `;
     }).join('');
 
     const coolingOptionsHtml = COOLING_TYPES.map(
@@ -1263,15 +1316,51 @@ export class ModalManager {
             <textarea id="bike-memo" name="memo" rows="2" placeholder="特徴・ショップ連絡先・思い出メモなど">${escapeHtml(bike?.memo || '')}</textarea>
           </div>
 
-          <!-- 車両ごとのテーマカラー選択（一番下） -->
-          <div class="form-section-box" id="bike-theme-section">
+          <!-- 車両ごとのテーマカラー＆塗装質感選択（一番下） -->
+          <div class="form-section-box theme-picker-section" id="bike-theme-section">
             <div class="theme-picker-head">
-              <span class="form-section-title">🎨 テーマカラー（アプリ全体が連動）</span>
-              <span class="theme-selected-name" id="bike-theme-name">${escapeHtml(getThemeColorMeta(selectedThemeColor).name)}</span>
+              <span class="form-section-title">テーマカラー・塗装質感</span>
+              <span class="theme-selected-name" id="bike-theme-name">${escapeHtml(initialTheme.name)}</span>
             </div>
-            <div class="color-swatch-grid" role="radiogroup" aria-label="テーマカラー">
-              ${themeSwatchesHtml}
+
+            <div class="theme-live-preview-box" id="bike-theme-live-preview" aria-label="テーマカラーのリアルタイムプレビュー"></div>
+
+            <div class="theme-categories-stack">
+              ${themeCategoriesHtml}
             </div>
+
+            <details class="custom-theme-details" id="bike-custom-theme-details" ${isInitiallyCustomTheme ? 'open' : ''}>
+              <summary class="details-summary-row">
+                <span>カスタムカラーを作成</span>
+                <span class="details-set-badge ${isInitiallyCustomTheme ? '' : 'is-subtle'}" id="bike-custom-theme-badge">${isInitiallyCustomTheme ? 'カスタム中' : '自由配色'}</span>
+              </summary>
+              <div class="custom-theme-body">
+                <div class="custom-color-pickers-row">
+                  <label class="custom-color-picker-card" for="bike-custom-primary">
+                    <span class="custom-color-picker-title">メインカラー</span>
+                    <span class="custom-color-picker-input-row">
+                      <input type="color" id="bike-custom-primary" value="${escapeHtml(selectedThemePrimary)}" />
+                      <code id="bike-custom-primary-hex">${escapeHtml(selectedThemePrimary.toUpperCase())}</code>
+                    </span>
+                  </label>
+                  <label class="custom-color-picker-card" for="bike-custom-accent">
+                    <span class="custom-color-picker-title">アクセントカラー</span>
+                    <span class="custom-color-picker-input-row">
+                      <input type="color" id="bike-custom-accent" value="${escapeHtml(selectedThemeAccent)}" />
+                      <code id="bike-custom-accent-hex">${escapeHtml(selectedThemeAccent.toUpperCase())}</code>
+                    </span>
+                  </label>
+                </div>
+
+                <div class="field">
+                  <label>塗装質感</label>
+                  <div class="custom-finish-chip-row" id="bike-custom-finish-row" role="radiogroup" aria-label="塗装質感">
+                    ${customFinishOptionsHtml}
+                  </div>
+                  <span class="field-hint" id="bike-custom-finish-desc">${escapeHtml(THEME_FINISH_META[selectedThemeFinish]?.desc || '')}</span>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="form-error" id="bike-form-error" hidden></div>
@@ -1447,17 +1536,125 @@ export class ModalManager {
           });
         });
 
-        root.querySelectorAll('[data-theme-color]').forEach((btn) => {
+        const themeLivePreviewEl = root.querySelector('#bike-theme-live-preview');
+        const customPrimaryInput = root.querySelector('#bike-custom-primary');
+        const customAccentInput = root.querySelector('#bike-custom-accent');
+        const customPrimaryHexEl = root.querySelector('#bike-custom-primary-hex');
+        const customAccentHexEl = root.querySelector('#bike-custom-accent-hex');
+        const customThemeBadgeEl = root.querySelector('#bike-custom-theme-badge');
+        const customFinishDescEl = root.querySelector('#bike-custom-finish-desc');
+
+        const getCurrentThemeDraft = () => ({
+          theme_preset: selectedThemePreset,
+          theme_primary: selectedThemePrimary,
+          theme_accent: selectedThemeAccent,
+          theme_finish: selectedThemeFinish,
+          theme_color: selectedThemePreset || 'custom',
+        });
+
+        const renderThemeLivePreview = () => {
+          const draft = getCurrentThemeDraft();
+          const tokens = computeVehicleThemeTokens(draft);
+          const { resolved, cssVars } = tokens;
+          const finishLabel = THEME_FINISH_META[resolved.finish]?.label || resolved.finish;
+          const pillStyleAttr = buildInlinePillStyleAttr(draft);
+          const previewTitle = String(root.querySelector('#bike-name')?.value || '').trim() || 'マイ愛車';
+
+          if (themeNameEl) {
+            themeNameEl.textContent = resolved.isCustom
+              ? resolved.name
+              : `${resolved.name}・${finishLabel}`;
+          }
+          if (customThemeBadgeEl) {
+            customThemeBadgeEl.textContent = resolved.isCustom ? 'カスタム中' : '自由配色';
+            customThemeBadgeEl.classList.toggle('is-subtle', !resolved.isCustom);
+          }
+          if (customFinishDescEl) {
+            customFinishDescEl.textContent = THEME_FINISH_META[resolved.finish]?.desc || '';
+          }
+          if (customPrimaryInput) customPrimaryInput.value = resolved.primary;
+          if (customAccentInput) customAccentInput.value = resolved.accent;
+          if (customPrimaryHexEl) customPrimaryHexEl.textContent = resolved.primary.toUpperCase();
+          if (customAccentHexEl) customAccentHexEl.textContent = resolved.accent.toUpperCase();
+
+          root.querySelectorAll('[data-theme-preset]').forEach((b) => {
+            b.classList.toggle('is-active', Boolean(selectedThemePreset) && b.getAttribute('data-theme-preset') === selectedThemePreset);
+          });
+          root.querySelectorAll('[data-custom-finish]').forEach((b) => {
+            const f = b.getAttribute('data-custom-finish');
+            const matched =
+              f === selectedThemeFinish || (selectedThemeFinish === 'mirror' && f === 'twotone');
+            b.classList.toggle('is-active', matched);
+          });
+
+          if (themeLivePreviewEl) {
+            themeLivePreviewEl.innerHTML = `
+              <div class="theme-preview-row">
+                <div class="theme-preview-card-mini" style="--v-card-accent:${cssVars['--v-card-accent']};--v-card-accent-bright:${cssVars['--v-card-accent-bright']};background:linear-gradient(145deg, ${cssVars['--theme-ui-card-start']} 0%, ${cssVars['--theme-ui-card-end']} 100%);">
+                  <span class="theme-preview-card-maker">${escapeHtml(finishLabel)}</span>
+                  <strong class="theme-preview-card-name">${escapeHtml(previewTitle)}</strong>
+                </div>
+                <span class="theme-preview-action-btn" style="background:${cssVars['--v-btn-bg']};color:${cssVars['--v-btn-text']};border:${cssVars['--v-btn-border']};box-shadow:${cssVars['--v-btn-shadow']};">
+                  ＋ 給油を記録
+                </span>
+              </div>
+              <div class="theme-preview-pills-row">
+                <span class="theme-preview-pill-a" style="${pillStyleAttr}">
+                  ${escapeHtml(previewTitle)}
+                </span>
+                <span class="theme-preview-pill-b" style="${pillStyleAttr}">
+                  <span class="theme-preview-pill-b-inner">
+                    <span>${escapeHtml(previewTitle)}</span>
+                    <span class="theme-preview-pill-b-bar"></span>
+                  </span>
+                </span>
+              </div>
+            `;
+          }
+        };
+
+        const applyThemeDraftUpdate = (triggerAppPreview = true) => {
+          renderThemeLivePreview();
+          if (triggerAppPreview) {
+            onPreviewTheme?.(getCurrentThemeDraft());
+          }
+        };
+
+        root.querySelectorAll('[data-theme-preset]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            selectedThemeColor = btn.getAttribute('data-theme-color');
-            root.querySelectorAll('[data-theme-color]').forEach((b) =>
-              b.classList.toggle('is-active', b === btn)
-            );
-            const meta = getThemeColorMeta(selectedThemeColor);
-            if (themeNameEl) themeNameEl.textContent = meta.name;
-            onPreviewTheme?.(selectedThemeColor);
+            const presetId = btn.getAttribute('data-theme-preset');
+            const preset = getPresetById(presetId);
+            if (!preset) return;
+            selectedThemePreset = preset.id;
+            selectedThemePrimary = preset.primary;
+            selectedThemeAccent = preset.accent;
+            selectedThemeFinish = preset.finish;
+            applyThemeDraftUpdate(true);
           });
         });
+
+        const handleCustomColorChange = () => {
+          selectedThemePreset = null;
+          selectedThemePrimary = normalizeThemeHex(customPrimaryInput?.value, selectedThemePrimary);
+          selectedThemeAccent = normalizeThemeHex(customAccentInput?.value, selectedThemeAccent);
+          if (selectedThemeFinish === 'mirror') selectedThemeFinish = 'twotone';
+          applyThemeDraftUpdate(true);
+        };
+
+        customPrimaryInput?.addEventListener('input', handleCustomColorChange);
+        customAccentInput?.addEventListener('input', handleCustomColorChange);
+
+        root.querySelectorAll('[data-custom-finish]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextFinish = normalizeThemeFinish(btn.getAttribute('data-custom-finish'), 'gloss');
+            selectedThemePreset = null;
+            selectedThemeFinish = nextFinish;
+            applyThemeDraftUpdate(true);
+          });
+        });
+
+        root.querySelector('#bike-name')?.addEventListener('input', () => renderThemeLivePreview());
+        renderThemeLivePreview();
 
         makerInput.addEventListener('input', renderMakerChips);
         oilInput.addEventListener('input', renderOilChips);
@@ -1606,7 +1803,11 @@ export class ModalManager {
             ownership_type: selectedOwnershipType,
             license_plate: String(fd.get('license_plate') || '').trim(),
             show_license_plate: Boolean(root.querySelector('#bike-show-plate')?.checked),
-            theme_color: selectedThemeColor,
+            theme_color: selectedThemePreset || 'custom',
+            theme_preset: selectedThemePreset,
+            theme_primary: selectedThemePrimary,
+            theme_accent: selectedThemeAccent,
+            theme_finish: selectedThemeFinish,
             displacement_cc: fd.get('displacement_cc'),
             initial_odometer:
               selectedOwnershipType === 'rental'
@@ -5099,7 +5300,7 @@ export class ModalManager {
         <div class="sort-vehicle-list" data-sort-list="${groupKey}">
           ${list
             .map((b, idx) => {
-              const theme = getThemeColorMeta(b.theme_color);
+              const theme = getThemeColorMeta(b);
               const subParts = [];
               if ((b.manufacturer || '').trim()) subParts.push(b.manufacturer.trim());
               if (b.displacement_cc) subParts.push(`${formatNumber(b.displacement_cc)}cc`);

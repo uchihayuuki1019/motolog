@@ -477,36 +477,28 @@ button {
   box-shadow: 0 0 0 3px rgba(51, 65, 85, 0.15), 0 4px 10px rgba(15, 23, 42, 0.12);
 }
 
-/* パターンA「枠線・背景（デフォルト）」：主張感強化版 */
+/* パターンA「枠線・背景（デフォルト）」：塗装質感別 CSS 変数トークン駆動 */
 .bike-pill.is-vehicle-pill {
   min-width: 64px;
-  background: var(--pill-bg-idle, #f8fafc);
-  border: 1.5px solid var(--pill-border-idle, #cbd5e1);
-  color: var(--pill-text-idle, #1e293b);
+  background: var(--v-pill-bg-idle, #f8fafc);
+  border: 1.5px solid var(--v-pill-border-idle, #cbd5e1);
+  color: var(--v-pill-text-idle, #1e293b);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
+.bike-pill.is-vehicle-pill.is-finish-pearl {
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08), inset 0 1px 0 #ffffff;
+}
+
 .bike-pill.is-vehicle-pill.is-active {
-  background: var(--pill-bg-active, #f1f5f9);
-  border: 2.5px solid var(--pill-color, #475569);
+  background: var(--v-pill-bg, #f1f5f9);
+  border: 2.5px solid var(--v-pill-border, #475569);
   padding: 6px 13px;
-  color: var(--pill-text-active, #0f172a);
-  box-shadow: 0 0 0 3px var(--pill-glow, rgba(100, 116, 139, 0.2)), 0 4px 12px var(--pill-shadow-active, rgba(15, 23, 42, 0.16));
+  color: var(--v-pill-text, #0f172a);
+  box-shadow: var(--v-pill-shadow, 0 4px 12px rgba(15, 23, 42, 0.16));
 }
 
-.bike-pill.is-vehicle-pill.is-theme-h2.is-active {
-  box-shadow: 0 0 0 3px rgba(0, 143, 76, 0.28), 0 4px 12px rgba(17, 22, 27, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-
-.bike-pill.is-vehicle-pill.is-theme-white-blue {
-  box-shadow: 0 1px 4px rgba(0, 87, 217, 0.12), inset 0 1px 0 #ffffff;
-}
-
-.bike-pill.is-vehicle-pill.is-theme-white-blue.is-active {
-  box-shadow: 0 0 0 3px rgba(0, 87, 217, 0.2), 0 4px 12px rgba(0, 87, 217, 0.26), inset 0 1px 0 #ffffff;
-}
-
-/* パターンB「アンダーバー」：強化コントラスト＋左端起点の滑らか伸縮アニメーション */
+/* パターンB「アンダーバー」：塗装質感別バー＆左端起点 12px -> 100% 滑らか伸縮アニメーション */
 :root[data-pill-style="underline"] .bike-pill {
   min-height: 40px;
   padding: 7px 14px;
@@ -537,30 +529,23 @@ button {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
-:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-white-blue {
-  background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
-  border-color: #93c5fd;
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-pearl {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08), inset 0 1px 0 #ffffff;
 }
 
-:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-h2 {
-  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
-  border-color: #94a3b8;
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-twotone,
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-mirror {
+  border-color: var(--v-pill-border-idle, #cbd5e1);
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-active {
-  background: var(--pill-bg-underline-active, #f8fafc);
-  border: 1.5px solid var(--pill-border-underline-active, #0f172a);
+  background: var(--v-pill-u-bg, #f8fafc);
+  border: 1.5px solid var(--v-pill-u-border, #0f172a);
   padding: 6px 14px 5px;
-  color: var(--pill-text-underline-active, #0f172a);
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16), 0 0 0 2px var(--pill-glow, rgba(15, 23, 42, 0.08));
-}
-
-:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-h2.is-active {
-  box-shadow: 0 4px 12px rgba(17, 22, 27, 0.42), 0 0 0 2px rgba(0, 143, 76, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-theme-white-blue.is-active {
-  box-shadow: 0 3px 10px rgba(0, 87, 217, 0.22), 0 0 0 2px rgba(0, 87, 217, 0.15), inset 0 1px 0 #ffffff;
+  color: var(--v-pill-u-text, #0f172a);
+  box-shadow: var(--v-pill-u-shadow, 0 3px 10px rgba(15, 23, 42, 0.16));
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill .bike-pill-inner {
@@ -589,15 +574,25 @@ button {
   max-width: 100%;
   height: 3px;
   border-radius: 999px;
-  background-color: var(--pill-bar, #64748b);
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease, box-shadow 240ms ease;
+  background: var(--v-bar-bg, #64748b);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), background 200ms ease, box-shadow 240ms ease;
   will-change: width;
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-pearl .bike-pill-bar,
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-twotone .bike-pill-bar {
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.16);
 }
 
 :root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-active:not(.is-bar-entering) .bike-pill-bar {
   width: 100%;
-  background-color: var(--pill-bar-active, var(--pill-bar, #64748b));
-  box-shadow: 0 0 8px var(--pill-bar-glow, rgba(100, 116, 139, 0.55));
+  background: var(--v-bar-bg-active, var(--v-bar-bg, #64748b));
+  box-shadow: 0 0 8px var(--v-bar-glow, rgba(100, 116, 139, 0.55));
+}
+
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-pearl.is-active:not(.is-bar-entering) .bike-pill-bar,
+:root[data-pill-style="underline"] .bike-pill.is-vehicle-pill.is-finish-twotone.is-active:not(.is-bar-entering) .bike-pill-bar {
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.14), 0 0 8px var(--v-bar-glow, rgba(100, 116, 139, 0.55));
 }
 
 .bike-pill-curr {
@@ -649,7 +644,7 @@ button {
   bottom: 0;
   left: 0;
   width: 4px;
-  background: linear-gradient(180deg, var(--theme-ui-accent-bright, var(--accent)) 0%, var(--theme-ui-accent, var(--accent)) 100%);
+  background: linear-gradient(180deg, var(--v-card-accent-bright, var(--theme-ui-accent-bright, var(--accent))) 0%, var(--v-card-accent, var(--theme-ui-accent, var(--accent))) 100%);
 }
 
 .bike-hero-maker {
@@ -657,7 +652,7 @@ button {
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--theme-ui-accent-bright, #cbd5e1);
+  color: var(--v-card-accent-bright, var(--theme-ui-accent-bright, #cbd5e1));
   margin-bottom: 1px;
 }
 
@@ -1497,14 +1492,14 @@ button {
 
 .chart-dot {
   fill: #ffffff;
-  stroke: var(--theme-ui-accent, var(--accent));
+  stroke: var(--v-graph-stroke, var(--theme-ui-accent, var(--accent)));
   stroke-width: 2.4;
   transition: all 0.15s ease;
 }
 
 .chart-dot.is-selected {
-  fill: var(--theme-ui-accent, var(--accent));
-  stroke: var(--theme-ui-accent-soft, var(--accent-soft));
+  fill: var(--v-graph-stroke, var(--theme-ui-accent, var(--accent)));
+  stroke: var(--v-ui-accent-soft, var(--theme-ui-accent-soft, var(--accent-soft)));
   stroke-width: 2.5;
 }
 
@@ -2907,9 +2902,9 @@ button {
   right: max(16px, calc(50% - 224px));
   bottom: calc(var(--nav-height) + var(--safe-bottom) + 14px);
   z-index: 35;
-  border: none;
-  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
-  color: #ffffff;
+  border: var(--v-btn-border, 1px solid transparent);
+  background: var(--v-btn-bg, linear-gradient(135deg, var(--accent), var(--accent-dark)));
+  color: var(--v-btn-text, #ffffff);
   border-radius: 999px;
   height: 52px;
   padding: 0 18px;
@@ -2918,8 +2913,8 @@ button {
   gap: 7px;
   font-size: 14px;
   font-weight: 800;
-  box-shadow: var(--shadow-fab);
-  transition: background 0.25s ease, box-shadow 0.25s ease;
+  box-shadow: var(--v-btn-shadow, var(--shadow-fab));
+  transition: background 0.25s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.25s ease, transform 0.12s ease;
 }
 
 .fab-btn:active {
@@ -3805,16 +3800,23 @@ input[type="number"] {
   min-height: 28px;
 }
 
-/* 16色テーマカラースウォッチグリッド */
+/* 車両編集：カテゴリ別 15種テーマカラー＆塗装質感ピッカー・カスタムビルダー */
+.theme-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .theme-picker-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .theme-selected-name {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 800;
   color: var(--accent-dark);
   background: var(--accent-soft);
@@ -3824,38 +3826,302 @@ input[type="number"] {
   white-space: nowrap;
 }
 
+.theme-live-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+}
+
+.theme-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theme-preview-card-mini {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  border-radius: 10px;
+  padding: 8px 10px 8px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.theme-preview-card-mini::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: linear-gradient(180deg, var(--v-card-accent-bright) 0%, var(--v-card-accent) 100%);
+}
+
+.theme-preview-card-maker {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--v-card-accent-bright);
+  text-transform: uppercase;
+}
+
+.theme-preview-card-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.theme-preview-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.theme-preview-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.theme-preview-pill-a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--v-pill-bg);
+  border: 2.5px solid var(--v-pill-border);
+  color: var(--v-pill-text);
+  box-shadow: var(--v-pill-shadow);
+}
+
+.theme-preview-pill-b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--v-pill-u-bg);
+  border: 1.5px solid var(--v-pill-u-border);
+  color: var(--v-pill-u-text);
+  box-shadow: var(--v-pill-u-shadow);
+}
+
+.theme-preview-pill-b-inner {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  line-height: 1.15;
+}
+
+.theme-preview-pill-b-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--v-bar-bg-active, var(--v-bar-bg));
+  box-shadow: 0 0 6px var(--v-bar-glow);
+}
+
+.theme-categories-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.theme-category-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-category-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
 .color-swatch-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 10px;
+  gap: 8px;
+}
+
+.color-swatch-grid.is-categorized {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
 }
 
 .color-swatch-btn {
   width: 100%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  border: 2px solid transparent;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
   background: #ffffff;
-  padding: 3px;
+  padding: 6px 4px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  transition: transform 0.12s ease, border-color 0.15s ease;
+  justify-content: flex-start;
+  gap: 5px;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .color-swatch-dot {
-  width: 100%;
-  height: 100%;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--swatch) 0%, var(--swatch-dark) 100%);
   display: block;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.35), 0 1px 3px rgba(15, 23, 42, 0.18);
+}
+
+.color-swatch-btn.is-finish-matte .color-swatch-dot {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+}
+
+.color-swatch-caption {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-sub);
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .color-swatch-btn.is-active {
-  border-color: var(--accent);
-  transform: scale(1.1);
-  box-shadow: 0 0 0 2px #ffffff, 0 2px 8px rgba(15, 23, 42, 0.2);
+  border-color: var(--v-ui-accent, var(--accent));
+  background: var(--v-ui-accent-soft, var(--accent-soft));
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+
+.color-swatch-btn.is-active .color-swatch-caption {
+  color: var(--text-main);
+  font-weight: 800;
+}
+
+.custom-theme-details {
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 9px 11px;
+}
+
+.custom-theme-details > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.custom-theme-details[open] > .details-summary-row::before {
+  content: "▾";
+}
+
+.custom-theme-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.custom-color-pickers-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.custom-color-picker-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.custom-color-picker-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-sub);
+}
+
+.custom-color-picker-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-color-picker-input-row input[type="color"] {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.custom-color-picker-input-row code {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.custom-finish-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.custom-finish-chip {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.custom-finish-chip.is-active {
+  border-color: var(--v-ui-accent, var(--accent));
+  background: var(--v-ui-accent-soft, var(--accent-soft));
+  color: var(--text-main);
+  font-weight: 800;
 }
 
 /* ==========================================================================
@@ -4148,8 +4414,10 @@ input[type="number"] {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
-  color: #ffffff;
+  background: var(--v-btn-bg, linear-gradient(135deg, var(--accent), var(--accent-dark)));
+  color: var(--v-btn-text, #ffffff);
+  border: var(--v-btn-border, 1px solid transparent);
+  box-shadow: var(--v-btn-shadow, none);
 }
 
 .btn-dark {
@@ -4656,12 +4924,6 @@ input[type="number"] {
   font-weight: 700;
 }
 
-:root.is-light-hero .bike-hero-card .trip-hero-vehicle-pill,
-:root.is-light-hero .bike-hero-card .trip-hero-date-pill {
-  background: rgba(15, 23, 42, 0.08);
-  color: #1e293b;
-}
-
 .trip-detail-title {
   margin: 0;
   font-size: 19px;
@@ -4710,12 +4972,6 @@ input[type="number"] {
   font-size: 13px;
   font-weight: 800;
   text-decoration: none;
-}
-
-:root.is-light-hero .bike-hero-card .trip-route-link-btn {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent-dark);
 }
 
 /* 旅コスト＆自動連携給油カード */
@@ -6864,10 +7120,6 @@ input[type="number"] {
   line-height: 1;
 }
 
-:root.is-light-hero .bike-hero-card .trip-hero-date-text {
-  color: rgba(30, 41, 59, 0.66);
-}
-
 .trip-detail-hero-banner .trip-hero-date-text {
   color: rgba(255, 255, 255, 0.78);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
@@ -7010,12 +7262,6 @@ input[type="number"] {
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
-}
-
-:root.is-light-hero .bike-hero-card.trip-detail-hero .trip-hero-add-cover-btn {
-  border-color: #94a3b8;
-  background: rgba(255, 255, 255, 0.78);
-  color: #334155;
 }
 
 /* 旅編集モーダル：タイムライン写真からカバー選択バー */
