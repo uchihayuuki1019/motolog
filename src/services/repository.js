@@ -875,13 +875,29 @@ function normalizeTripSpots(list) {
     } else {
       const place_name = String(item.place_name || '').trim();
       const memo = String(item.memo || '').trim();
-      const photo_path = String(item.photo_path || '').trim();
-      if (place_name.length > 0 || memo.length > 0 || photo_path.length > 0) {
+      const photo_paths = [];
+      const seenPaths = new Set();
+      if (Array.isArray(item.photo_paths)) {
+        for (const p of item.photo_paths) {
+          const clean = String(p || '').trim();
+          if (clean && !seenPaths.has(clean)) {
+            seenPaths.add(clean);
+            photo_paths.push(clean);
+          }
+        }
+      }
+      const singlePath = String(item.photo_path || '').trim();
+      if (singlePath && !seenPaths.has(singlePath)) {
+        photo_paths.unshift(singlePath);
+      }
+      const photo_path = photo_paths[0] || '';
+      if (place_name.length > 0 || memo.length > 0 || photo_paths.length > 0) {
         const entry = {
           id: String(item.id || generateId()),
           place_name,
           memo,
           photo_path,
+          ...(photo_paths.length > 0 ? { photo_paths } : {}),
         };
         const authorId = String(item.author_id || '').trim();
         const authorName = String(item.author_name || '').trim();
@@ -2770,15 +2786,46 @@ export class MotoRepository {
       if (deferredSpotPhotos && typeof deferredSpotPhotos === 'object') {
         const entries = Object.entries(deferredSpotPhotos);
         if (entries.length > 0) {
-          const uploadedBySpotId = new Map();
-          for (const [spotId, photoObj] of entries) {
+          const uploadedSingleBySpotId = new Map();
+          const uploadedMultiBySpotId = new Map();
+          for (const [key, photoObj] of entries) {
             if (!photoObj?.blob) continue;
             const path = await this.uploadTripSpotPhoto(bikeId || 'trip', tripId, photoObj);
-            uploadedBySpotId.set(String(spotId), path);
+            const sepIdx = String(key).lastIndexOf('::');
+            if (sepIdx > 0) {
+              const sid = String(key).slice(0, sepIdx);
+              const pIdx = Number(String(key).slice(sepIdx + 2));
+              if (!uploadedMultiBySpotId.has(sid)) uploadedMultiBySpotId.set(sid, new Map());
+              uploadedMultiBySpotId.get(sid).set(pIdx, path);
+            } else {
+              uploadedSingleBySpotId.set(String(key), path);
+            }
           }
           resolvedSpots = normalized.map((item) => {
-            if (item && uploadedBySpotId.has(String(item.id))) {
-              return { ...item, photo_path: uploadedBySpotId.get(String(item.id)) };
+            if (!item) return item;
+            const sid = String(item.id);
+            if (uploadedMultiBySpotId.has(sid)) {
+              const map = uploadedMultiBySpotId.get(sid);
+              const basePaths = Array.isArray(item.photo_paths) && item.photo_paths.length > 0
+                ? [...item.photo_paths]
+                : item.photo_path
+                  ? [item.photo_path]
+                  : [];
+              for (const [idx, path] of map.entries()) {
+                if (Number.isInteger(idx) && idx >= 0) {
+                  basePaths[idx] = path;
+                }
+              }
+              const cleaned = basePaths.filter(Boolean);
+              return {
+                ...item,
+                photo_path: cleaned[0] || '',
+                photo_paths: cleaned,
+              };
+            }
+            if (uploadedSingleBySpotId.has(sid)) {
+              const p = uploadedSingleBySpotId.get(sid);
+              return { ...item, photo_path: p, photo_paths: p ? [p] : [] };
             }
             return item;
           });
@@ -3004,7 +3051,10 @@ export class MotoRepository {
       const paths = [
         ...new Set(
           normalizeTripSpots(trip.spots)
-            .map((s) => s.photo_path)
+            .flatMap((s) => [
+              s.photo_path,
+              ...(Array.isArray(s.photo_paths) ? s.photo_paths : []),
+            ])
             .filter(
               (p) =>
                 typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')

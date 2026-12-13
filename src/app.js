@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=41';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=41';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=42';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=42';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=41';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=41';
+} from './services/offlineStore.js?v=42';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=42';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=41';
-import { renderFuelChart } from './ui/chart.js?v=41';
-import { PhotoLightbox } from './ui/lightbox.js?v=41';
-import { ModalManager } from './ui/modals.js?v=41';
+} from './services/supabaseClient.js?v=42';
+import { renderFuelChart } from './ui/chart.js?v=42';
+import { PhotoLightbox } from './ui/lightbox.js?v=42';
+import { ModalManager } from './ui/modals.js?v=42';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=41';
+} from './utils/bikeKnowledge.js?v=42';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,15 +44,16 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=41';
+} from './utils/currency.js?v=42';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
+  getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=41';
-import { compressImageFile } from './utils/imageCompressor.js?v=41';
+} from './utils/fuelCalculator.js?v=42';
+import { compressImageFile } from './utils/imageCompressor.js?v=42';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -535,8 +536,11 @@ function getTripHeaderPhotoPath(trip) {
   if (coverMeta?.photo_path) {
     return coverMeta.photo_path;
   }
-  const firstWithPhoto = spots.find((s) => typeof s?.photo_path === 'string' && s.photo_path.trim().length > 0);
-  return firstWithPhoto ? firstWithPhoto.photo_path.trim() : '';
+  for (const s of spots) {
+    const first = getSpotPhotoPaths(s)[0];
+    if (first) return first;
+  }
+  return '';
 }
 
 function precacheKeyImagesInSw() {
@@ -656,7 +660,10 @@ async function hydratePhotoUrls() {
   const tripSpotPhotoPaths = state.tripLogs.flatMap((t) => {
     const spots = Array.isArray(t.spots) ? t.spots : [];
     return spots
-      .map((s) => s?.photo_path)
+      .flatMap((s) => [
+        s?.photo_path,
+        ...(Array.isArray(s?.photo_paths) ? s.photo_paths : []),
+      ])
       .filter((p) => typeof p === 'string' && p.length > 0);
   });
   const profileAvatarPaths = (state.profiles || [])
@@ -1628,10 +1635,10 @@ function buildGarageViewHtml() {
   const ownershipTabsHtml = `
     <div class="summary-ownership-tabs" role="tablist" aria-label="所有車両とレンタル・代車の切り替え">
       <button type="button" class="summary-ownership-btn ${!isRentalTab ? 'is-active' : ''}" data-garage-ownership="owned" role="tab" aria-selected="${!isRentalTab}">
-        🏠 所有車両 (${ownedVehicles.length})
+        所有車両 (${ownedVehicles.length})
       </button>
       <button type="button" class="summary-ownership-btn ${isRentalTab ? 'is-active' : ''}" data-garage-ownership="rental" role="tab" aria-selected="${isRentalTab}">
-        🔑 レンタル / 代車 (${rentalVehicles.length})
+        レンタル / 代車 (${rentalVehicles.length})
       </button>
     </div>
   `;
@@ -3383,10 +3390,19 @@ function buildTripDetailViewHtml(trip) {
   const perPersonCost = Math.round(stats.tripTotalCost / memberCount);
   const activeTab = state.activeTripDetailTab === 'cost' ? 'cost' : 'memories';
 
-  const photoSpots = stats.spots.filter((s) => Boolean(getResolvedPhotoUrl(s.photo_path)));
+  const albumPhotos = stats.spots.flatMap((s) =>
+    getSpotPhotoPaths(s)
+      .map((photoPath, photoIndex) => ({
+        spot: s,
+        photoPath,
+        photoIndex,
+        url: getResolvedPhotoUrl(photoPath),
+      }))
+      .filter((entry) => Boolean(entry.url))
+  );
   const isAlbumExpanded = state.tripAlbumExpandedIds.has(trip.id);
-  const albumLimit = 9;
-  const visibleAlbumSpots = isAlbumExpanded ? photoSpots : photoSpots.slice(0, albumLimit);
+  const albumLimit = 6;
+  const visibleAlbumPhotos = isAlbumExpanded ? albumPhotos : albumPhotos.slice(0, albumLimit);
 
   // 左タブ：参加者・旅のアルバム・タイムライン（思い出・共有）
   const participantsChipsHtml = participants
@@ -3440,36 +3456,29 @@ function buildTripDetailViewHtml(trip) {
   const albumCardHtml = `
     <section class="card trip-album-card">
       <div class="care-card-header">
-        <h3 class="care-card-title">🖼️ 旅のアルバム (${photoSpots.length}枚)</h3>
+        <h3 class="care-card-title">🖼️ 旅のアルバム (${albumPhotos.length}枚)</h3>
         <button type="button" class="care-mini-btn" data-action="add-trip-spot">＋ 写真を追加</button>
       </div>
       ${
-        photoSpots.length === 0
+        albumPhotos.length === 0
           ? `<p class="care-empty-desc">まだ写真がありません。複数枚まとめて追加して、旅のアルバムを作れます（スポット名なしでもOK）。</p>`
           : `
             <div class="trip-album-grid">
-              ${visibleAlbumSpots
-                .map((s) => {
-                  const pUrl = getResolvedPhotoUrl(s.photo_path);
-                  const authorProf = getProfileDisplay(s.author_id || trip.user_id, '', s.author_name);
-                  return `
-                    <button type="button" class="trip-album-tile" data-open-spot-lightbox="${escapeHtml(s.id)}" aria-label="${escapeHtml(s.place_name || '旅の写真')}を拡大">
+              ${visibleAlbumPhotos
+                .map(
+                  ({ spot: s, photoIndex, url: pUrl }) => `
+                    <button type="button" class="trip-album-tile" data-open-spot-lightbox="${escapeHtml(s.id)}" data-photo-index="${photoIndex}" aria-label="${escapeHtml(s.place_name || '旅の写真')}を拡大">
                       <img src="${escapeHtml(pUrl)}" alt="${escapeHtml(s.place_name || '旅の写真')}" loading="lazy" />
-                      ${
-                        memberCount > 1
-                          ? `<span class="trip-album-author-badge" title="${escapeHtml(authorProf.displayName)}">${buildUserAvatarHtml(authorProf, 'xs')}</span>`
-                          : ''
-                      }
                     </button>
-                  `;
-                })
+                  `
+                )
                 .join('')}
             </div>
             ${
-              photoSpots.length > albumLimit
+              albumPhotos.length > albumLimit
                 ? `
               <button type="button" class="trip-album-toggle-btn" data-toggle-trip-album="${escapeHtml(trip.id)}">
-                ${isAlbumExpanded ? 'アルバムを折りたたむ' : `すべての写真を見る（全 ${photoSpots.length}枚）`}
+                ${isAlbumExpanded ? 'アルバムを折りたたむ' : `すべての写真を見る（全 ${albumPhotos.length}枚）`}
               </button>
             `
                 : ''
@@ -3493,16 +3502,48 @@ function buildTripDetailViewHtml(trip) {
         <div class="trip-timeline">
           ${stats.spots
             .map((spot, idx) => {
-              const photoUrl = getResolvedPhotoUrl(spot.photo_path);
+              const spotPhotos = getSpotPhotoPaths(spot)
+                .map((p, pIdx) => ({ path: p, pIdx, url: getResolvedPhotoUrl(p) }))
+                .filter((p) => Boolean(p.url));
               const hasPlaceName = Boolean(spot.place_name);
               const authorHtml = buildAuthorMetaHtml(spot.author_id, spot.author_name, trip.user_id);
+
+              let photosBlockHtml = '';
+              if (spotPhotos.length === 1) {
+                photosBlockHtml = `
+                  <button type="button" class="trip-spot-photo-btn" data-open-spot-lightbox="${escapeHtml(spot.id)}" data-photo-index="${spotPhotos[0].pIdx}" aria-label="${escapeHtml(spot.place_name || '旅の写真')}を拡大表示">
+                    <img src="${escapeHtml(spotPhotos[0].url)}" alt="${escapeHtml(spot.place_name || '旅の写真')}" loading="lazy" />
+                    <span class="photo-thumb-zoom-hint">🔍 拡大</span>
+                  </button>
+                `;
+              } else if (spotPhotos.length >= 2) {
+                const displayPhotos = spotPhotos.slice(0, 4);
+                const extraCount = spotPhotos.length - 4;
+                const gridCountClass = `is-count-${Math.min(4, spotPhotos.length)}`;
+                photosBlockHtml = `
+                  <div class="trip-spot-photo-grid ${gridCountClass}">
+                    ${displayPhotos
+                      .map((p, tileIdx) => {
+                        const showMore = extraCount > 0 && tileIdx === 3;
+                        return `
+                          <button type="button" class="trip-spot-grid-tile ${spotPhotos.length === 3 && tileIdx === 0 ? 'is-tall' : ''}" data-open-spot-lightbox="${escapeHtml(spot.id)}" data-photo-index="${p.pIdx}" aria-label="${escapeHtml(spot.place_name || '旅の写真')} (${tileIdx + 1}/${spotPhotos.length}) を拡大">
+                            <img src="${escapeHtml(p.url)}" alt="${escapeHtml(spot.place_name || '旅の写真')}" loading="lazy" />
+                            ${showMore ? `<span class="trip-spot-photo-more">+${extraCount}</span>` : ''}
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                `;
+              }
+
               return `
                 <div class="trip-timeline-item">
                   <div class="trip-timeline-rail">
                     <span class="trip-timeline-dot">${idx + 1}</span>
                     ${idx < stats.spots.length - 1 ? '<span class="trip-timeline-line"></span>' : ''}
                   </div>
-                  <article class="trip-spot-card ${!hasPlaceName && photoUrl ? 'is-photo-only' : ''}">
+                  <article class="trip-spot-card ${!hasPlaceName && spotPhotos.length > 0 ? 'is-photo-only' : ''}">
                     <div class="trip-spot-head">
                       <div class="trip-spot-head-left">
                         ${hasPlaceName ? `<h4 class="trip-spot-name">${escapeHtml(spot.place_name)}</h4>` : authorHtml}
@@ -3515,16 +3556,7 @@ function buildTripDetailViewHtml(trip) {
                     </div>
                     ${hasPlaceName && authorHtml ? `<div class="trip-spot-author-row">${authorHtml}</div>` : ''}
                     ${spot.memo ? `<p class="trip-spot-memo">${escapeHtml(spot.memo)}</p>` : ''}
-                    ${
-                      photoUrl
-                        ? `
-                      <button type="button" class="trip-spot-photo-btn" data-open-spot-lightbox="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.place_name || '旅の写真')}を拡大表示">
-                        <img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(spot.place_name || '旅の写真')}" loading="lazy" />
-                        <span class="photo-thumb-zoom-hint">🔍 拡大</span>
-                      </button>
-                    `
-                        : ''
-                    }
+                    ${photosBlockHtml}
                   </article>
                 </div>
               `;
@@ -3831,10 +3863,10 @@ function buildTripDetailViewHtml(trip) {
           <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)}"></span>
           <span>${escapeHtml(bikeDisplayName)}</span>
         </span>
-        <span class="trip-hero-date-pill">📅 ${escapeHtml(periodLabel)}</span>
       </div>
 
       <h2 class="trip-detail-title">${escapeHtml(trip.title)}</h2>
+      <div class="trip-hero-date-text">${escapeHtml(periodLabel)}</div>
 
       <div class="trip-hero-odo-strip">
         <div>
@@ -3906,7 +3938,7 @@ function buildTripDetailViewHtml(trip) {
         <span class="tab-count">${stats.spots.length}</span>
       </button>
       <button type="button" class="sub-tab-btn ${activeTab === 'cost' ? 'is-active' : ''}" data-trip-detail-tab="cost" role="tab" aria-selected="${activeTab === 'cost'}">
-        <span>💰 総走行コスト</span>
+        <span>総走行コスト</span>
       </button>
     </div>
 
@@ -4073,12 +4105,12 @@ function buildTripsViewHtml() {
             const bikeTheme = getThemeColorMeta(bike?.theme_color);
             const stats = calculateTripStats(trip, bike, state.fuelLogs, state.maintenanceLogs);
             const periodLabel = formatTripPeriod(stats.startDate, stats.endDate, stats.days);
-            const photoSpots = stats.spots.filter((s) => Boolean((s.photo_path || '').trim()));
+            const allSpotPhotoPaths = stats.spots.flatMap((s) => getSpotPhotoPaths(s));
             const explicitCover = stats.coverMeta?.photo_path ? stats.coverMeta : null;
             const cardPhotoUrl = explicitCover
               ? getKeyCachedPhotoUrl(explicitCover.photo_path)
-              : photoSpots.length > 0
-                ? getKeyCachedPhotoUrl(photoSpots[0].photo_path)
+              : allSpotPhotoPaths.length > 0
+                ? getKeyCachedPhotoUrl(allSpotPhotoPaths[0])
                 : '';
             const cardCoverStyle = explicitCover
               ? getImageCropStyle(explicitCover.pos_x, explicitCover.pos_y, explicitCover.scale)
@@ -4093,7 +4125,7 @@ function buildTripsViewHtml() {
                     ? `
                   <div class="trip-card-cover-wrap">
                     <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" ${cardCoverStyle ? `style="${cardCoverStyle}"` : ''} loading="lazy" />
-                    ${photoSpots.length > 0 ? `<span class="trip-card-photo-count">📸 ${photoSpots.length}枚</span>` : ''}
+                    ${allSpotPhotoPaths.length > 0 ? `<span class="trip-card-photo-count">📸 ${allSpotPhotoPaths.length}枚</span>` : ''}
                   </div>
                 `
                     : ''
@@ -4318,11 +4350,11 @@ function buildBikesManageViewHtml() {
     </div>
     <div class="sub-tabs" role="tablist" aria-label="所有区分の切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'owned' ? 'is-active' : ''}" data-manage-tab="owned" role="tab" aria-selected="${activeTab === 'owned'}">
-        <span>🏠 所有車両</span>
+        <span>所有車両</span>
         <span class="tab-count">${ownedList.length}</span>
       </button>
       <button type="button" class="sub-tab-btn ${activeTab === 'rental' ? 'is-active' : ''}" data-manage-tab="rental" role="tab" aria-selected="${activeTab === 'rental'}">
-        <span>🔑 レンタル / 代車</span>
+        <span>レンタル / 代車</span>
         <span class="tab-count">${rentalList.length}</span>
       </button>
     </div>
@@ -4456,7 +4488,6 @@ function buildSettingsViewHtml() {
               hasPreviewAvatar
                 ? `<button type="button" class="profile-avatar-crop-trigger" id="profile-avatar-crop-trigger" aria-label="プロフィール写真の表示範囲を調整">
                     <span class="user-avatar is-lg"><img src="${escapeHtml(previewAvatarUrl)}" alt="プロフィール写真" style="${draftAvatarStyle}" /></span>
-                    <span class="profile-avatar-crop-badge">✂️</span>
                   </button>`
                 : `<span class="user-avatar is-lg is-placeholder" aria-hidden="true">${escapeHtml(previewInitial)}</span>`
             }
@@ -4465,12 +4496,12 @@ function buildSettingsViewHtml() {
             <div class="profile-display-preview">表示名：<strong>${escapeHtml(draftNickname.trim() || myProfile.displayName)}</strong></div>
             <div class="profile-avatar-btns">
               <label class="btn btn-secondary btn-sm profile-avatar-pick-btn" for="profile-avatar-input">
-                📷 写真を選択
+                写真を選択
                 <input id="profile-avatar-input" type="file" accept="image/*" hidden />
               </label>
               ${
                 hasPreviewAvatar
-                  ? `<button type="button" class="btn btn-secondary btn-sm" id="profile-avatar-adjust-btn">✂️ 位置調整</button>
+                  ? `<button type="button" class="btn btn-secondary btn-sm" id="profile-avatar-adjust-btn">位置調整</button>
                      <button type="button" class="btn btn-danger-ghost btn-sm" id="profile-avatar-remove-btn">削除</button>`
                   : ''
               }
@@ -4571,7 +4602,7 @@ function buildSettingsViewHtml() {
       <summary class="care-details-summary">
         <div class="care-details-summary-left">
           <span class="care-details-chevron">▸</span>
-          <h3 class="care-card-title">🏠 生活拠点通貨の設定</h3>
+          <h3 class="care-card-title">生活拠点通貨の設定</h3>
         </div>
         <span class="field-hint">${escapeHtml(homeSummaryHint)}</span>
       </summary>
@@ -4593,7 +4624,7 @@ function buildSettingsViewHtml() {
       <summary class="care-details-summary">
         <div class="care-details-summary-left">
           <span class="care-details-chevron">▸</span>
-          <h3 class="care-card-title">💱 為替レート設定</h3>
+          <h3 class="care-card-title">為替レート設定</h3>
         </div>
         <span class="field-hint">${escapeHtml(rateSummaryHint)}</span>
       </summary>
@@ -4664,7 +4695,7 @@ function buildSettingsViewHtml() {
       <summary class="care-details-summary">
         <div class="care-details-summary-left">
           <span class="care-details-chevron">▸</span>
-          <h3 class="care-card-title">👥 車両の共有</h3>
+          <h3 class="care-card-title">車両の共有</h3>
         </div>
         <span class="field-hint">${escapeHtml(sharingHint)}</span>
       </summary>
@@ -5187,19 +5218,35 @@ function bindMainEvents() {
       const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (!trip) return;
       const spotId = btn.getAttribute('data-open-spot-lightbox');
+      const targetPhotoIdx = Math.max(0, Number(btn.getAttribute('data-photo-index') || 0));
       const { spots } = splitTripSpotsAndExpenses(trip);
-      const photoSpots = spots.filter((s) => Boolean(s?.photo_path));
-      if (photoSpots.length === 0) return;
-      const resolvedMap = await repo.resolvePhotoUrls(photoSpots.map((s) => s.photo_path));
+      const flatEntries = spots.flatMap((s) =>
+        getSpotPhotoPaths(s).map((path, photoIndex) => ({
+          spot: s,
+          path,
+          photoIndex,
+        }))
+      );
+      if (flatEntries.length === 0) return;
+      const resolvedMap = await repo.resolvePhotoUrls(flatEntries.map((e) => e.path));
       for (const [k, v] of resolvedMap.entries()) {
         state.photoUrlMap.set(k, v);
       }
-      const urls = photoSpots.map((s) => getResolvedPhotoUrl(s.photo_path)).filter(Boolean);
-      const startIdx = Math.max(
-        0,
-        photoSpots.findIndex((s) => String(s.id) === String(spotId))
+      const resolvedEntries = flatEntries
+        .map((e) => ({ ...e, url: getResolvedPhotoUrl(e.path) }))
+        .filter((e) => Boolean(e.url));
+      if (resolvedEntries.length === 0) return;
+      const urls = resolvedEntries.map((e) => e.url);
+      let startIdx = resolvedEntries.findIndex(
+        (e) => String(e.spot.id) === String(spotId) && e.photoIndex === targetPhotoIdx
       );
-      const targetSpot = photoSpots[startIdx];
+      if (startIdx < 0) {
+        startIdx = Math.max(
+          0,
+          resolvedEntries.findIndex((e) => String(e.spot.id) === String(spotId))
+        );
+      }
+      const targetSpot = resolvedEntries[startIdx]?.spot;
       const spotTitlePart = targetSpot?.place_name ? `・${targetSpot.place_name}` : '';
       const spotAuthorPart = targetSpot
         ? ` by ${getProfileDisplay(targetSpot.author_id || trip.user_id, '', targetSpot.author_name).displayName}`
@@ -6708,14 +6755,20 @@ function openTripEditor(trip, { openCropImmediately = false } = {}) {
   const existingCoverUrl = existingCoverPath
     ? getKeyCachedPhotoUrl(existingCoverPath) || getResolvedPhotoUrl(existingCoverPath)
     : '';
+  const seenTimelinePaths = new Set();
   const timelinePhotos = (parsedMeta?.spots || [])
-    .filter((s) => Boolean((s?.photo_path || '').trim()))
-    .map((s) => ({
-      photo_path: s.photo_path.trim(),
-      url: getResolvedPhotoUrl(s.photo_path) || getKeyCachedPhotoUrl(s.photo_path),
-      label: s.place_name || s.memo || 'タイムライン写真',
-    }))
-    .filter((p) => Boolean(p.url));
+    .flatMap((s) =>
+      getSpotPhotoPaths(s).map((p) => ({
+        photo_path: p,
+        url: getResolvedPhotoUrl(p) || getKeyCachedPhotoUrl(p),
+        label: s.place_name || s.memo || 'タイムライン写真',
+      }))
+    )
+    .filter((p) => {
+      if (!p.url || seenTimelinePaths.has(p.photo_path)) return false;
+      seenTimelinePaths.add(p.photo_path);
+      return true;
+    });
 
   modals.openTripModal({
     bikes: orderedVehicles,
@@ -7093,118 +7146,72 @@ function openTripExpenseEditor(trip, expense = null, defaultType = 'toll') {
 
 function openTripSpotEditor(trip, spot) {
   const tripId = trip.id;
-  const existingPhotoUrl = spot?.photo_path ? getResolvedPhotoUrl(spot.photo_path) : '';
+  const existingPhotos = spot
+    ? getSpotPhotoPaths(spot).map((path) => ({
+        path,
+        url: getResolvedPhotoUrl(path) || (path.startsWith('data:') ? path : ''),
+      }))
+    : [];
 
   modals.openTripSpotModal({
     trip,
     spot,
-    existingPhotoUrl,
+    existingPhotos,
     onSave: async (item, photoOptions = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
       const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
-      const removedPaths = [];
       const myProf = getProfileDisplay(state.user?.id, state.user?.email || '');
       const nowIso = new Date().toISOString();
 
-      let nextSpots;
-      let addedCount = 1;
+      const keptPaths = Array.isArray(photoOptions.keptPhotoPaths)
+        ? photoOptions.keptPhotoPaths.map((p) => String(p || '').trim()).filter(Boolean)
+        : [];
+      const removedPaths = (Array.isArray(photoOptions.removedPhotoPaths)
+        ? photoOptions.removedPhotoPaths
+        : []
+      ).filter((p) => p && p !== coverMeta?.photo_path);
+
+      const photosToUpload = Array.isArray(photoOptions.newCompressedPhotos)
+        ? photoOptions.newCompressedPhotos
+        : [];
+      const entryId = spot?.id || `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const deferredSpotPhotos = {};
+      const finalPhotoPaths = [...keptPaths];
 
-      if (spot) {
-        let nextPhotoPath = photoOptions.existingPhotoPath || '';
-        const replacementPhoto =
-          (photoOptions.newCompressedPhotos && photoOptions.newCompressedPhotos[0]) ||
-          photoOptions.newCompressedPhoto ||
-          null;
-        if (replacementPhoto) {
-          try {
-            nextPhotoPath = await repo.uploadTripSpotPhoto(
-              latestTrip.bike_id,
-              tripId,
-              replacementPhoto
-            );
-          } catch (uploadErr) {
-            if (isLikelyNetworkError(uploadErr)) {
-              nextPhotoPath = replacementPhoto.dataUrl || '';
-              deferredSpotPhotos[String(spot.id)] = replacementPhoto;
-            } else {
-              throw uploadErr;
-            }
+      for (let idx = 0; idx < photosToUpload.length; idx += 1) {
+        const photo = photosToUpload[idx];
+        const targetPhotoIdx = finalPhotoPaths.length;
+        let pPath = '';
+        try {
+          pPath = await repo.uploadTripSpotPhoto(latestTrip.bike_id, tripId, photo);
+        } catch (uploadErr) {
+          if (isLikelyNetworkError(uploadErr)) {
+            pPath = photo.dataUrl || '';
+            deferredSpotPhotos[`${entryId}::${targetPhotoIdx}`] = photo;
+          } else {
+            throw uploadErr;
           }
-          if (photoOptions.existingPhotoPath && photoOptions.existingPhotoPath !== coverMeta?.photo_path) {
-            removedPaths.push(photoOptions.existingPhotoPath);
-          }
-        } else if (photoOptions.removeExistingPhoto) {
-          if (photoOptions.existingPhotoPath && photoOptions.existingPhotoPath !== coverMeta?.photo_path) {
-            removedPaths.push(photoOptions.existingPhotoPath);
-          }
-          nextPhotoPath = '';
         }
-
-        nextSpots = list.map((s) =>
-          String(s.id) === String(spot.id)
-            ? {
-                id: spot.id,
-                place_name: item.place_name,
-                memo: item.memo,
-                photo_path: nextPhotoPath,
-                author_id: spot.author_id || state.user?.id || '',
-                author_name: spot.author_name || myProf.displayName,
-                created_at: spot.created_at || nowIso,
-              }
-            : s
-        );
-      } else {
-        const photosToUpload = Array.isArray(photoOptions.newCompressedPhotos)
-          ? photoOptions.newCompressedPhotos
-          : photoOptions.newCompressedPhoto
-            ? [photoOptions.newCompressedPhoto]
-            : [];
-
-        if (photosToUpload.length > 0) {
-          const createdEntries = [];
-          for (let idx = 0; idx < photosToUpload.length; idx += 1) {
-            const photo = photosToUpload[idx];
-            const entryId = `spot-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-            let pPath = '';
-            try {
-              pPath = await repo.uploadTripSpotPhoto(latestTrip.bike_id, tripId, photo);
-            } catch (uploadErr) {
-              if (isLikelyNetworkError(uploadErr)) {
-                pPath = photo.dataUrl || '';
-                deferredSpotPhotos[entryId] = photo;
-              } else {
-                throw uploadErr;
-              }
-            }
-            createdEntries.push({
-              id: entryId,
-              place_name: item.place_name,
-              memo: idx === 0 ? item.memo : '',
-              photo_path: pPath,
-              author_id: state.user?.id || '',
-              author_name: myProf.displayName,
-              created_at: nowIso,
-            });
-          }
-          addedCount = createdEntries.length;
-          nextSpots = [...list, ...createdEntries];
-        } else {
-          nextSpots = [
-            ...list,
-            {
-              id: `spot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              place_name: item.place_name,
-              memo: item.memo,
-              photo_path: '',
-              author_id: state.user?.id || '',
-              author_name: myProf.displayName,
-              created_at: nowIso,
-            },
-          ];
+        if (pPath) {
+          finalPhotoPaths.push(pPath);
         }
       }
+
+      const spotEntry = {
+        id: entryId,
+        place_name: item.place_name,
+        memo: item.memo,
+        photo_path: finalPhotoPaths[0] || '',
+        photo_paths: finalPhotoPaths,
+        author_id: spot?.author_id || state.user?.id || '',
+        author_name: spot?.author_name || myProf.displayName,
+        created_at: spot?.created_at || nowIso,
+      };
+
+      const nextSpots = spot
+        ? list.map((s) => (String(s.id) === String(spot.id) ? spotEntry : s))
+        : [...list, spotEntry];
 
       // 費用明細・期間外給油連携・旅専用給油・手入力上書き・手動走行距離・カバー画像をすべて保持して保存
       const hasDeferredPhotos = Object.keys(deferredSpotPhotos).length > 0;
@@ -7234,8 +7241,8 @@ function openTripSpotEditor(trip, spot) {
           ? item.place_name
             ? `「${item.place_name}」を更新しました`
             : '投稿を更新しました'
-          : addedCount > 1
-            ? `${addedCount}枚の写真をタイムラインに投稿しました`
+          : finalPhotoPaths.length > 1
+            ? `${finalPhotoPaths.length}枚の写真を1つの投稿にまとめて追加しました`
             : item.place_name
               ? `「${item.place_name}」をタイムラインに投稿しました`
               : '写真をタイムラインに投稿しました') + offlineSuffix,
@@ -7248,8 +7255,7 @@ function openTripSpotEditor(trip, spot) {
       const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
         splitTripSpotsAndExpenses(latestTrip);
       const nextSpots = list.filter((s) => String(s.id) !== String(target.id));
-      const removed =
-        target.photo_path && target.photo_path !== coverMeta?.photo_path ? [target.photo_path] : [];
+      const removed = getSpotPhotoPaths(target).filter((p) => p && p !== coverMeta?.photo_path);
       const updated = await repo.updateTripSpots(
         tripId,
         combineTripMeta({

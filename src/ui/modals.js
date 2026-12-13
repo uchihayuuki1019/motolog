@@ -26,7 +26,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=41';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=42';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -4767,13 +4767,37 @@ export class ModalManager {
   /**
    * 旅のタイムライン（写真・立ち寄りスポット）投稿・編集モーダル
    * - スポット名・メモは完全任意（写真だけの投稿にも対応）
-   * - 新規投稿時は複数写真の一括選択＆順次圧縮アップロードに対応
+   * - 複数写真を選んでも1つの投稿枠にまとめて保存・表示（編集時の追加・個別削除にも対応）
    */
-  openTripSpotModal({ trip, spot = null, existingPhotoUrl = '', onSave, onDelete }) {
+  openTripSpotModal({
+    trip,
+    spot = null,
+    existingPhotos = [],
+    existingPhotoUrl = '',
+    onSave,
+    onDelete,
+  }) {
     const isEdit = Boolean(spot);
-    const initialPhotoPath = spot?.photo_path || '';
-    let hasExistingPhoto = Boolean(initialPhotoPath);
-    let removeExistingPhoto = false;
+    const MAX_PHOTOS = 12;
+    let keptPhotos =
+      Array.isArray(existingPhotos) && existingPhotos.length > 0
+        ? existingPhotos
+            .filter((p) => p && String(p.path || '').trim())
+            .map((p) => ({
+              path: String(p.path).trim(),
+              url: String(p.url || '').trim(),
+            }))
+        : spot?.photo_path
+          ? [
+              {
+                path: String(spot.photo_path).trim(),
+                url:
+                  existingPhotoUrl ||
+                  (String(spot.photo_path).startsWith('data:') ? String(spot.photo_path) : ''),
+              },
+            ]
+          : [];
+    const removedPhotoPaths = [];
     let newCompressedPhotos = [];
     let isCompressing = false;
     let isSubmitting = false;
@@ -4781,20 +4805,20 @@ export class ModalManager {
     this._openShell({
       title: isEdit ? 'タイムライン投稿を編集' : '写真・スポットを投稿',
       subtitle: isEdit
-        ? `${trip.title}（スポット名・メモは空欄でも保存できます）`
-        : `${trip.title}（写真だけの投稿・複数枚の一括追加もOK）`,
+        ? `${trip.title}（写真の追加・個別削除もできます）`
+        : `${trip.title}（複数枚選んでも1つの投稿にまとまります）`,
       bodyHtml: `
         <form id="trip-spot-form" class="form-stack">
           <div class="field">
-            <label>写真${isEdit ? '（差し替え可）' : '（複数枚まとめて選択OK）'}</label>
+            <label>写真（複数枚まとめて1つの投稿に追加OK）</label>
             <div id="spot-photo-preview"></div>
             <div class="photo-picker-row">
               <label class="photo-picker-btn" for="spot-photo-library">
-                <span>🖼️ ${isEdit ? '写真を選択' : '写真を選択（複数可）'}</span>
-                <input id="spot-photo-library" type="file" accept="image/*" ${isEdit ? '' : 'multiple'} hidden />
+                <span>写真を選択（複数可）</span>
+                <input id="spot-photo-library" type="file" accept="image/*" multiple hidden />
               </label>
               <label class="photo-picker-btn" for="spot-photo-camera">
-                <span>📷 カメラで撮影</span>
+                <span>カメラで撮影</span>
                 <input id="spot-photo-camera" type="file" accept="image/*" capture="environment" hidden />
               </label>
             </div>
@@ -4834,86 +4858,81 @@ export class ModalManager {
         const submitBtn = root.querySelector('#spot-submit-btn');
 
         const renderPreview = () => {
-          if (isEdit) {
-            const firstNew = newCompressedPhotos[0] || null;
-            const activeUrl = firstNew
-              ? firstNew.dataUrl
-              : hasExistingPhoto && !removeExistingPhoto
-                ? existingPhotoUrl || (initialPhotoPath.startsWith('data:') ? initialPhotoPath : '')
-                : '';
-
-            if (!activeUrl && !(hasExistingPhoto && !removeExistingPhoto)) {
-              previewSlot.innerHTML = '';
-              return;
-            }
-
-            previewSlot.innerHTML = `
-              <div class="spot-photo-preview-card">
-                ${activeUrl ? `<img src="${escapeHtml(activeUrl)}" alt="写真プレビュー" />` : '<div class="cover-preview-empty">読み込み中...</div>'}
-                <div class="photo-preview-meta">
-                  ${
-                    firstNew
-                      ? `<span class="photo-badge is-compressed">${firstNew.width}×${firstNew.height}</span><span class="photo-size-info">${formatBytes(firstNew.originalSize)} → <strong>${formatBytes(firstNew.compressedSize)}</strong></span>`
-                      : `<span class="photo-badge">保存済み写真</span>`
-                  }
-                </div>
-                <button type="button" class="photo-remove-btn" id="spot-remove-photo-btn" aria-label="写真を外す">✕</button>
-              </div>
-            `;
-
-            previewSlot.querySelector('#spot-remove-photo-btn')?.addEventListener('click', () => {
-              if (newCompressedPhotos.length > 0) {
-                newCompressedPhotos = [];
-                statusEl.hidden = true;
-              } else if (hasExistingPhoto) {
-                removeExistingPhoto = true;
-                hasExistingPhoto = false;
-              }
-              renderPreview();
-            });
-            return;
-          }
-
-          // 新規投稿：複数写真プレビュー
-          if (newCompressedPhotos.length === 0) {
+          const totalCount = keptPhotos.length + newCompressedPhotos.length;
+          if (totalCount === 0) {
             previewSlot.innerHTML = '';
             return;
           }
 
-          if (newCompressedPhotos.length === 1) {
-            const p = newCompressedPhotos[0];
-            previewSlot.innerHTML = `
-              <div class="spot-photo-preview-card">
-                <img src="${escapeHtml(p.dataUrl)}" alt="写真プレビュー" />
-                <div class="photo-preview-meta">
-                  <span class="photo-badge is-compressed">${p.width}×${p.height}</span>
-                  <span class="photo-size-info">${formatBytes(p.originalSize)} → <strong>${formatBytes(p.compressedSize)}</strong></span>
+          if (totalCount === 1) {
+            if (keptPhotos.length === 1) {
+              const k = keptPhotos[0];
+              previewSlot.innerHTML = `
+                <div class="spot-photo-preview-card">
+                  ${k.url ? `<img src="${escapeHtml(k.url)}" alt="写真プレビュー" />` : '<div class="cover-preview-empty">読み込み中...</div>'}
+                  <div class="photo-preview-meta">
+                    <span class="photo-badge">保存済み写真</span>
+                  </div>
+                  <button type="button" class="photo-remove-btn" data-remove-kept-photo="0" aria-label="写真を外す">✕</button>
                 </div>
-                <button type="button" class="photo-remove-btn" data-remove-new-photo="0" aria-label="写真を外す">✕</button>
-              </div>
-            `;
+              `;
+            } else {
+              const p = newCompressedPhotos[0];
+              previewSlot.innerHTML = `
+                <div class="spot-photo-preview-card">
+                  <img src="${escapeHtml(p.dataUrl)}" alt="写真プレビュー" />
+                  <div class="photo-preview-meta">
+                    <span class="photo-badge is-compressed">${p.width}×${p.height}</span>
+                    <span class="photo-size-info">${formatBytes(p.originalSize)} → <strong>${formatBytes(p.compressedSize)}</strong></span>
+                  </div>
+                  <button type="button" class="photo-remove-btn" data-remove-new-photo="0" aria-label="写真を外す">✕</button>
+                </div>
+              `;
+            }
           } else {
+            const keptTiles = keptPhotos
+              .map(
+                (k, idx) => `
+              <div class="spot-multi-preview-item">
+                ${k.url ? `<img src="${escapeHtml(k.url)}" alt="保存済み写真 ${idx + 1}" />` : '<div class="cover-preview-empty">...</div>'}
+                <button type="button" class="photo-remove-btn is-mini" data-remove-kept-photo="${idx}" aria-label="この写真を外す">✕</button>
+              </div>
+            `
+              )
+              .join('');
+            const newTiles = newCompressedPhotos
+              .map(
+                (p, idx) => `
+              <div class="spot-multi-preview-item">
+                <img src="${escapeHtml(p.dataUrl)}" alt="追加写真 ${idx + 1}" />
+                <button type="button" class="photo-remove-btn is-mini" data-remove-new-photo="${idx}" aria-label="この写真を外す">✕</button>
+              </div>
+            `
+              )
+              .join('');
             previewSlot.innerHTML = `
               <div class="spot-multi-preview-grid">
-                ${newCompressedPhotos
-                  .map(
-                    (p, idx) => `
-                  <div class="spot-multi-preview-item">
-                    <img src="${escapeHtml(p.dataUrl)}" alt="選択写真 ${idx + 1}" />
-                    <button type="button" class="photo-remove-btn is-mini" data-remove-new-photo="${idx}" aria-label="この写真を外す">✕</button>
-                  </div>
-                `
-                  )
-                  .join('')}
+                ${keptTiles}${newTiles}
               </div>
-              <div class="spot-multi-preview-hint">${newCompressedPhotos.length}枚の写真をまとめてタイムライン＆アルバムに追加します</div>
+              <div class="spot-multi-preview-hint">${totalCount}枚の写真を1つの投稿枠にまとめて表示します</div>
             `;
           }
+
+          previewSlot.querySelectorAll('[data-remove-kept-photo]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const idx = Number(btn.getAttribute('data-remove-kept-photo'));
+              if (Number.isInteger(idx) && idx >= 0 && idx < keptPhotos.length) {
+                const [removed] = keptPhotos.splice(idx, 1);
+                if (removed?.path) removedPhotoPaths.push(removed.path);
+                renderPreview();
+              }
+            });
+          });
 
           previewSlot.querySelectorAll('[data-remove-new-photo]').forEach((btn) => {
             btn.addEventListener('click', () => {
               const idx = Number(btn.getAttribute('data-remove-new-photo'));
-              if (Number.isInteger(idx) && idx >= 0) {
+              if (Number.isInteger(idx) && idx >= 0 && idx < newCompressedPhotos.length) {
                 newCompressedPhotos.splice(idx, 1);
                 if (newCompressedPhotos.length === 0) statusEl.hidden = true;
                 renderPreview();
@@ -4926,7 +4945,16 @@ export class ModalManager {
           const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
           if (files.length === 0) return;
 
-          const targetFiles = isEdit ? [files[0]] : files.slice(0, 12);
+          const remainingSlots = Math.max(0, MAX_PHOTOS - keptPhotos.length - newCompressedPhotos.length);
+          if (remainingSlots === 0) {
+            errEl.textContent = `1つの投稿に添付できる写真は最大 ${MAX_PHOTOS} 枚までです。`;
+            errEl.hidden = false;
+            libraryInput.value = '';
+            cameraInput.value = '';
+            return;
+          }
+
+          const targetFiles = files.slice(0, remainingSlots);
           isCompressing = true;
           submitBtn.disabled = true;
           errEl.hidden = true;
@@ -4947,12 +4975,10 @@ export class ModalManager {
               compressedList.push(compressed);
             }
 
-            if (isEdit) {
-              newCompressedPhotos = compressedList.slice(0, 1);
-              removeExistingPhoto = false;
-            } else {
-              newCompressedPhotos = [...newCompressedPhotos, ...compressedList].slice(0, 12);
-            }
+            newCompressedPhotos = [...newCompressedPhotos, ...compressedList].slice(
+              0,
+              Math.max(0, MAX_PHOTOS - keptPhotos.length)
+            );
 
             const totalOrig = newCompressedPhotos.reduce((s, p) => s + (p.originalSize || 0), 0);
             const totalComp = newCompressedPhotos.reduce((s, p) => s + (p.compressedSize || 0), 0);
@@ -4986,8 +5012,7 @@ export class ModalManager {
           const fd = new FormData(form);
           const place_name = String(fd.get('place_name') || '').trim();
           const memo = String(fd.get('memo') || '').trim();
-          const hasAnyPhoto =
-            newCompressedPhotos.length > 0 || (isEdit && hasExistingPhoto && !removeExistingPhoto);
+          const hasAnyPhoto = keptPhotos.length > 0 || newCompressedPhotos.length > 0;
 
           if (!place_name && !memo && !hasAnyPhoto) {
             errEl.textContent = '写真・スポット名・メモのいずれかを1つ以上入力してください。';
@@ -5008,9 +5033,8 @@ export class ModalManager {
               { id: spot?.id || '', place_name, memo },
               {
                 newCompressedPhotos,
-                newCompressedPhoto: newCompressedPhotos[0] || null,
-                removeExistingPhoto,
-                existingPhotoPath: initialPhotoPath,
+                keptPhotoPaths: keptPhotos.map((p) => p.path),
+                removedPhotoPaths: [...removedPhotoPaths],
               }
             );
             this.close();

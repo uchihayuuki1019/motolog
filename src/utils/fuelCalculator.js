@@ -611,6 +611,26 @@ export function calculateOverallSummary(
   };
 }
 
+export function getSpotPhotoPaths(spot) {
+  if (!spot || typeof spot !== 'object') return [];
+  const list = [];
+  const seen = new Set();
+  if (Array.isArray(spot.photo_paths)) {
+    for (const p of spot.photo_paths) {
+      const clean = String(p || '').trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+  }
+  const single = String(spot.photo_path || '').trim();
+  if (single && !seen.has(single)) {
+    list.unshift(single);
+  }
+  return list;
+}
+
 /**
  * trip_logs.spots JSONB 配列から以下を綺麗に分離する
  * - spots: 立ち寄りスポット・写真投稿（スポット名なしの写真のみ投稿も許可）
@@ -725,13 +745,15 @@ export function splitTripSpotsAndExpenses(trip) {
     } else {
       const place_name = String(item.place_name || '').trim();
       const memo = String(item.memo || '').trim();
-      const photo_path = String(item.photo_path || '').trim();
-      if (place_name || memo || photo_path) {
+      const photo_paths = getSpotPhotoPaths(item);
+      const photo_path = photo_paths[0] || '';
+      if (place_name || memo || photo_paths.length > 0) {
         spots.push({
           id: String(item.id || ''),
           place_name,
           memo,
           photo_path,
+          photo_paths,
           author_id: String(item.author_id || '').trim(),
           author_name: String(item.author_name || '').trim(),
           created_at: String(item.created_at || '').trim(),
