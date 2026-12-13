@@ -858,8 +858,8 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
       barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
-      slitLeft = 'linear-gradient(180deg, #7c6ef2 0%, #6366f1 100%)';
-      slitRight = 'linear-gradient(180deg, #26aef5 0%, #30c5d8 100%)';
+      slitLeft = 'linear-gradient(90deg, #7367f0 0%, #6366f1 100%)';
+      slitRight = 'linear-gradient(90deg, #26aef5 0%, #30c5d8 100%)';
 
       pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
       pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
@@ -898,11 +898,14 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       summaryColor = '#0ea5e9';
     } else {
       if (isMirror) {
-        const mirrorSpec = mixHex(baseDarkEnd, '#ffffff', 0.14);
-        btnBg = `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 46%, ${mirrorSpec} 58%, ${primary} 100%)`;
+        const isH2Mirror = resolved.preset === 'h2_mirror_green';
+        const mirrorBorder = isH2Mirror ? '#00a859' : activeAccent;
+        btnBg = 'linear-gradient(135deg, #090d12 0%, #2e3846 36%, #0d1218 62%, #1e293b 100%)';
         btnText = '#ffffff';
-        btnBorder = `2px solid ${activeAccent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, 0 8px 22px ${hexAlpha(primary, 0.46)}, inset 0 1px 0 rgba(255, 255, 255, 0.16)`;
+        btnBorder = `1.5px solid ${mirrorBorder}`;
+        btnShadow = isH2Mirror
+          ? '0 4px 14px rgba(0, 168, 89, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+          : `0 4px 14px ${hexAlpha(mirrorBorder, 0.35)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
       } else if (isLightBase) {
         const iceTint = mixHex(accent, '#ffffff', 0.91);
         btnBg = `linear-gradient(145deg, ${primary} 0%, ${iceTint} 100%)`;
@@ -916,16 +919,16 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
       }
 
-      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）＆ 右下2本エアロスリット色（アンダーバー左右2色を転用）
+      // 2色ツートン／ミラー アンダーバー（斜め115deg 2色メタリック・レーシングストライプ）＆ 右下45度貫通スリット色（アンダーバー左右2色を転用）
       if (isMirror) {
         const isH2Mirror = resolved.preset === 'h2_mirror_green';
-        const deepAccent = isH2Mirror ? '#005a30' : mixHex(accent, '#060c09', 0.32);
-        const brightAccent = isH2Mirror ? '#00994d' : activeAccent;
-        barBg = `linear-gradient(115deg, #2b3440 0%, #181e26 34.5%, ${deepAccent} 35.5%, ${brightAccent} 100%)`;
-        barBgActive = `linear-gradient(115deg, #2b3440 0%, #181e26 34.5%, ${deepAccent} 35.5%, ${brightAccent} 100%)`;
-        barGlow = isH2Mirror ? 'rgba(0, 153, 77, 0.3)' : hexAlpha(brightAccent, 0.32);
-        slitLeft = 'linear-gradient(180deg, #2b3440 0%, #181e26 100%)';
-        slitRight = `linear-gradient(180deg, ${brightAccent} 0%, ${deepAccent} 100%)`;
+        const deepAccent = isH2Mirror ? '#008f4c' : accent;
+        const brightAccent = isH2Mirror ? '#10b981' : activeAccent;
+        barBg = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+        barGlow = isH2Mirror ? 'rgba(16, 185, 129, 0.36)' : hexAlpha(brightAccent, 0.36);
+        slitLeft = 'linear-gradient(90deg, #94a3b8 0%, #e2e8f0 100%)';
+        slitRight = `linear-gradient(90deg, ${deepAccent} 0%, ${brightAccent} 100%)`;
       } else if (isLightBase) {
         const isWhiteRacingBlue = resolved.preset === 'white_racing_blue';
         const deepAccent = isWhiteRacingBlue ? '#0b2c7a' : mixHex(accent, '#091533', 0.38);
@@ -934,39 +937,52 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
-        slitLeft = 'linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%)';
-        slitRight = `linear-gradient(180deg, ${brightAccent} 0%, ${deepAccent} 100%)`;
+        slitLeft = 'linear-gradient(90deg, #94a3b8 0%, #cbd5e1 100%)';
+        slitRight = `linear-gradient(90deg, ${deepAccent} 0%, ${brightAccent} 100%)`;
       } else {
         const leftMid = mixHex(primary, '#64748b', 0.28);
         barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.32)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barGlow = hexAlpha(activeAccent, 0.68);
-        slitLeft = `linear-gradient(180deg, ${leftMid} 0%, ${primary} 100%)`;
-        slitRight = `linear-gradient(180deg, ${activeAccent} 0%, ${accent} 100%)`;
+        slitLeft = `linear-gradient(90deg, ${primary} 0%, ${leftMid} 100%)`;
+        slitRight = `linear-gradient(90deg, ${accent} 0%, ${activeAccent} 100%)`;
       }
 
       const lightIce = mixHex(accent, '#ffffff', 0.91);
-      pillBorderIdle = hexAlpha(accent, 0.66);
+      const isH2Mirror = isMirror && resolved.preset === 'h2_mirror_green';
+      const mirrorBorderColor = isH2Mirror ? '#00a859' : activeAccent;
+      const mirrorBg = 'linear-gradient(135deg, #090d12 0%, #2e3846 36%, #0d1218 62%, #1e293b 100%)';
+      const mirrorShadow = isH2Mirror
+        ? '0 4px 14px rgba(0, 168, 89, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+        : `0 4px 14px ${hexAlpha(mirrorBorderColor, 0.35)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+
+      pillBorderIdle = isMirror ? hexAlpha(mirrorBorderColor, 0.68) : hexAlpha(accent, 0.66);
       pillBgIdle = isLightBase
         ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
         : `linear-gradient(135deg, ${hexAlpha(primary, 0.09)} 0%, ${hexAlpha(accent, 0.12)} 100%)`;
       pillTextIdle = isLightBase ? mixHex(accent, '#0f172a', 0.22) : '#11161b';
 
-      pillBorder = accent;
+      pillBorder = isMirror ? mirrorBorderColor : accent;
       pillBg = isLightBase
         ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
-        : `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 100%)`;
+        : isMirror
+          ? mirrorBg
+          : `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 100%)`;
       pillText = isLightBase ? mixHex(accent, '#0f172a', 0.26) : primaryYiq >= 152 ? '#111827' : '#ffffff';
       pillShadow = isLightBase
         ? `0 0 0 3px ${hexAlpha(accent, 0.2)}, 0 4px 12px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`
-        : `0 0 0 3px ${hexAlpha(activeAccent, 0.28)}, 0 4px 12px ${hexAlpha(primary, 0.42)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+        : isMirror
+          ? mirrorShadow
+          : `0 0 0 3px ${hexAlpha(activeAccent, 0.28)}, 0 4px 12px ${hexAlpha(primary, 0.42)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
 
       pillUBg = pillBg;
-      pillUBorder = accent;
+      pillUBorder = pillBorder;
       pillUText = pillText;
       pillUShadow = isLightBase
         ? `0 3px 10px ${hexAlpha(accent, 0.22)}, 0 0 0 2px ${hexAlpha(accent, 0.16)}, inset 0 1px 0 #ffffff`
-        : `0 4px 12px ${hexAlpha(primary, 0.42)}, 0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.12)`;
+        : isMirror
+          ? mirrorShadow
+          : `0 4px 12px ${hexAlpha(primary, 0.42)}, 0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.12)`;
 
       cardAccent = accent;
       cardAccentBright = isMirror ? accentHighlight : brightenForDark(accent);

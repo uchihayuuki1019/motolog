@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=61';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=61';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=62';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=62';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=61';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=61';
+} from './services/offlineStore.js?v=62';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=62';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=61';
-import { renderFuelChart } from './ui/chart.js?v=61';
-import { PhotoLightbox } from './ui/lightbox.js?v=61';
-import { ModalManager } from './ui/modals.js?v=61';
+} from './services/supabaseClient.js?v=62';
+import { renderFuelChart } from './ui/chart.js?v=62';
+import { PhotoLightbox } from './ui/lightbox.js?v=62';
+import { ModalManager } from './ui/modals.js?v=62';
 import {
   buildInlinePillStyleAttr,
   buildManageCardStyleAttr,
@@ -27,7 +27,7 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=61';
+} from './utils/bikeKnowledge.js?v=62';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -48,7 +48,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=61';
+} from './utils/currency.js?v=62';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -56,8 +56,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=61';
-import { compressImageFile } from './utils/imageCompressor.js?v=61';
+} from './utils/fuelCalculator.js?v=62';
+import { compressImageFile } from './utils/imageCompressor.js?v=62';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';

@@ -4468,7 +4468,7 @@ input[type="number"] {
   box-shadow: var(--v-btn-shadow, none);
 }
 
-/* 2色テーマ（twotone / mirror）ボタン右下の極細2本エアロスリット（アンダーバー左右2色を転用） */
+/* 2色テーマ（twotone / mirror）ボタン右下の「辺から辺へ抜ける45°極細平行スリット2本」（アンダーバー左右2色を転用） */
 :root[data-theme-finish="twotone"] .fab-btn::before,
 :root[data-theme-finish="mirror"] .fab-btn::before,
 :root[data-theme-finish="twotone"] .btn-primary::before,
@@ -4479,14 +4479,13 @@ input[type="number"] {
 .theme-preview-action-btn[data-theme-finish="mirror"]::before {
   content: "";
   position: absolute;
-  bottom: 0;
-  right: var(--slit-left-right, 20px);
-  width: 3px;
-  height: var(--slit-height, 13px);
-  border-radius: 1px 1px 0 0;
+  width: 44px;
+  height: 1.5px;
+  right: var(--slit-in-right, -11.4px);
+  bottom: var(--slit-in-bottom, 9.8px);
   background: var(--v-slit-left, none);
-  transform: skewX(-24deg);
-  transform-origin: bottom center;
+  transform: rotate(-45deg);
+  transform-origin: center center;
   pointer-events: none;
   z-index: -1;
 }
@@ -4501,27 +4500,44 @@ input[type="number"] {
 .theme-preview-action-btn[data-theme-finish="mirror"]::after {
   content: "";
   position: absolute;
-  bottom: 0;
-  right: var(--slit-right-right, 14px);
-  width: 3px;
-  height: var(--slit-height, 13px);
-  border-radius: 1px 1px 0 0;
+  width: 44px;
+  height: 1.5px;
+  right: var(--slit-out-right, -15px);
+  bottom: var(--slit-out-bottom, 6.3px);
   background: var(--v-slit-right, none);
-  transform: skewX(-24deg);
-  transform-origin: bottom center;
+  transform: rotate(-45deg);
+  transform-origin: center center;
   pointer-events: none;
   z-index: -1;
 }
 
+/* 丸ピル FAB（高さ52px・半径26px）の右下カーブへ4px間隔で辺から辺へ抜ける位置 */
+:root[data-theme-finish="twotone"] .fab-btn,
+:root[data-theme-finish="mirror"] .fab-btn {
+  --slit-in-right: -8.7px;
+  --slit-in-bottom: 12.5px;
+  --slit-out-right: -11.9px;
+  --slit-out-bottom: 9.3px;
+}
+
+/* 小ボタン（高さ36px・角丸11px：選択 / +バイクを登録）の右下コーナーへ4px間隔で抜ける位置 */
 :root[data-theme-finish="twotone"] .btn-primary.btn-sm,
 :root[data-theme-finish="mirror"] .btn-primary.btn-sm,
 .bike-manage-card[data-theme-finish="twotone"] .btn.bike-manage-select-btn,
-.bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn,
+.bike-manage-card[data-theme-finish="mirror"] .btn.bike-manage-select-btn {
+  --slit-in-right: -13.6px;
+  --slit-in-bottom: 7.6px;
+  --slit-out-right: -16.5px;
+  --slit-out-bottom: 4.8px;
+}
+
+/* プレビュー丸ピルボタン（高さ36px・半径18px）の右下カーブへ4px間隔で抜ける位置 */
 .theme-preview-action-btn[data-theme-finish="twotone"],
 .theme-preview-action-btn[data-theme-finish="mirror"] {
-  --slit-left-right: 14px;
-  --slit-right-right: 8px;
-  --slit-height: 10px;
+  --slit-in-right: -11.5px;
+  --slit-in-bottom: 9.7px;
+  --slit-out-right: -14.6px;
+  --slit-out-bottom: 6.6px;
 }
 
 .btn-dark {
