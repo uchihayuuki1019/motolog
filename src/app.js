@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=49';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=49';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=50';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=50';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=49';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=49';
+} from './services/offlineStore.js?v=50';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=50';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=49';
-import { renderFuelChart } from './ui/chart.js?v=49';
-import { PhotoLightbox } from './ui/lightbox.js?v=49';
-import { ModalManager } from './ui/modals.js?v=49';
+} from './services/supabaseClient.js?v=50';
+import { renderFuelChart } from './ui/chart.js?v=50';
+import { PhotoLightbox } from './ui/lightbox.js?v=50';
+import { ModalManager } from './ui/modals.js?v=50';
 import {
   buildInlinePillStyleAttr,
   computeVehicleThemeTokens,
@@ -26,7 +26,7 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=49';
+} from './utils/bikeKnowledge.js?v=50';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -47,7 +47,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=49';
+} from './utils/currency.js?v=50';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -55,8 +55,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=49';
-import { compressImageFile } from './utils/imageCompressor.js?v=49';
+} from './utils/fuelCalculator.js?v=50';
+import { compressImageFile } from './utils/imageCompressor.js?v=50';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -3131,7 +3131,7 @@ function buildSummaryViewHtml() {
       const cnt = countByCurrency[code] || 0;
       return `
         <button type="button" class="currency-switch-btn ${activeSlot === code ? 'is-active' : ''}" data-summary-slot="${code}">
-          <span>${m.flag} ${m.symbol} ${code}</span>
+          <span>${m.flag} ${code}</span>
           <small class="currency-switch-cnt">${cnt}台${idx === 0 && homeCurrencies.length > 1 ? '・主' : ''}</small>
         </button>
       `;
@@ -3160,7 +3160,7 @@ function buildSummaryViewHtml() {
               .map((code) => {
                 const m = CURRENCIES[code];
                 const cnt = countByCurrency[code] || 0;
-                return `<option value="${code}" ${activeOtherSource === code ? 'selected' : ''}>${m.flag} ${m.label} (${cnt}台)</option>`;
+                return `<option value="${code}" ${activeOtherSource === code ? 'selected' : ''}>${m.flag} ${code} (${cnt}台)</option>`;
               })
               .join('')}
           </select>
@@ -3174,12 +3174,12 @@ function buildSummaryViewHtml() {
               ${homeCurrencies
                 .map((code, idx) => {
                   const m = CURRENCIES[code];
-                  return `<option value="${code}" ${convertToHome === code ? 'selected' : ''}>${m.flag} ${m.symbol} ${code}${idx === 0 ? '（主）' : ''}</option>`;
+                  return `<option value="${code}" ${convertToHome === code ? 'selected' : ''}>${m.flag} ${code}${idx === 0 ? '（主）' : ''}</option>`;
                 })
                 .join('')}
             </select>
           `
-              : `<div class="summary-other-fixed-target">${targetMeta.flag} ${targetMeta.shortLabel} に換算して合算</div>`
+              : `<div class="summary-other-fixed-target">${targetMeta.flag} ${targetMeta.code} に換算して合算</div>`
           }
         </div>
       </div>
@@ -3190,7 +3190,7 @@ function buildSummaryViewHtml() {
   const scopeNoun = isRentalMode ? 'レンタル/代車' : '愛車';
   let summaryTotalLabel = '';
   if (!isOtherMode) {
-    summaryTotalLabel = `${targetMeta.flag} ${targetMeta.label} の${scopeNoun} ${summary.perBike.length} 台の累計総費用（同通貨のみ合算）`;
+    summaryTotalLabel = `${targetMeta.flag} ${targetMeta.code} の${scopeNoun} ${summary.perBike.length} 台の累計総費用（同通貨のみ合算）`;
   } else if (activeOtherSource === 'ALL') {
     summaryTotalLabel = `他通貨の${scopeNoun} ${summary.perBike.length} 台の累計総費用（${targetMeta.code} 換算合算）`;
   } else {
@@ -3247,8 +3247,8 @@ function buildSummaryViewHtml() {
             isOtherMode
               ? activeOtherSource === 'ALL'
                 ? `他通貨の${scopeNoun}はまだありません`
-                : `${getCurrencyMeta(activeOtherSource).label} の${scopeNoun}はまだありません`
-              : `${targetMeta.label} の${scopeNoun}はまだありません`
+                : `${getCurrencyMeta(activeOtherSource).flag} ${getCurrencyMeta(activeOtherSource).code} の${scopeNoun}はまだありません`
+              : `${targetMeta.flag} ${targetMeta.code} の${scopeNoun}はまだありません`
           }
         </h3>
         <p>
@@ -3288,7 +3288,7 @@ function buildSummaryViewHtml() {
                         ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
                       </h3>
                       <div class="log-meta-strip" style="margin-top:3px;">
-                        <span class="log-tag">${origMeta.flag} ${origMeta.shortLabel}</span>
+                        <span class="log-tag">${origMeta.flag} ${origMeta.code}</span>
                         <span>走行 ${formatNumber(item.totalDistance, 1)} km</span>
                         ${item.avgKmPerLiter != null ? `<span>平均 ${formatNumber(item.avgKmPerLiter, 1)} km/L</span>` : ''}
                         ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}</span>` : ''}
@@ -4313,12 +4313,10 @@ function buildTripsViewHtml() {
 // ============================================================================
 function buildManageVehicleCardHtml(bike) {
   const stats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
-  const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
   const isSelected = bike.id === state.activeBikeId;
   const coverUrl = getBikeCoverUrl(bike);
   const oilInterval =
     Number(bike.oil_change_interval_km) || (bike.vehicle_type === 'car' ? 5000 : APP_CONFIG.OIL_CHANGE_INTERVAL_KM || 3000);
-  const bikeTheme = getThemeColorMeta(bike);
   const bikeSubHeader = [bike.manufacturer, bike.model_year_code]
     .filter((s) => Boolean((s || '').trim()))
     .join(' • ');
@@ -4347,7 +4345,6 @@ function buildManageVehicleCardHtml(bike) {
           <div>
             ${bikeSubHeader ? `<div class="card-maker-label">${escapeHtml(bikeSubHeader)}</div>` : ''}
             <h3 class="summary-bike-name">
-              <span class="bike-pill-dot" style="background:${getThemeDotBackground(bikeTheme)};margin-right:5px;vertical-align:middle;"></span>
               ${escapeHtml(bike.name)}
             </h3>
             ${

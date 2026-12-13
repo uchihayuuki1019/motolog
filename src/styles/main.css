@@ -2540,6 +2540,12 @@ button {
   gap: 5px;
 }
 
+.summary-split-item .summary-label-with-icon,
+.summary-bike-grid .summary-label-with-icon {
+  display: flex !important;
+  margin-bottom: 3px;
+}
+
 .summary-label-with-icon > span {
   display: inline;
   line-height: 1.25;
