@@ -16,7 +16,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=56';
+} from '../utils/bikeKnowledge.js?v=57';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -35,7 +35,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=56';
+import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=57';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -891,6 +891,9 @@ export class ModalManager {
     let photoScale = Math.max(1, Math.min(2.5, Number(bike?.photo_scale ?? 1) || 1));
 
     const buildSwatchDotBg = (c) => {
+      if (c.swatchBg) {
+        return c.swatchBg;
+      }
       if (c.finish === 'pearl') {
         return 'linear-gradient(145deg, #ffffff 0%, #f1f5f9 58%, #cbd5e1 100%)';
       }
