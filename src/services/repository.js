@@ -4,7 +4,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=52';
+} from '../utils/bikeKnowledge.js?v=53';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -967,6 +967,8 @@ function normalizeRentalInfo(raw) {
     base_fee: cleanNum(src.base_fee),
     start_odo: cleanNum(src.start_odo),
     return_odo: cleanNum(src.return_odo),
+    distance_mode: src.distance_mode === 'manual' ? 'manual' : 'odo',
+    manual_distance: cleanNum(src.manual_distance),
     memo: String(src.memo || '').trim(),
   };
   // SQL未実行環境向けフォールバック値があれば保持

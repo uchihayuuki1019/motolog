@@ -7478,3 +7478,60 @@ input[type="number"] {
     transform: translateY(0);
   }
 }
+
+/* レンタル情報タブ：非編集時の閲覧サマリービュー */
+.rental-info-summary-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.rental-info-summary-item {
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rental-info-summary-item.is-full {
+  grid-column: 1 / -1;
+}
+
+.rental-info-summary-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.rental-info-summary-val {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.rental-info-summary-memo {
+  grid-column: 1 / -1;
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rental-info-summary-memo p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

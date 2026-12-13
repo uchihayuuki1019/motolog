@@ -306,6 +306,13 @@ export function calculateBikeStats(
     rawRental.return_odo !== '' && rawRental.return_odo != null && Number.isFinite(Number(rawRental.return_odo))
       ? Number(rawRental.return_odo)
       : null;
+  const rentalDistanceMode = rawRental.distance_mode === 'manual' ? 'manual' : 'odo';
+  const rentalManualDistance =
+    rawRental.manual_distance !== '' &&
+    rawRental.manual_distance != null &&
+    Number.isFinite(Number(rawRental.manual_distance))
+      ? Math.max(0, Number(rawRental.manual_distance))
+      : null;
   const rentalBaseFee =
     rawRental.base_fee !== '' && rawRental.base_fee != null && Number.isFinite(Number(rawRental.base_fee))
       ? Math.max(0, Number(rawRental.base_fee))
@@ -333,9 +340,11 @@ export function calculateBikeStats(
 
   const baseOdoForDistance = isRental && rentalStartOdo != null ? rentalStartOdo : initialOdo;
   const rentalDistance =
-    rentalStartOdo != null && rentalReturnOdo != null && rentalReturnOdo >= rentalStartOdo
-      ? rentalReturnOdo - rentalStartOdo
-      : Math.max(0, latestOdometer - baseOdoForDistance);
+    rentalDistanceMode === 'manual' && rentalManualDistance != null
+      ? rentalManualDistance
+      : rentalStartOdo != null && rentalReturnOdo != null && rentalReturnOdo >= rentalStartOdo
+        ? rentalReturnOdo - rentalStartOdo
+        : Math.max(0, latestOdometer - baseOdoForDistance);
   const totalDistance = isRental ? rentalDistance : Math.max(0, latestOdometer - initialOdo);
 
   // レンタル利用日数
@@ -357,6 +366,8 @@ export function calculateBikeStats(
     base_fee: rentalBaseFee,
     start_odo: rentalStartOdo,
     return_odo: rentalReturnOdo,
+    distance_mode: rentalDistanceMode,
+    manual_distance: rentalManualDistance,
     memo: String(rawRental.memo || '').trim(),
     distance: rentalDistance,
   };
