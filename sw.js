@@ -1,4 +1,4 @@
-const CACHE_NAME = 'motolog-shell-v36';
+const CACHE_NAME = 'motolog-shell-v37';
 
 const APP_SHELL_ASSETS = [
   './',

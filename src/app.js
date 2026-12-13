@@ -1,6 +1,6 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=36';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=36';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=36';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=37';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=37';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=37';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -10,14 +10,14 @@ import {
   signUpWithEmail,
 } from './services/supabaseClient.js';
 import { renderFuelChart } from './ui/chart.js';
-import { PhotoLightbox } from './ui/lightbox.js?v=36';
-import { ModalManager } from './ui/modals.js?v=36';
+import { PhotoLightbox } from './ui/lightbox.js?v=37';
+import { ModalManager } from './ui/modals.js?v=37';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=36';
+} from './utils/bikeKnowledge.js?v=37';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -36,14 +36,14 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=36';
+} from './utils/currency.js?v=37';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripStats,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=36';
+} from './utils/fuelCalculator.js?v=37';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -64,7 +64,9 @@ const state = {
   fuelLogs: [],
   maintenanceLogs: [],
   tripLogs: [],
+  bikeMembers: [],
   tripTableMissing: false,
+  sharingTableMissing: false,
   photoUrlMap: new Map(),
 
   activeNav: 'garage', // 'garage' | 'summary' | 'trips' | 'bikes' | 'settings'
@@ -217,6 +219,22 @@ function getNextSortOrderForGroup(ownershipType, vehicleType, excludeBikeId = nu
   return maxOrder + 1;
 }
 
+function isBikeOwner(bike) {
+  if (!bike) return false;
+  if (state.mode !== 'supabase' || !state.user?.id) return true;
+  return String(bike.user_id) === String(state.user.id);
+}
+
+function getBikeMembersForBike(bikeId) {
+  if (!bikeId) return [];
+  return (state.bikeMembers || []).filter((m) => String(m.bike_id) === String(bikeId));
+}
+
+function isBikeShared(bike) {
+  if (!bike) return false;
+  return !isBikeOwner(bike) || getBikeMembersForBike(bike.id).length > 0;
+}
+
 function showToast(message, type = 'info') {
   if (!toastRoot) return;
   const el = document.createElement('div');
@@ -294,7 +312,9 @@ async function refreshAllData({ silent = false } = {}) {
     state.fuelLogs = dedupeById(data.fuelLogs);
     state.maintenanceLogs = dedupeById(data.maintenanceLogs);
     state.tripLogs = dedupeById(data.tripLogs || []);
+    state.bikeMembers = dedupeById(data.bikeMembers || []);
     state.tripTableMissing = Boolean(data.tripTableMissing);
+    state.sharingTableMissing = Boolean(data.sharingTableMissing);
     state.loadError = null;
     ensureActiveBikeSelected();
     if (state.activeTripId && !state.tripLogs.some((t) => t.id === state.activeTripId)) {
@@ -340,6 +360,22 @@ async function handleRealtimeEvent(evt) {
       ntd_to_jpy_rate: mergedRates.NTD,
       home_currencies: mergedHomes,
     };
+    render();
+    return;
+  }
+
+  if (table === 'bike_members') {
+    const affectedUid = newRecord?.user_id || oldRecord?.user_id;
+    if (state.user?.id && String(affectedUid) === String(state.user.id)) {
+      // 自分の共有参加・共有解除が発生した場合は権限に連動する車両・記録全体を再同期
+      await refreshAllData({ silent: true });
+      return;
+    }
+    if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord) {
+      upsertById(state.bikeMembers, newRecord);
+    } else if (eventType === 'DELETE' && oldRecord) {
+      state.bikeMembers = state.bikeMembers.filter((m) => m.id !== oldRecord.id);
+    }
     render();
     return;
   }
@@ -697,6 +733,9 @@ function getNavTitle(nav) {
 // ============================================================================
 function buildBikeTypeBadgesHtml(bike) {
   const badges = [];
+  if (isBikeShared(bike)) {
+    badges.push('<span class="hero-badge is-shared">👥 共有中</span>');
+  }
   if (bike.vehicle_type === 'car') {
     badges.push('<span class="hero-badge">🚗 車</span>');
   }
@@ -3111,12 +3150,14 @@ function buildManageVehicleCardHtml(bike) {
               ${escapeHtml(bike.name)}
             </h3>
             <div class="log-meta-strip" style="margin-top:4px;">
+              ${isBikeShared(bike) ? '<span class="log-tag is-shared-tag">👥 共有中</span>' : ''}
               <span class="log-tag ${curr.code === 'JPY' ? 'is-baseline' : 'is-partial'}">${curr.flag} ${curr.shortLabel}</span>
               ${bike.displacement_cc ? `<span>${formatNumber(bike.displacement_cc)} cc</span>` : ''}
               ${bike.default_fuel_type ? `<span>⛽ ${escapeHtml(bike.default_fuel_type)}</span>` : ''}
             </div>
           </div>
           <div class="bike-manage-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
             <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
             <button type="button" class="btn ${isSelected ? 'btn-dark' : 'btn-primary'} btn-sm" data-open-bike="${escapeHtml(bike.id)}">
               ${isSelected ? '選択中' : '開く'}
@@ -3220,6 +3261,9 @@ function buildBikesManageViewHtml() {
     ${activeBannerHtml}
     <div class="section-header">
       <h3 class="section-title">登録済み車両 (${state.bikes.length}台)</h3>
+      <button type="button" class="manage-sort-btn" data-action="join-shared-bike">
+        <span>👥 招待コードで追加</span>
+      </button>
     </div>
     <div class="sub-tabs" role="tablist" aria-label="所有区分の切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'owned' ? 'is-active' : ''}" data-manage-tab="owned" role="tab" aria-selected="${activeTab === 'owned'}">
@@ -3423,6 +3467,41 @@ function buildSettingsViewHtml() {
         </div>
       </div>
     </details>
+
+    <section class="card settings-group">
+      <div>
+        <h3 class="settings-title">👥 車両の共有（家族・パートナー同期）</h3>
+        <p class="settings-desc">
+          オーナーから受け取った6桁の招待コードを入力すると、対象の車両が一覧に追加され、給油・整備・消耗品・写真がリアルタイム同期されます。
+        </p>
+      </div>
+      <div class="form-stack">
+        <button type="button" class="btn btn-primary btn-block" data-action="join-shared-bike">👥 招待コードで車両を追加</button>
+        ${(() => {
+          const sharedBikes = state.bikes.filter((b) => isBikeShared(b));
+          if (sharedBikes.length === 0) return '';
+          return `
+            <div class="settings-shared-list">
+              ${sharedBikes
+                .map((b) => {
+                  const ownerFlag = isBikeOwner(b);
+                  const memberCount = getBikeMembersForBike(b.id).length;
+                  return `
+                    <div class="settings-shared-row">
+                      <div style="min-width:0;">
+                        <strong style="font-size:13px;">${escapeHtml(b.name)}</strong>
+                        <div style="font-size:11px;color:#64748b;">${ownerFlag ? `オーナー（メンバー ${memberCount}人と共有中）` : '共有メンバーとして参加中'}</div>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(b.id)}">管理</button>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `;
+        })()}
+      </div>
+    </section>
 
     <section class="card settings-group">
       <div>
@@ -3845,6 +3924,19 @@ function bindMainEvents() {
   });
   appRoot.querySelectorAll('[data-action="create-trip-from-rental"]').forEach((btn) => {
     btn.addEventListener('click', () => createTripFromActiveRental());
+  });
+
+  // 車両共有モーダル起動・招待コードで車両を追加
+  appRoot.querySelectorAll('[data-share-bike]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-share-bike');
+      const bike = state.bikes.find((b) => b.id === bikeId);
+      if (bike) openBikeShareEditor(bike);
+    });
+  });
+  appRoot.querySelectorAll('[data-action="join-shared-bike"]').forEach((btn) => {
+    btn.addEventListener('click', () => openJoinSharedBikeEditor());
   });
 
   // 車両管理タブの「並び替え」ボタン（選択中の所有車両 / レンタル・代車を並び替え）
@@ -4409,11 +4501,19 @@ function getActiveBikeAndStats() {
 }
 
 function openBikeEditor(bike, defaults = {}) {
+  const ownerFlag = bike ? isBikeOwner(bike) : true;
+  const sharedFlag = bike ? isBikeShared(bike) : false;
+  const memberCount = bike ? getBikeMembersForBike(bike.id).length : 0;
+
   modals.openBikeModal({
     bike,
     defaultVehicleType: defaults.defaultVehicleType || 'bike',
     defaultOwnershipType: defaults.defaultOwnershipType || 'owned',
     existingPhotoResolvedUrl: bike ? getBikeCoverUrl(bike) : '',
+    isOwner: ownerFlag,
+    isShared: sharedFlag,
+    sharedMemberCount: memberCount,
+    onOpenShare: bike ? (targetBike) => openBikeShareEditor(targetBike) : null,
     onPreviewTheme: (colorId) => applyThemeColor(colorId),
     onCancelTheme: () => syncActiveBikeTheme(),
     onSave: async (payload, photoOptions = {}) => {
@@ -4462,6 +4562,80 @@ function openBikeEditor(bike, defaults = {}) {
       }
       ensureActiveBikeSelected();
       showToast(`「${target.name}」を削除しました`);
+      render();
+    },
+  });
+}
+
+async function openBikeShareEditor(bike) {
+  if (!bike) return;
+  const ownerFlag = isBikeOwner(bike);
+  let info = { members: getBikeMembersForBike(bike.id), invite: null, missingTable: state.sharingTableMissing };
+  try {
+    info = await repo.getBikeSharingInfo(bike.id, ownerFlag);
+    state.sharingTableMissing = Boolean(info.missingTable);
+    if (!info.missingTable) {
+      state.bikeMembers = [
+        ...state.bikeMembers.filter((m) => String(m.bike_id) !== String(bike.id)),
+        ...(info.members || []),
+      ];
+    }
+  } catch (err) {
+    showToast(`共有情報の読み込みに失敗しました: ${err.message}`, 'error');
+  }
+
+  modals.openBikeShareModal({
+    bike,
+    isOwner: ownerFlag,
+    currentUserId: state.user?.id || '',
+    initialMembers: info.members || [],
+    initialInvite: info.invite || null,
+    sharingTableMissing: Boolean(info.missingTable),
+    isDemoMode: state.mode !== 'supabase',
+    onCreateInvite: async (bikeId) => {
+      const created = await repo.createBikeInvite(bikeId, 168);
+      showToast(`招待コード「${created.code}」を発行しました`, 'success');
+      return created;
+    },
+    onRevokeInvite: async (bikeId) => {
+      await repo.revokeBikeInvite(bikeId);
+      showToast('招待コードを無効化しました');
+    },
+    onRemoveMember: async (memberRowId) => {
+      await repo.removeBikeMember(memberRowId);
+      state.bikeMembers = state.bikeMembers.filter((m) => String(m.id) !== String(memberRowId));
+      showToast('共有メンバーを解除しました');
+      render();
+    },
+    onLeaveShare: async (memberRowId) => {
+      await repo.removeBikeMember(memberRowId);
+      await refreshAllData({ silent: true });
+      showToast(`「${bike.name}」の共有から抜けました`);
+    },
+  });
+}
+
+function openJoinSharedBikeEditor() {
+  modals.openJoinSharedBikeModal({
+    sharingTableMissing: state.sharingTableMissing,
+    isDemoMode: state.mode !== 'supabase',
+    onJoin: async (code) => {
+      const res = await repo.joinBikeByInviteCode(code);
+      await refreshAllData({ silent: true });
+      const targetBike = state.bikes.find((b) => String(b.id) === String(res?.bike_id));
+      if (targetBike) {
+        state.activeBikeId = targetBike.id;
+        state.garageOwnershipTab = targetBike.ownership_type === 'rental' ? 'rental' : 'owned';
+        state.bikesManageTab = state.garageOwnershipTab;
+        localStorage.setItem(SELECTED_BIKE_KEY, targetBike.id);
+      }
+      if (res?.status === 'already_owner') {
+        showToast(`「${res.bike_name || '車両'}」はすでにあなたがオーナーの車両です`, 'info');
+      } else if (res?.status === 'already_member') {
+        showToast(`「${res.bike_name || '車両'}」はすでに共有一覧に追加済みです`, 'info');
+      } else {
+        showToast(`「${res?.bike_name || '共有車両'}」を一覧に追加しました！`, 'success');
+      }
       render();
     },
   });

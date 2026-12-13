@@ -5633,12 +5633,14 @@ input[type="number"] {
 }
 
 .sort-vehicle-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
 .sort-vehicle-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -5649,7 +5651,8 @@ input[type="number"] {
   box-shadow: var(--shadow-sm);
   user-select: none;
   -webkit-user-select: none;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  will-change: transform;
+  transition: transform 150ms ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
 .sort-vehicle-item.is-dragging {
@@ -5657,14 +5660,20 @@ input[type="number"] {
   background: #ffffff;
   box-shadow: 0 14px 32px rgba(15, 23, 42, 0.24), 0 0 0 2px var(--focus-ring);
   pointer-events: none;
-  transition: none;
+  transition: box-shadow 0.15s ease;
+}
+
+.sort-vehicle-item.is-settling {
+  pointer-events: none;
+  transition: transform 150ms ease, box-shadow 150ms ease;
 }
 
 .sort-placeholder {
   border-radius: 12px;
-  border: 1.5px dashed var(--accent);
-  background: var(--accent-soft);
+  border: 1.5px dashed rgba(148, 163, 184, 0.55);
+  background: rgba(241, 245, 249, 0.72);
   box-sizing: border-box;
+  pointer-events: none;
 }
 
 .sort-rank-badge {
@@ -5780,6 +5789,177 @@ input[type="number"] {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-dark);
+}
+
+/* ==========================================================================
+   車両共有・招待コード UI
+   ========================================================================== */
+.hero-badge.is-shared {
+  background: rgba(16, 185, 129, 0.24);
+  color: #d1fae5;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+:root.is-light-hero .bike-hero-card .hero-badge.is-shared {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.log-tag.is-shared-tag {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.bike-share-entry-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-strong);
+  background: #f8fafc;
+  color: var(--text-main);
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.bike-share-entry-btn.is-shared {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+}
+
+.bike-share-entry-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bike-share-entry-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.bike-share-entry-btn.is-shared .bike-share-entry-title {
+  color: #065f46;
+}
+
+.bike-share-entry-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.bike-share-entry-arrow {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.share-code-box {
+  margin-top: 10px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1.5px dashed var(--accent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.share-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 0.22em;
+  padding-left: 0.22em;
+  color: var(--text-main);
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.share-code-expiry {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.share-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.share-code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 22px !important;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.share-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.share-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+}
+
+.share-member-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.share-member-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.share-member-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.settings-shared-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.settings-shared-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
 }
 
 /* ==========================================================================

@@ -24,7 +24,7 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=36';
+import { isEngineOilMaintenanceLog } from '../utils/fuelCalculator.js?v=37';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 /**
@@ -757,6 +757,10 @@ export class ModalManager {
     defaultVehicleType = 'bike',
     defaultOwnershipType = 'owned',
     existingPhotoResolvedUrl = '',
+    isOwner = true,
+    isShared = false,
+    sharedMemberCount = 0,
+    onOpenShare = null,
     onPreviewTheme,
     onCancelTheme,
     onSave,
@@ -858,6 +862,29 @@ export class ModalManager {
       subtitle: 'バイク・車、所有車両・レンタル/代車のどちらにも対応しています',
       bodyHtml: `
         <form id="bike-form" class="form-stack">
+          ${
+            isEdit && typeof onOpenShare === 'function'
+              ? `
+            <button type="button" class="bike-share-entry-btn ${isShared ? 'is-shared' : ''}" id="bike-open-share-btn">
+              <div class="bike-share-entry-left">
+                <span class="bike-share-entry-title">👥 ${
+                  isOwner
+                    ? isShared
+                      ? `この車両を共有中（メンバー ${sharedMemberCount}人）`
+                      : 'この車両を共有'
+                    : '共有車両として参加中'
+                }</span>
+                <span class="bike-share-entry-sub">${
+                  isOwner
+                    ? '招待コードの発行・共有メンバーの管理'
+                    : '共有情報の確認・共有からの退出（車両削除はオーナーのみ）'
+                }</span>
+              </div>
+              <span class="bike-share-entry-arrow">›</span>
+            </button>
+          `
+              : ''
+          }
           <!-- カバー画像（任意・一番上） -->
           <div class="field" id="bike-cover-field">
             <label>カバー画像（任意）</label>
@@ -1205,7 +1232,7 @@ export class ModalManager {
           <div class="form-error" id="bike-form-error" hidden></div>
 
           <div class="form-actions">
-            ${isEdit ? `<button type="button" class="btn btn-danger-ghost" id="bike-delete-btn">削除</button>` : ''}
+            ${isEdit && isOwner ? `<button type="button" class="btn btn-danger-ghost" id="bike-delete-btn">削除</button>` : ''}
             <button type="submit" class="btn btn-primary btn-grow" id="bike-submit-btn">
               ${isEdit ? '変更を保存' : '車両を登録'}
             </button>
@@ -1214,6 +1241,14 @@ export class ModalManager {
       `,
       onMount: (root) => {
         const form = root.querySelector('#bike-form');
+        const openShareBtn = root.querySelector('#bike-open-share-btn');
+        if (openShareBtn && typeof onOpenShare === 'function') {
+          openShareBtn.addEventListener('click', () => {
+            this.onCloseCallback = null;
+            onCancelTheme?.();
+            onOpenShare(bike);
+          });
+        }
         const errEl = root.querySelector('#bike-form-error');
         const submitBtn = root.querySelector('#bike-submit-btn');
         const previewSlot = root.querySelector('#bike-cover-preview');
@@ -4678,6 +4713,7 @@ export class ModalManager {
         };
 
         // 3本線ドラッグハンドルによるタッチ＆マウス対応ドラッグ＆ドロップ
+        // （listEl 内の相対 offsetTop 基準で 1:1 追従し、背面行は 150ms FLIP アニメーションで入替）
         let activeDragCleanup = null;
 
         const attachDragToList = (listEl) => {
@@ -4685,23 +4721,29 @@ export class ModalManager {
           if (items.length <= 1) return;
 
           const startDrag = (row, clientY, pointerType) => {
-            activeDragCleanup?.();
+            activeDragCleanup?.(true);
 
-            const rect = row.getBoundingClientRect();
+            const originOffsetTop = row.offsetTop;
+            const rowHeight = row.getBoundingClientRect().height;
             const startY = clientY;
+            let lastDy = 0;
+            let settleTimer = null;
+
             const placeholder = document.createElement('div');
             placeholder.className = 'sort-placeholder';
-            placeholder.style.height = `${rect.height}px`;
+            placeholder.style.height = `${rowHeight}px`;
             listEl.insertBefore(placeholder, row.nextSibling);
 
             row.classList.add('is-dragging');
-            row.style.position = 'fixed';
-            row.style.left = `${rect.left}px`;
-            row.style.top = `${rect.top}px`;
-            row.style.width = `${rect.width}px`;
-            row.style.height = `${rect.height}px`;
+            row.classList.remove('is-settling');
+            row.style.position = 'absolute';
+            row.style.left = '0';
+            row.style.right = '0';
+            row.style.top = `${originOffsetTop}px`;
+            row.style.height = `${rowHeight}px`;
             row.style.margin = '0';
-            row.style.zIndex = '120';
+            row.style.zIndex = '25';
+            row.style.transition = 'none';
             row.style.transform = 'translate3d(0, 0, 0) scale(1.02)';
 
             if (bodyEl) bodyEl.classList.add('is-sort-dragging');
@@ -4709,31 +4751,67 @@ export class ModalManager {
 
             const moveAt = (nextClientY) => {
               const dy = nextClientY - startY;
+              lastDy = dy;
               row.style.transform = `translate3d(0, ${dy}px, 0) scale(1.02)`;
 
-              const draggedMidY = rect.top + dy + rect.height / 2;
+              const draggedRect = row.getBoundingClientRect();
+              const draggedMidY = draggedRect.top + draggedRect.height / 2;
               const siblings = Array.from(listEl.children).filter(
                 (el) => el !== row && el !== placeholder && el.classList.contains('sort-vehicle-item')
               );
 
-              let moved = false;
+              let insertTarget = null;
+              let insertMode = '';
               for (const sib of siblings) {
                 const sibRect = sib.getBoundingClientRect();
                 const sibMidY = sibRect.top + sibRect.height / 2;
                 const phIndex = Array.prototype.indexOf.call(listEl.children, placeholder);
                 const sibIndex = Array.prototype.indexOf.call(listEl.children, sib);
                 if (phIndex > sibIndex && draggedMidY < sibMidY) {
-                  listEl.insertBefore(placeholder, sib);
-                  moved = true;
+                  insertTarget = sib;
+                  insertMode = 'before';
                   break;
                 }
                 if (phIndex < sibIndex && draggedMidY > sibMidY) {
-                  listEl.insertBefore(placeholder, sib.nextSibling);
-                  moved = true;
+                  insertTarget = sib;
+                  insertMode = 'after';
                   break;
                 }
               }
-              if (moved) {
+
+              if (insertTarget) {
+                // FLIP Step 1 (First): 移動前の各行の位置を記録
+                const beforeTops = new Map();
+                for (const sib of siblings) {
+                  beforeTops.set(sib, sib.getBoundingClientRect().top);
+                }
+
+                // FLIP Step 2 (Last): プレースホルダーを新位置へ移動
+                if (insertMode === 'before') {
+                  listEl.insertBefore(placeholder, insertTarget);
+                } else {
+                  listEl.insertBefore(placeholder, insertTarget.nextSibling);
+                }
+
+                // FLIP Step 3 & 4 (Invert -> Play): 動いた行だけ 150ms ease で滑らかにスライド
+                const movedSibs = [];
+                for (const sib of siblings) {
+                  const afterTop = sib.getBoundingClientRect().top;
+                  const deltaY = beforeTops.get(sib) - afterTop;
+                  if (Math.abs(deltaY) > 0.5) {
+                    sib.style.transition = 'none';
+                    sib.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+                    movedSibs.push(sib);
+                  }
+                }
+                if (movedSibs.length > 0) {
+                  void listEl.offsetHeight;
+                  for (const sib of movedSibs) {
+                    sib.style.transition = 'transform 150ms ease';
+                    sib.style.transform = 'translate3d(0, 0, 0)';
+                  }
+                }
+
                 renumberList(listEl, row, placeholder);
               }
             };
@@ -4750,27 +4828,37 @@ export class ModalManager {
               moveAt(ev.clientY);
             };
 
-            const endDrag = () => {
-              activeDragCleanup?.();
-            };
-
-            const cleanup = () => {
-              if (activeDragCleanup === cleanup) activeDragCleanup = null;
+            const detachWindowListeners = () => {
               window.removeEventListener('touchmove', onTouchMove);
               window.removeEventListener('touchend', endDrag);
               window.removeEventListener('touchcancel', endDrag);
               window.removeEventListener('mousemove', onMouseMove);
               window.removeEventListener('mouseup', endDrag);
+            };
 
-              row.classList.remove('is-dragging');
+            const finalizeDom = () => {
+              if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = null;
+              }
+              if (activeDragCleanup === cleanup) activeDragCleanup = null;
+              detachWindowListeners();
+
+              row.classList.remove('is-dragging', 'is-settling');
               row.style.position = '';
               row.style.left = '';
+              row.style.right = '';
               row.style.top = '';
-              row.style.width = '';
               row.style.height = '';
               row.style.margin = '';
               row.style.zIndex = '';
+              row.style.transition = '';
               row.style.transform = '';
+
+              listEl.querySelectorAll('.sort-vehicle-item').forEach((el) => {
+                el.style.transition = '';
+                el.style.transform = '';
+              });
 
               if (placeholder.parentNode === listEl) {
                 listEl.insertBefore(row, placeholder);
@@ -4778,6 +4866,28 @@ export class ModalManager {
               }
               if (bodyEl) bodyEl.classList.remove('is-sort-dragging');
               renumberList(listEl);
+            };
+
+            const endDrag = () => {
+              detachWindowListeners();
+              const targetDy = placeholder.offsetTop - originOffsetTop;
+              if (Math.abs(targetDy - lastDy) > 1) {
+                row.classList.remove('is-dragging');
+                row.classList.add('is-settling');
+                row.style.transition = 'transform 150ms ease, box-shadow 150ms ease';
+                row.style.transform = `translate3d(0, ${targetDy}px, 0) scale(1)`;
+                settleTimer = setTimeout(finalizeDom, 155);
+              } else {
+                finalizeDom();
+              }
+            };
+
+            const cleanup = (immediate = true) => {
+              if (immediate) {
+                finalizeDom();
+              } else {
+                endDrag();
+              }
             };
 
             activeDragCleanup = cleanup;
@@ -4859,6 +4969,335 @@ export class ModalManager {
             errEl.hidden = false;
             submitBtn.disabled = false;
             submitBtn.textContent = 'この並び順を保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 車両共有・招待コード発行＆メンバー管理モーダル
+   */
+  openBikeShareModal({
+    bike,
+    isOwner = true,
+    currentUserId = '',
+    initialMembers = [],
+    initialInvite = null,
+    sharingTableMissing = false,
+    isDemoMode = false,
+    onCreateInvite,
+    onRevokeInvite,
+    onRemoveMember,
+    onLeaveShare,
+  }) {
+    let members = Array.isArray(initialMembers) ? [...initialMembers] : [];
+    let invite = initialInvite || null;
+    let isBusy = false;
+
+    const formatExpiry = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+
+    const isInviteExpired = (inv) => {
+      if (!inv?.expires_at) return true;
+      return new Date(inv.expires_at).getTime() <= Date.now();
+    };
+
+    this._openShell({
+      title: isOwner ? `👥 「${bike.name}」を共有` : `👥 「${bike.name}」の共有情報`,
+      subtitle: isOwner
+        ? '招待コードを使って家族やパートナーと給油・整備・写真をリアルタイム共有'
+        : 'オーナーから共有されている車両です（記録の追加・編集が可能）',
+      bodyHtml: `<div id="bike-share-root" class="form-stack"></div>`,
+      onMount: (root) => {
+        const container = root.querySelector('#bike-share-root');
+
+        const renderContent = (statusMsg = '', statusType = 'info') => {
+          const validInvite = invite && !isInviteExpired(invite) ? invite : null;
+          const selfMemberRow = !isOwner
+            ? members.find((m) => String(m.user_id) === String(currentUserId))
+            : null;
+
+          const noticeHtml = sharingTableMissing
+            ? `
+              <div class="auth-notice" style="margin:0;">
+                <strong>共有機能のデータベース設定が未適用です</strong>
+                <span>Supabase の SQL Editor で <code>supabase/add_bike_sharing.sql</code> を実行すると、招待コードの発行とリアルタイム共有が有効になります。</span>
+              </div>
+            `
+            : isDemoMode
+              ? `
+              <div class="auth-hint-box" style="margin:0;">
+                現在はローカルデモモードです。他ユーザーとのリアルタイム共有を行うには Supabase アカウントでログインしてご利用ください（コード発行UIはお試しいただけます）。
+              </div>
+            `
+              : '';
+
+          const inviteSectionHtml = isOwner
+            ? `
+              <div class="form-section-box">
+                <div class="form-section-title">🔑 招待コード（6桁英数字・7日間有効）</div>
+                <p class="settings-desc" style="margin-top:4px;">
+                  発行したコードを共有したい相手に伝え、相手のアプリで「招待コードで車両を追加」から入力してもらってください。
+                </p>
+                ${
+                  validInvite
+                    ? `
+                  <div class="share-code-box">
+                    <div class="share-code-value" id="share-code-text">${escapeHtml(validInvite.code)}</div>
+                    <div class="share-code-expiry">有効期限：${escapeHtml(formatExpiry(validInvite.expires_at))} まで</div>
+                    <div class="share-code-actions">
+                      <button type="button" class="btn btn-primary btn-sm" id="share-copy-code-btn">📋 コードをコピー</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="share-regen-code-btn">🔄 再発行</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="share-revoke-code-btn">無効化</button>
+                    </div>
+                  </div>
+                `
+                    : `
+                  <button type="button" class="btn btn-primary btn-block" id="share-create-code-btn" style="margin-top:8px;" ${sharingTableMissing ? 'disabled' : ''}>
+                    ＋ 6桁の招待コードを発行する
+                  </button>
+                `
+                }
+              </div>
+            `
+            : `
+              <div class="auth-hint-box" style="margin:0;">
+                <strong>共有メンバーとして参加中（編集権限あり）</strong><br />
+                給油・メンテナンス・消耗品トラッカー・写真・オドメーターの記録と編集がオーナーとリアルタイム同期されます。車両の削除や他メンバーの共有解除はオーナーのみ行えます。
+              </div>
+            `;
+
+          const membersListHtml =
+            members.length === 0
+              ? `<p class="trip-expense-empty">現在この車両を共有しているメンバーはまだいません。</p>`
+              : `
+                <div class="share-members-list">
+                  ${members
+                    .map((m) => {
+                      const isSelf = String(m.user_id) === String(currentUserId);
+                      const label =
+                        (m.member_email || '').trim() || `ユーザー (${String(m.user_id || '').slice(0, 8)}…)`;
+                      const joinedDate = m.created_at ? toDateInputValue(m.created_at).replace(/-/g, '/') : '';
+                      return `
+                        <div class="share-member-row">
+                          <div class="share-member-info">
+                            <span class="share-member-name">${escapeHtml(label)}${isSelf ? ' <span class="log-tag is-baseline">あなた</span>' : ''}</span>
+                            <span class="share-member-meta">編集可${joinedDate ? ` ・ ${escapeHtml(joinedDate)} 参加` : ''}</span>
+                          </div>
+                          ${
+                            isOwner
+                              ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-remove-member="${escapeHtml(m.id)}" data-member-label="${escapeHtml(label)}">共有解除</button>`
+                              : ''
+                          }
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `;
+
+          container.innerHTML = `
+            ${noticeHtml}
+            ${inviteSectionHtml}
+            <div class="form-section-box">
+              <div class="form-section-title" style="margin-bottom:8px;">👥 共有中のメンバー (${members.length}人)</div>
+              ${membersListHtml}
+            </div>
+            ${statusMsg ? `<div class="${statusType === 'error' ? 'form-error' : 'auth-hint-box'}" style="margin:0;">${escapeHtml(statusMsg)}</div>` : ''}
+            <div class="form-actions">
+              ${
+                !isOwner && selfMemberRow && typeof onLeaveShare === 'function'
+                  ? `<button type="button" class="btn btn-danger-ghost" id="share-leave-btn">共有から抜ける</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-secondary btn-grow" id="share-close-btn">閉じる</button>
+            </div>
+          `;
+
+          container.querySelector('#share-close-btn')?.addEventListener('click', () => this.close());
+
+          const runInviteCreate = async (isRegen = false) => {
+            if (isBusy || !onCreateInvite) return;
+            isBusy = true;
+            try {
+              invite = await onCreateInvite(bike.id);
+              isBusy = false;
+              renderContent(
+                isRegen ? '新しい招待コードを再発行しました（旧コードは無効になりました）。' : '招待コードを発行しました！コピーして相手に送ってください。',
+                'info'
+              );
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '招待コードの発行に失敗しました。', 'error');
+            }
+          };
+
+          container.querySelector('#share-create-code-btn')?.addEventListener('click', () => runInviteCreate(false));
+          container.querySelector('#share-regen-code-btn')?.addEventListener('click', () => runInviteCreate(true));
+
+          container.querySelector('#share-copy-code-btn')?.addEventListener('click', async () => {
+            if (!validInvite?.code) return;
+            try {
+              await navigator.clipboard.writeText(validInvite.code);
+              renderContent(`招待コード「${validInvite.code}」をクリップボードにコピーしました！`, 'info');
+            } catch {
+              renderContent(`招待コード：${validInvite.code}（長押し等でコピーしてください）`, 'info');
+            }
+          });
+
+          container.querySelector('#share-revoke-code-btn')?.addEventListener('click', async () => {
+            if (isBusy || !onRevokeInvite) return;
+            if (!confirm('現在の招待コードを無効化しますか？（すでに共有済みのメンバーは継続して利用できます）')) return;
+            isBusy = true;
+            try {
+              await onRevokeInvite(bike.id);
+              invite = null;
+              isBusy = false;
+              renderContent('招待コードを無効化しました。', 'info');
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '無効化に失敗しました。', 'error');
+            }
+          });
+
+          container.querySelectorAll('[data-remove-member]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (isBusy || !onRemoveMember) return;
+              const rowId = btn.getAttribute('data-remove-member');
+              const label = btn.getAttribute('data-member-label') || 'このメンバー';
+              if (!confirm(`${label} の共有を解除しますか？解除後は相手の画面からこの車両が非表示になります。`)) return;
+              isBusy = true;
+              try {
+                await onRemoveMember(rowId);
+                members = members.filter((m) => String(m.id) !== String(rowId));
+                isBusy = false;
+                renderContent(`${label} の共有を解除しました。`, 'info');
+              } catch (err) {
+                isBusy = false;
+                renderContent(err.message || '共有解除に失敗しました。', 'error');
+              }
+            });
+          });
+
+          container.querySelector('#share-leave-btn')?.addEventListener('click', async () => {
+            if (isBusy || !selfMemberRow || !onLeaveShare) return;
+            if (!confirm(`「${bike.name}」の共有から抜けますか？抜けるとあなたの車両一覧から非表示になります。`)) return;
+            isBusy = true;
+            try {
+              await onLeaveShare(selfMemberRow.id);
+              this.close();
+            } catch (err) {
+              isBusy = false;
+              renderContent(err.message || '共有からの退出に失敗しました。', 'error');
+            }
+          });
+        };
+
+        renderContent();
+      },
+    });
+  }
+
+  /**
+   * 招待コードで共有車両を追加するモーダル
+   */
+  openJoinSharedBikeModal({ sharingTableMissing = false, isDemoMode = false, onJoin }) {
+    let isSubmitting = false;
+
+    this._openShell({
+      title: '👥 招待コードで車両を追加',
+      subtitle: 'オーナーから受け取った6桁の英数字コードを入力してください',
+      bodyHtml: `
+        <form id="join-shared-bike-form" class="form-stack">
+          ${
+            sharingTableMissing
+              ? `
+            <div class="auth-notice" style="margin:0;">
+              <strong>共有機能のデータベース設定が未適用です</strong>
+              <span>Supabase の SQL Editor で <code>supabase/add_bike_sharing.sql</code> を実行してください。</span>
+            </div>
+          `
+              : isDemoMode
+                ? `
+            <div class="auth-hint-box" style="margin:0;">
+              他ユーザーとの車両共有を利用するには、設定画面から Supabase アカウントでログインしてください。
+            </div>
+          `
+                : `
+            <div class="auth-hint-box" style="margin:0;">
+              追加された車両はあなたの車両一覧に表示され、給油・整備・消耗品トラッカー・写真がオーナーとリアルタイム同期されます。
+            </div>
+          `
+          }
+
+          <div class="field">
+            <label for="join-invite-code">6桁の招待コード <span class="req">*</span></label>
+            <input id="join-invite-code" name="invite_code" type="text" required
+              class="share-code-input"
+              maxlength="10"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              placeholder="例: A7K9M2" />
+            <span class="field-hint">大文字・小文字は自動で統一されます</span>
+          </div>
+
+          <div class="form-error" id="join-shared-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" data-modal-close>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-grow" id="join-shared-submit" ${sharingTableMissing ? 'disabled' : ''}>車両を追加する</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#join-shared-bike-form');
+        const input = root.querySelector('#join-invite-code');
+        const errEl = root.querySelector('#join-shared-error');
+        const submitBtn = root.querySelector('#join-shared-submit');
+
+        root.querySelectorAll('#join-shared-bike-form [data-modal-close]').forEach((btn) => {
+          btn.addEventListener('click', () => this.close());
+        });
+
+        input?.addEventListener('input', () => {
+          const cleaned = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+          if (input.value !== cleaned) {
+            input.value = cleaned;
+          }
+        });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+
+          const code = String(input?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (code.length !== 6) {
+            errEl.textContent = '6桁の英数字コードを入力してください。';
+            errEl.hidden = false;
+            return;
+          }
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '参加処理中...';
+
+          try {
+            await onJoin(code);
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '車両の追加に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = '車両を追加する';
           }
         });
       },

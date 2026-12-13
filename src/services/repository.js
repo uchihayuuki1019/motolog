@@ -923,6 +923,28 @@ function isMissingSortOrderColumnError(error) {
   );
 }
 
+function isMissingSharingTableError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /bike_members|bike_invites|create_bike_invite|join_bike_by_invite_code/i.test(msg) &&
+    (code === '42P01' ||
+      code === '42883' ||
+      code === 'PGRST202' ||
+      code === 'PGRST205' ||
+      /does not exist|schema cache|Could not find/i.test(msg))
+  );
+}
+
+function generateInviteCode6() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
 const ALLOWED_VEHICLE_CATEGORIES = new Set([
   'scooter',
   'sport_naked',
@@ -1034,14 +1056,16 @@ export class MotoRepository {
         fuelLogs: db.fuel_logs || [],
         maintenanceLogs: db.maintenance_logs || [],
         tripLogs: db.trip_logs || [],
+        bikeMembers: db.bike_members || [],
         tripTableMissing: false,
+        sharingTableMissing: false,
       };
     }
 
     const client = await getSupabaseClient();
     const userId = this.user.id;
 
-    const [settingsRes, bikesResInitial, fuelRes, maintRes, tripRes] = await Promise.all([
+    const [settingsRes, bikesResInitial, fuelRes, maintRes, tripRes, membersRes] = await Promise.all([
       client.from('user_settings').select('*').eq('user_id', userId).maybeSingle(),
       client
         .from('bikes')
@@ -1051,6 +1075,7 @@ export class MotoRepository {
       client.from('fuel_logs').select('*').order('recorded_at', { ascending: false }),
       client.from('maintenance_logs').select('*').order('recorded_at', { ascending: false }),
       client.from('trip_logs').select('*').order('start_date', { ascending: false }),
+      client.from('bike_members').select('*').order('created_at', { ascending: true }),
     ]);
 
     let bikesRes = bikesResInitial;
@@ -1077,6 +1102,19 @@ export class MotoRepository {
       tripLogs = tripRes.data || [];
     }
 
+    // bike_members テーブル作成 SQL 未実行時でも既存画面を止めない安全なフォールバック
+    let bikeMembers = [];
+    let sharingTableMissing = false;
+    if (membersRes.error) {
+      if (isMissingSharingTableError(membersRes.error)) {
+        sharingTableMissing = true;
+      } else {
+        throw membersRes.error;
+      }
+    } else {
+      bikeMembers = membersRes.data || [];
+    }
+
     const cached = loadCachedSettings();
     const settings = settingsRes.data
       ? {
@@ -1095,7 +1133,9 @@ export class MotoRepository {
       fuelLogs: fuelRes.data || [],
       maintenanceLogs: maintRes.data || [],
       tripLogs,
+      bikeMembers,
       tripTableMissing,
+      sharingTableMissing,
     };
   }
 
@@ -2096,6 +2136,146 @@ export class MotoRepository {
     return result;
   }
 
+  // --- Bike Sharing (招待コード＆共有メンバー管理) ---
+  async getBikeSharingInfo(bikeId, isOwner = true) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const members = (db.bike_members || []).filter((m) => String(m.bike_id) === String(bikeId));
+      const invite = isOwner
+        ? (db.bike_invites || []).find((inv) => String(inv.bike_id) === String(bikeId)) || null
+        : null;
+      return { members, invite, missingTable: false };
+    }
+
+    const client = await getSupabaseClient();
+    const [membersRes, inviteRes] = await Promise.all([
+      client
+        .from('bike_members')
+        .select('*')
+        .eq('bike_id', bikeId)
+        .order('created_at', { ascending: true }),
+      isOwner
+        ? client.from('bike_invites').select('*').eq('bike_id', bikeId).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+
+    if (
+      (membersRes.error && isMissingSharingTableError(membersRes.error)) ||
+      (inviteRes.error && isMissingSharingTableError(inviteRes.error))
+    ) {
+      return { members: [], invite: null, missingTable: true };
+    }
+    if (membersRes.error) throw membersRes.error;
+    if (inviteRes.error) throw inviteRes.error;
+
+    return {
+      members: membersRes.data || [],
+      invite: inviteRes.data || null,
+      missingTable: false,
+    };
+  }
+
+  async createBikeInvite(bikeId, expiresHours = 168) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.bike_invites)) db.bike_invites = [];
+      const code = generateInviteCode6();
+      const expiresAt = new Date(Date.now() + expiresHours * 3600 * 1000).toISOString();
+      const next = {
+        id: generateId(),
+        bike_id: bikeId,
+        created_by: 'demo-user',
+        code,
+        expires_at: expiresAt,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      db.bike_invites = [
+        ...db.bike_invites.filter((inv) => String(inv.bike_id) !== String(bikeId)),
+        next,
+      ];
+      writeDemoDb(db);
+      return next;
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('create_bike_invite', {
+      p_bike_id: bikeId,
+      p_expires_hours: expiresHours,
+    });
+    if (error) {
+      if (isMissingSharingTableError(error)) {
+        throw new Error(
+          '共有機能のデータベース設定が未適用です。Supabase の SQL Editor で add_bike_sharing.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  async revokeBikeInvite(bikeId) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.bike_invites = (db.bike_invites || []).filter((inv) => String(inv.bike_id) !== String(bikeId));
+      writeDemoDb(db);
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const { error } = await client.from('bike_invites').delete().eq('bike_id', bikeId);
+    if (error) throw error;
+  }
+
+  async removeBikeMember(memberRowId) {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      db.bike_members = (db.bike_members || []).filter((m) => String(m.id) !== String(memberRowId));
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('bike_members');
+      return;
+    }
+
+    const client = await getSupabaseClient();
+    const { error } = await client.from('bike_members').delete().eq('id', memberRowId);
+    if (error) throw error;
+  }
+
+  async joinBikeByInviteCode(rawCode) {
+    const normalized = String(rawCode || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (normalized.length !== 6) {
+      throw new Error('6桁の英数字招待コードを入力してください');
+    }
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      const inv = (db.bike_invites || []).find((i) => i.code === normalized);
+      if (!inv) {
+        throw new Error(
+          'ローカルデモでは他ユーザーとのクラウド共有はできません。Supabase ログイン後に招待コードを入力してください。'
+        );
+      }
+      const bike = (db.bikes || []).find((b) => b.id === inv.bike_id);
+      return { status: 'already_owner', bike_id: inv.bike_id, bike_name: bike?.name || '車両' };
+    }
+
+    const client = await getSupabaseClient();
+    const { data, error } = await client.rpc('join_bike_by_invite_code', {
+      p_code: normalized,
+    });
+    if (error) {
+      if (isMissingSharingTableError(error)) {
+        throw new Error(
+          '共有機能のデータベース設定が未適用です。Supabase の SQL Editor で add_bike_sharing.sql を実行してください。'
+        );
+      }
+      throw error;
+    }
+    return data;
+  }
+
   /**
    * リアルタイム購読（Supabase Realtime または デモ用 BroadcastChannel）
    */
@@ -2118,16 +2298,34 @@ export class MotoRepository {
     onStatus?.('connecting');
 
     const channel = client.channel(`motolog-sync-${userId}`);
-    const tables = ['bikes', 'fuel_logs', 'maintenance_logs', 'trip_logs', 'user_settings'];
+    // ユーザー専用設定のみ user_id フィルタを付与
+    channel.on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'user_settings',
+        filter: `user_id=eq.${userId}`,
+      },
+      (payload) => {
+        onChange?.({
+          table: 'user_settings',
+          eventType: payload.eventType,
+          newRecord: payload.new,
+          oldRecord: payload.old,
+        });
+      }
+    );
 
-    for (const table of tables) {
+    // 車両・給油・整備・旅・共有メンバーは RLS により「自分＋共有車両」のみ安全に配信される
+    const sharedTables = ['bikes', 'fuel_logs', 'maintenance_logs', 'trip_logs', 'bike_members'];
+    for (const table of sharedTables) {
       channel.on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table,
-          filter: `user_id=eq.${userId}`,
         },
         (payload) => {
           onChange?.({
