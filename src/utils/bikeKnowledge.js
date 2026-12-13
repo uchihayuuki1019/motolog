@@ -602,10 +602,12 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let btnText = '#ffffff';
   let btnBorder = '1px solid transparent';
   let btnShadow = '';
+  let btnStripeBg = 'none';
 
   let barBg = '';
   let barBgActive = '';
   let barGlow = '';
+  let subtabBar = '';
 
   let pillBorderIdle = '';
   let pillBgIdle = '';
@@ -837,37 +839,41 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       summaryColor = resolved.summaryColor || primary;
     }
   } else if (finish === 'twotone' || finish === 'mirror') {
-    // ツートン / ミラー質感：アンダーバーは左35%メイン×右65%アクセント、ボタンはベース背景＋アクセント枠＆光彩
+    // 2色テーマ（ツートン / ミラー）：
+    // - アンダーバー / サブタブ / 境界ライン：斜め(115deg)カットの2色メタリック・レーシングストライプ
+    // - ボタン：チープなアウトライン感を廃止し、左端に斜め(115deg)ストライプを埋め込んだ塗装パネル立体ボタン
     const isMirror = finish === 'mirror';
+    const isH2Mirror = resolved.preset === 'h2_mirror_green';
+    const isWhiteRacingBlue = resolved.preset === 'white_racing_blue';
     const isMatteWhiteAurora = resolved.preset === 'matte_yellowish_white_pearl';
     const isLightBase = primaryYiq >= 200;
     const baseDarkEnd = resolved.darkEnd || mixHex(primary, '#1e293b', 0.28);
     const activeAccent = isMirror ? accentHighlight : accent;
 
     if (isMatteWhiteAurora) {
-      // マットイエローイッシュホワイトパール専用：シルク白パール × 左:紫寄り→右:明るいスカイブルー〜アクアシアン
-      btnBg =
-        'linear-gradient(135deg, #f5f2fc 0%, #faf9f4 36%, #e2f4ff 74%, #dbf7fb 100%) padding-box, linear-gradient(135deg, #7367f0 0%, #26aef5 54%, #2cc2d8 100%) border-box';
+      // マットイエローイッシュホワイトパール：シルク白パール立体パネル × 左:紫→右:明るいスカイブルーの斜めオーロラストライプ
+      btnBg = 'linear-gradient(135deg, #fffef9 0%, #f1f3f6 58%, #dde8f2 100%)';
       btnText = '#0c4a6e';
-      btnBorder = '2px solid transparent';
-      btnShadow =
-        '0 6px 16px rgba(14, 165, 233, 0.22), 0 2px 8px rgba(115, 103, 240, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.94)';
+      btnBorder = '1.5px solid #cbd5e1';
+      btnShadow = '0 6px 16px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92)';
+      btnStripeBg = 'linear-gradient(135deg, #7367f0 0%, #26aef5 56%, #2ec4d6 100%)';
 
-      barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
-      barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
+      barBg = 'linear-gradient(115deg, #7367f0 0%, #6366f1 37.5%, #1aa3ee 38.5%, #30c5d8 100%)';
+      barBgActive = 'linear-gradient(115deg, #7c6ef2 0%, #6366f1 37.5%, #22aef6 38.5%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
+      subtabBar = barBgActive;
 
-      pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
-      pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
+      pillBorderIdle = 'rgba(14, 165, 233, 0.48)';
+      pillBgIdle = 'linear-gradient(135deg, #ffffff 0%, #f4f7fb 58%, #e8f6ff 100%)';
       pillTextIdle = '#0c4a6e';
 
       pillBorder = '#0ea5e9';
-      pillBg = 'linear-gradient(135deg, #f4f1fc 0%, #faf9f5 36%, #dff4ff 100%)';
+      pillBg = 'linear-gradient(135deg, #fffef9 0%, #f1f4f8 56%, #dff4ff 100%)';
       pillText = '#0c4a6e';
       pillShadow =
-        '0 0 0 3px rgba(14, 165, 233, 0.2), 0 4px 12px rgba(38, 174, 245, 0.22), inset 0 1px 0 #ffffff';
+        '0 0 0 3px rgba(14, 165, 233, 0.2), 0 4px 12px rgba(15, 23, 42, 0.14), inset 0 1px 0 #ffffff';
 
-      pillUBg = 'linear-gradient(135deg, #f6f4fc 0%, #faf9f5 38%, #e4f6ff 100%)';
+      pillUBg = 'linear-gradient(135deg, #fffef9 0%, #f2f5f9 58%, #e4f6ff 100%)';
       pillUBorder = '#0ea5e9';
       pillUText = '#0c4a6e';
       pillUShadow =
@@ -882,9 +888,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       uiAccentSoft = '#ebf7ff';
       uiAccentBorder = '#7dd3fc';
       accentBg = 'linear-gradient(135deg, #685be0 0%, #1aa3ee 54%, #20b8cc 100%)';
-      headerLine = 'linear-gradient(90deg, #7c6ef2 0%, #2aa7f5 52%, #34c7d8 86%, #dff7fc 100%)';
+      headerLine = 'linear-gradient(115deg, #7c6ef2 0%, #6366f1 37.5%, #26aef5 38.5%, #34c7d8 100%)';
       cardMakerColor = '#0288d1';
-      cardDividerLine = 'linear-gradient(90deg, #7367f0 0%, #4b83f2 28%, #26aef5 68%, #34c7d8 100%)';
+      cardDividerLine = 'linear-gradient(115deg, #7367f0 0%, #6366f1 37.5%, #26aef5 38.5%, #34c7d8 100%)';
 
       heroStart = '#fbfaf6';
       heroEnd = '#edf7ff';
@@ -892,87 +898,110 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       cardStart = '#111827';
       cardEnd = '#1e293b';
       summaryColor = '#0ea5e9';
-    } else {
-      if (isMirror) {
-        const mirrorSpec = mixHex(baseDarkEnd, '#ffffff', 0.14);
-        btnBg = `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 46%, ${mirrorSpec} 58%, ${primary} 100%)`;
-        btnText = '#ffffff';
-        btnBorder = `2px solid ${activeAccent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, 0 8px 22px ${hexAlpha(primary, 0.46)}, inset 0 1px 0 rgba(255, 255, 255, 0.16)`;
-      } else if (isLightBase) {
-        const iceTint = mixHex(accent, '#ffffff', 0.91);
-        btnBg = `linear-gradient(145deg, ${primary} 0%, ${iceTint} 100%)`;
-        btnText = mixHex(accent, '#0f172a', 0.24);
-        btnBorder = `2px solid ${accent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.18)}, 0 8px 20px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`;
-      } else {
-        btnBg = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#0f172a', 0.22)} 100%)`;
-        btnText = primaryYiq >= 152 ? '#111827' : '#ffffff';
-        btnBorder = `2px solid ${accent}`;
-        btnShadow = `0 0 0 2px ${hexAlpha(accent, 0.24)}, 0 8px 20px ${hexAlpha(primary, 0.34)}`;
-      }
+    } else if (isMirror || !isLightBase) {
+      // ダーク・ミラー系ツートン（Ninja H2 ミラーブラック×ディープグリーン等）
+      const deepAccent = isH2Mirror ? '#004d28' : mixHex(accent, '#060c09', 0.36);
+      const brightAccent = isH2Mirror ? '#008f4c' : activeAccent;
+      const borderAccent = isH2Mirror ? '#007a40' : activeAccent;
+      const panelStart = isMirror ? '#0d1117' : primary;
+      const panelMid = isMirror ? '#1c242e' : baseDarkEnd;
+      const panelEnd = isMirror ? '#11161d' : mixHex(primary, '#0b0f17', 0.24);
 
-      // 2色ツートンアンダーバー（左35%メイン色・右65%アクセント色）
-      const barLeftColor = isLightBase ? '#e2e8f0' : primary;
-      barBg = `linear-gradient(90deg, ${barLeftColor} 0%, ${barLeftColor} 35%, ${accent} 35%, ${accent} 100%)`;
-      barBgActive = `linear-gradient(90deg, ${barLeftColor} 0%, ${barLeftColor} 35%, ${activeAccent} 35%, ${activeAccent} 100%)`;
-      barGlow = hexAlpha(activeAccent, 0.68);
+      btnBg = `linear-gradient(135deg, ${panelStart} 0%, ${panelMid} 60%, ${panelEnd} 100%)`;
+      btnText = '#ffffff';
+      btnBorder = `1.5px solid ${borderAccent}`;
+      btnShadow = `0 6px 18px rgba(0, 0, 0, 0.42), 0 0 0 1px ${hexAlpha(brightAccent, 0.32)}, inset 0 1px 0 rgba(255, 255, 255, 0.22)`;
+      btnStripeBg = `linear-gradient(135deg, ${deepAccent} 0%, ${accent} 52%, ${brightAccent} 100%)`;
 
-      const lightIce = mixHex(accent, '#ffffff', 0.91);
-      pillBorderIdle = hexAlpha(accent, 0.66);
-      pillBgIdle = isLightBase
-        ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
-        : `linear-gradient(135deg, ${hexAlpha(primary, 0.09)} 0%, ${hexAlpha(accent, 0.12)} 100%)`;
-      pillTextIdle = isLightBase ? mixHex(accent, '#0f172a', 0.22) : '#11161b';
+      // 斜め(115deg)カットの2色メタリック・レーシングストライプ（左32% ガンメタシルバー / 右68% ディープグリーン系）
+      barBg = `linear-gradient(115deg, #64748b 0%, #94a3b8 31.5%, ${deepAccent} 32.5%, ${brightAccent} 100%)`;
+      barBgActive = `linear-gradient(115deg, #64748b 0%, #cbd5e1 31.5%, ${deepAccent} 32.5%, ${brightAccent} 78%, ${mixHex(brightAccent, '#ffffff', 0.18)} 100%)`;
+      barGlow = hexAlpha(brightAccent, 0.64);
+      subtabBar = barBgActive;
 
-      pillBorder = accent;
-      pillBg = isLightBase
-        ? `linear-gradient(180deg, #ffffff 0%, ${lightIce} 100%)`
-        : `linear-gradient(135deg, ${primary} 0%, ${baseDarkEnd} 100%)`;
-      pillText = isLightBase ? mixHex(accent, '#0f172a', 0.26) : primaryYiq >= 152 ? '#111827' : '#ffffff';
-      pillShadow = isLightBase
-        ? `0 0 0 3px ${hexAlpha(accent, 0.2)}, 0 4px 12px ${hexAlpha(accent, 0.24)}, inset 0 1px 0 #ffffff`
-        : `0 0 0 3px ${hexAlpha(activeAccent, 0.28)}, 0 4px 12px ${hexAlpha(primary, 0.42)}, inset 0 1px 0 rgba(255, 255, 255, 0.14)`;
+      pillBorderIdle = hexAlpha(accent, 0.64);
+      pillBgIdle = `linear-gradient(135deg, ${hexAlpha(primary, 0.08)} 0%, ${hexAlpha(accent, 0.12)} 100%)`;
+      pillTextIdle = '#11161b';
+
+      pillBorder = borderAccent;
+      pillBg = `linear-gradient(135deg, ${panelStart} 0%, ${panelMid} 62%, ${panelEnd} 100%)`;
+      pillText = '#ffffff';
+      pillShadow = `0 0 0 3px ${hexAlpha(brightAccent, 0.26)}, 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18)`;
 
       pillUBg = pillBg;
-      pillUBorder = accent;
-      pillUText = pillText;
-      pillUShadow = isLightBase
-        ? `0 3px 10px ${hexAlpha(accent, 0.22)}, 0 0 0 2px ${hexAlpha(accent, 0.16)}, inset 0 1px 0 #ffffff`
-        : `0 4px 12px ${hexAlpha(primary, 0.42)}, 0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.12)`;
+      pillUBorder = borderAccent;
+      pillUText = '#ffffff';
+      pillUShadow = `0 4px 12px rgba(0, 0, 0, 0.42), 0 0 0 2px ${hexAlpha(brightAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.16)`;
 
       cardAccent = accent;
-      cardAccentBright = isMirror ? accentHighlight : brightenForDark(accent);
+      cardAccentBright = brightAccent;
       graphStroke = readableOnWhite(accent);
       graphFill = accent;
       uiAccent = readableOnWhite(accent);
       uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
       uiAccentSoft = mixHex(accent, '#ffffff', 0.91);
       uiAccentBorder = mixHex(accent, '#ffffff', 0.6);
-      headerLine = isMirror
-        ? `linear-gradient(90deg, ${mixHex(baseDarkEnd, '#475569', 0.35)} 0%, ${accent} 32%, ${activeAccent} 78%, ${accent} 100%)`
-        : `linear-gradient(90deg, ${isLightBase ? '#f8fafc' : primary} 0%, ${isLightBase ? '#e2e8f0' : primary} 35%, ${accent} 35%, ${accent} 100%)`;
+      headerLine = `linear-gradient(115deg, #64748b 0%, #94a3b8 31.5%, ${deepAccent} 32.5%, ${brightAccent} 100%)`;
       cardMakerColor = readableMakerOnWhite(accent);
-      cardDividerLine = isMirror
-        ? `linear-gradient(90deg, ${primary} 0%, ${baseDarkEnd} 34%, ${accent} 62%, ${activeAccent} 100%)`
-        : isLightBase
-          ? `linear-gradient(90deg, #e2e8f0 0%, #cbd5e1 26%, ${accent} 56%, ${mixHex(accent, '#0f172a', 0.16)} 100%)`
-          : `linear-gradient(90deg, ${primary} 0%, ${primary} 36%, ${accent} 64%, ${accent} 100%)`;
+      cardDividerLine = `linear-gradient(115deg, #64748b 0%, #94a3b8 31.5%, ${deepAccent} 32.5%, ${brightAccent} 100%)`;
 
-      if (isLightBase) {
-        heroStart = '#ffffff';
-        heroEnd = lightIce;
-        heroMid = mixHex(accent, '#ffffff', 0.84);
-        cardStart = '#111827';
-        cardEnd = '#1e293b';
-      } else {
-        heroStart = primary;
-        heroEnd = mixHex(primary, baseDarkEnd, 0.5);
-        heroMid = baseDarkEnd;
-        cardStart = primary;
-        cardEnd = baseDarkEnd;
-      }
+      heroStart = panelStart;
+      heroEnd = panelMid;
+      heroMid = panelEnd;
+      cardStart = panelStart;
+      cardEnd = panelMid;
       summaryColor = resolved.summaryColor || accent;
+    } else {
+      // ライト系ツートン（パールホワイト×レーシングブルー等）
+      const deepAccent = isWhiteRacingBlue ? '#0b2c7a' : mixHex(accent, '#091533', 0.38);
+      const brightAccent = isWhiteRacingBlue ? '#1e56d9' : accent;
+      const topSheenAccent = isWhiteRacingBlue ? '#3b82f6' : mixHex(accent, '#ffffff', 0.18);
+
+      btnBg = 'linear-gradient(135deg, #ffffff 0%, #eef2f6 58%, #dce4ee 100%)';
+      btnText = '#0f172a';
+      btnBorder = '1.5px solid #cbd5e1';
+      btnShadow = '0 6px 16px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9)';
+      btnStripeBg = `linear-gradient(135deg, ${deepAccent} 0%, ${brightAccent} 62%, ${topSheenAccent} 100%)`;
+
+      // 斜め(115deg)カットの2色メタリック・レーシングストライプ（左38% クールメタリックシルバー / 右62% 深いメタリックブルー等）
+      barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+      barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
+      barGlow = hexAlpha(brightAccent, 0.58);
+      subtabBar = barBgActive;
+
+      pillBorderIdle = hexAlpha(brightAccent, 0.52);
+      pillBgIdle = 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)';
+      pillTextIdle = '#0f172a';
+
+      pillBorder = brightAccent;
+      pillBg = 'linear-gradient(135deg, #ffffff 0%, #eef2f6 58%, #dfe7f2 100%)';
+      pillText = '#0f172a';
+      pillShadow = `0 0 0 3px ${hexAlpha(brightAccent, 0.2)}, 0 4px 12px rgba(15, 23, 42, 0.16), inset 0 1px 0 #ffffff`;
+
+      pillUBg = 'linear-gradient(135deg, #ffffff 0%, #eef2f6 62%, #e2e8f0 100%)';
+      pillUBorder = brightAccent;
+      pillUText = '#0f172a';
+      pillUShadow = `0 3px 10px ${hexAlpha(brightAccent, 0.2)}, 0 0 0 2px ${hexAlpha(brightAccent, 0.16)}, inset 0 1px 0 #ffffff`;
+
+      cardAccent = brightAccent;
+      cardAccentBright = brightenForDark(brightAccent);
+      graphStroke = readableOnWhite(brightAccent);
+      graphFill = brightAccent;
+      uiAccent = readableOnWhite(brightAccent);
+      uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+      uiAccentSoft = mixHex(brightAccent, '#ffffff', 0.91);
+      uiAccentBorder = mixHex(brightAccent, '#ffffff', 0.6);
+      headerLine = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+      cardMakerColor = readableMakerOnWhite(brightAccent);
+      cardDividerLine = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
+
+      const lightIce = mixHex(brightAccent, '#ffffff', 0.92);
+      heroStart = '#ffffff';
+      heroEnd = lightIce;
+      heroMid = mixHex(brightAccent, '#ffffff', 0.85);
+      cardStart = '#111827';
+      cardEnd = '#1e293b';
+      summaryColor = resolved.summaryColor || brightAccent;
     }
   } else if (finish === 'matte') {
     // マット質感：光沢グラデーションを排した完全フラット質感＋シャープなボーダー
@@ -1081,9 +1110,11 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-btn-text': btnText,
       '--v-btn-border': btnBorder,
       '--v-btn-shadow': btnShadow,
+      '--v-btn-stripe-bg': btnStripeBg,
       '--v-bar-bg': barBg,
       '--v-bar-bg-active': barBgActive,
       '--v-bar-glow': barGlow,
+      '--v-subtab-bar': subtabBar || uiAccent,
       '--v-pill-border': pillBorder,
       '--v-pill-border-idle': pillBorderIdle,
       '--v-pill-bg': pillBg,
@@ -1161,6 +1192,7 @@ export function buildManageCardStyleAttr(bikeOrInput) {
     '--v-btn-text',
     '--v-btn-border',
     '--v-btn-shadow',
+    '--v-btn-stripe-bg',
     '--v-ui-accent',
     '--v-ui-accent-soft',
     '--v-ui-accent-border',

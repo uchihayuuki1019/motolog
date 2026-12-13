@@ -4,7 +4,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=58';
+} from '../utils/bikeKnowledge.js?v=59';
 import {
   dateInputToIso,
   normalizeCurrencyCode,

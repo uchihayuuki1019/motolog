@@ -1,4 +1,4 @@
-const CACHE_NAME = 'motolog-shell-v58';
+const CACHE_NAME = 'motolog-shell-v59';
 const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
 const KEY_IMAGE_MAX_ENTRIES = 50;
 const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
