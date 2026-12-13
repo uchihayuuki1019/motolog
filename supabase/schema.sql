@@ -1008,7 +1008,11 @@ drop policy if exists "bikes_select_own" on public.bikes;
 create policy "bikes_select_own"
   on public.bikes for select
   to authenticated
-  using (public.can_access_bike(id) or public.can_view_bike_for_trip(id));
+  using (
+    auth.uid() = user_id
+    or public.is_bike_member(id)
+    or public.can_view_bike_for_trip(id)
+  );
 
 drop policy if exists "bikes_insert_own" on public.bikes;
 create policy "bikes_insert_own"
@@ -1020,8 +1024,8 @@ drop policy if exists "bikes_update_own" on public.bikes;
 create policy "bikes_update_own"
   on public.bikes for update
   to authenticated
-  using (public.can_access_bike(id))
-  with check (public.can_access_bike(id));
+  using (auth.uid() = user_id or public.is_bike_member(id))
+  with check (auth.uid() = user_id or public.is_bike_member(id));
 
 drop policy if exists "bikes_delete_own" on public.bikes;
 create policy "bikes_delete_own"
@@ -1092,7 +1096,11 @@ drop policy if exists "trip_logs_select_own" on public.trip_logs;
 create policy "trip_logs_select_own"
   on public.trip_logs for select
   to authenticated
-  using (public.can_access_trip(id) or public.has_pending_trip_invite(id));
+  using (
+    auth.uid() = user_id
+    or public.is_trip_member(id)
+    or public.has_pending_trip_invite(id)
+  );
 
 drop policy if exists "trip_logs_insert_own" on public.trip_logs;
 create policy "trip_logs_insert_own"
@@ -1107,8 +1115,8 @@ drop policy if exists "trip_logs_update_own" on public.trip_logs;
 create policy "trip_logs_update_own"
   on public.trip_logs for update
   to authenticated
-  using (public.can_access_trip(id))
-  with check (public.can_access_trip(id));
+  using (auth.uid() = user_id or public.is_trip_member(id))
+  with check (auth.uid() = user_id or public.is_trip_member(id));
 
 drop policy if exists "trip_logs_delete_own" on public.trip_logs;
 create policy "trip_logs_delete_own"

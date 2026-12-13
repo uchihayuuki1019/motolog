@@ -357,4 +357,8 @@ drop policy if exists "trip_logs_select_own" on public.trip_logs;
 create policy "trip_logs_select_own"
   on public.trip_logs for select
   to authenticated
-  using (public.can_access_trip(id) or public.has_pending_trip_invite(id));
+  using (
+    auth.uid() = user_id
+    or public.is_trip_member(id)
+    or public.has_pending_trip_invite(id)
+  );

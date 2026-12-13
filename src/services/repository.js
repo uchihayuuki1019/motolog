@@ -1242,6 +1242,40 @@ export class MotoRepository {
     return client || null;
   }
 
+  /**
+   * INSERT/UPSERT + RETURNING(*) が RLS の STABLE 関数スナップショット問題 (42501) で弾かれる場合、
+   * RETURNING なしで INSERT をコミットしてから別クエリで SELECT する安全フォールバック
+   */
+  async _insertRowSafe(client, table, row, { fromQueue = false } = {}) {
+    const primaryQuery = fromQueue
+      ? client.from(table).upsert(row, { onConflict: 'id' }).select().single()
+      : client.from(table).insert(row).select().single();
+    const res = await primaryQuery;
+    if (!res.error) return res;
+
+    const isRlsViolation =
+      String(res.error?.code || '') === '42501' ||
+      /row-level security policy/i.test(String(res.error?.message || ''));
+    if (!isRlsViolation) return res;
+
+    const bareWrite = fromQueue
+      ? await client.from(table).upsert(row, { onConflict: 'id' })
+      : await client.from(table).insert(row);
+    if (bareWrite.error) return bareWrite;
+
+    if (row?.id) {
+      const fetched = await client.from(table).select('*').eq('id', row.id).maybeSingle();
+      if (!fetched.error && fetched.data) {
+        return { data: fetched.data, error: null };
+      }
+    }
+    const nowIso = new Date().toISOString();
+    return {
+      data: { ...row, created_at: row.created_at || nowIso, updated_at: nowIso },
+      error: null,
+    };
+  }
+
   async loadAllData() {
     if (!this.isSupabase()) {
       const db = readDemoDb();
@@ -1605,9 +1639,7 @@ export class MotoRepository {
       };
 
       const writeQuery = (obj) =>
-        fromQueue
-          ? client.from('bikes').upsert({ ...obj, user_id: this.user.id }, { onConflict: 'id' }).select().single()
-          : client.from('bikes').insert({ ...obj, user_id: this.user.id }).select().single();
+        this._insertRowSafe(client, 'bikes', { ...obj, user_id: this.user.id }, { fromQueue });
 
       let { data, error } = await writeQuery(payload);
 
@@ -2566,10 +2598,9 @@ export class MotoRepository {
         spotsToSave = this._replaceTripCoverPath(spotsToSave, uploadedCoverPath);
       }
       const writePayload = { ...payload, spots: spotsToSave, user_id: this.user.id };
-      const query = fromQueue
-        ? client.from('trip_logs').upsert(writePayload, { onConflict: 'id' }).select().single()
-        : client.from('trip_logs').insert(writePayload).select().single();
-      const { data, error } = await query;
+      const { data, error } = await this._insertRowSafe(client, 'trip_logs', writePayload, {
+        fromQueue,
+      });
       if (error) {
         if (uploadedCoverPath && !uploadedCoverPath.startsWith('data:')) {
           await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([uploadedCoverPath]).catch(() => {});

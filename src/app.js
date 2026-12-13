@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=44';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=44';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=45';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=45';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=44';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=44';
+} from './services/offlineStore.js?v=45';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=45';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,16 +14,16 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=44';
-import { renderFuelChart } from './ui/chart.js?v=44';
-import { PhotoLightbox } from './ui/lightbox.js?v=44';
-import { ModalManager } from './ui/modals.js?v=44';
+} from './services/supabaseClient.js?v=45';
+import { renderFuelChart } from './ui/chart.js?v=45';
+import { PhotoLightbox } from './ui/lightbox.js?v=45';
+import { ModalManager } from './ui/modals.js?v=45';
 import {
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
-} from './utils/bikeKnowledge.js?v=44';
+} from './utils/bikeKnowledge.js?v=45';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -44,7 +44,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=44';
+} from './utils/currency.js?v=45';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -52,8 +52,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=44';
-import { compressImageFile } from './utils/imageCompressor.js?v=44';
+} from './utils/fuelCalculator.js?v=45';
+import { compressImageFile } from './utils/imageCompressor.js?v=45';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
