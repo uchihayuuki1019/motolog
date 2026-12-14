@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=65';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=65';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=66';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=66';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=65';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=65';
+} from './services/offlineStore.js?v=66';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=66';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,20 +14,23 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=65';
-import { renderFuelChart } from './ui/chart.js?v=65';
-import { PhotoLightbox } from './ui/lightbox.js?v=65';
-import { ModalManager } from './ui/modals.js?v=65';
+} from './services/supabaseClient.js?v=66';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=66';
+import { PhotoLightbox } from './ui/lightbox.js?v=66';
+import { ModalManager } from './ui/modals.js?v=66';
 import {
+  SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
   buildManageCardStyleAttr,
+  buildTripAccentStyleAttr,
   computeVehicleThemeTokens,
   getBikeCareRecommendations,
   getBikeCategoryMeta,
   getCoolingMeta,
   getThemeColorMeta,
+  getVehicleSummaryChartColor,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=65';
+} from './utils/bikeKnowledge.js?v=66';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -48,7 +51,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=65';
+} from './utils/currency.js?v=66';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -56,8 +59,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=65';
-import { compressImageFile } from './utils/imageCompressor.js?v=65';
+} from './utils/fuelCalculator.js?v=66';
+import { compressImageFile } from './utils/imageCompressor.js?v=66';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -123,6 +126,8 @@ const state = {
   tripMembersExpandedIds: new Set(),
   bikesManageTab: 'owned', // 'owned' | 'rental'
   summaryOwnershipTab: 'owned', // 'owned' | 'rental'
+  summaryBikeFilterId: 'all', // 'all' | bike.id
+  summaryPeriod: 'all', // '6m' | '12m' | 'all'
   summarySelectedSlot: null, // null -> 1番目の生活拠点通貨 | 通貨コード | 'other'
   summaryOtherSourceCurrency: 'ALL', // 'ALL' | 他通貨コード
   summaryOtherConvertTo: null, // null -> 1番目の生活拠点通貨 | 生活拠点通貨コード
@@ -226,11 +231,20 @@ function syncActiveBikeTheme() {
     return;
   }
   let themeBike = null;
-  if (state.activeNav === 'trips') {
+  if (state.activeNav === 'summary') {
+    if (state.summaryBikeFilterId && state.summaryBikeFilterId !== 'all') {
+      themeBike = state.bikes.find((b) => b.id === state.summaryBikeFilterId) || null;
+    }
+  } else if (state.activeNav === 'trips') {
     if (state.activeTripId) {
       const activeTrip = state.tripLogs.find((t) => t.id === state.activeTripId);
       if (activeTrip) {
         themeBike = state.bikes.find((b) => b.id === activeTrip.bike_id) || null;
+        if (!themeBike) {
+          // 車両未設定の旅はデフォルトのスレートブルーを適用
+          applyThemeColor(SLATE_BLUE_DEFAULT_THEME);
+          return;
+        }
       }
     } else if (state.tripFilterBikeId === '__rental__') {
       themeBike = getVehiclesByOwnership('rental')[0] || null;
@@ -3167,6 +3181,107 @@ function buildMaintenanceTabHtml(bike, stats) {
 // ============================================================================
 // 2. 全体サマリー画面（生活拠点通貨ごとの合算 ＋ 他通貨プルダウン換算枠）
 // ============================================================================
+function buildMonthlyCostSeriesForBike(bike, period = 'all') {
+  if (!bike) {
+    return {
+      months: [],
+      totalFuel: 0,
+      totalPureMaint: 0,
+      totalCustom: 0,
+      totalRentalFee: 0,
+      totalCost: 0,
+      fuelCount: 0,
+      maintCount: 0,
+      customCount: 0,
+    };
+  }
+  const now = new Date();
+  let cutoffMs = null;
+  if (period === '6m') {
+    cutoffMs = new Date(now.getFullYear(), now.getMonth() - 5, 1).getTime();
+  } else if (period === '12m') {
+    cutoffMs = new Date(now.getFullYear(), now.getMonth() - 11, 1).getTime();
+  }
+
+  const bucketMap = new Map();
+  const addToMonth = (isoStr, kind, amount) => {
+    const amt = Number(amount) || 0;
+    if (!isoStr || amt <= 0) return;
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return;
+    if (cutoffMs != null && d.getTime() < cutoffMs) return;
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    if (!bucketMap.has(key)) {
+      bucketMap.set(key, {
+        key,
+        year: y,
+        month: m,
+        label: `${y}年${m}月`,
+        shortLabel: `${m}月`,
+        fuel: 0,
+        maint: 0,
+        custom: 0,
+        total: 0,
+      });
+    }
+    const row = bucketMap.get(key);
+    row[kind] += amt;
+    row.total += amt;
+  };
+
+  let totalFuel = 0;
+  let totalPureMaint = 0;
+  let totalCustom = 0;
+  let fuelCount = 0;
+  let maintCount = 0;
+  let customCount = 0;
+
+  for (const log of state.fuelLogs) {
+    if (log.bike_id !== bike.id) continue;
+    const d = new Date(log.recorded_at);
+    if (cutoffMs != null && !Number.isNaN(d.getTime()) && d.getTime() < cutoffMs) continue;
+    const amt = Number(log.amount) || 0;
+    totalFuel += amt;
+    fuelCount += 1;
+    addToMonth(log.recorded_at, 'fuel', amt);
+  }
+  for (const log of state.maintenanceLogs) {
+    if (log.bike_id !== bike.id) continue;
+    const d = new Date(log.recorded_at);
+    if (cutoffMs != null && !Number.isNaN(d.getTime()) && d.getTime() < cutoffMs) continue;
+    const amt = Number(log.amount) || 0;
+    if (log.category === 'カスタム・パーツ取付') {
+      totalCustom += amt;
+      customCount += 1;
+      addToMonth(log.recorded_at, 'custom', amt);
+    } else {
+      totalPureMaint += amt;
+      maintCount += 1;
+      addToMonth(log.recorded_at, 'maint', amt);
+    }
+  }
+  const rentalFee =
+    bike.ownership_type === 'rental' ? Number(bike.rental_info?.base_fee) || 0 : 0;
+  if (rentalFee > 0 && bike.rental_info?.start_date) {
+    addToMonth(bike.rental_info.start_date, 'maint', rentalFee);
+  }
+
+  const months = Array.from(bucketMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+  return {
+    months,
+    totalFuel,
+    totalPureMaint,
+    totalCustom,
+    totalRentalFee: rentalFee,
+    totalCost: totalFuel + totalPureMaint + totalCustom + rentalFee,
+    fuelCount,
+    maintCount,
+    customCount,
+  };
+}
+
 function buildSummaryViewHtml() {
   const ratesMap = normalizeExchangeRates(
     state.settings.exchange_rates,
@@ -3177,13 +3292,147 @@ function buildSummaryViewHtml() {
   const ownershipTab = state.summaryOwnershipTab === 'rental' ? 'rental' : 'owned';
   const isRentalMode = ownershipTab === 'rental';
 
-  const garageBikes = getGarageBikes();
-  const ownedBikes = garageBikes.filter((b) => b.ownership_type !== 'rental');
-  const rentalBikes = garageBikes.filter((b) => b.ownership_type === 'rental');
-  const ownedCount = ownedBikes.length;
-  const rentalCount = rentalBikes.length;
-  const tabBikes = isRentalMode ? rentalBikes : ownedBikes;
+  const ownedOrdered = getVehiclesByOwnership('owned');
+  const rentalOrdered = getVehiclesByOwnership('rental');
+  const ownedCount = ownedOrdered.length;
+  const rentalCount = rentalOrdered.length;
+  const tabBikes = isRentalMode ? rentalOrdered : ownedOrdered;
 
+  const selectedSingleBike =
+    state.summaryBikeFilterId && state.summaryBikeFilterId !== 'all'
+      ? tabBikes.find((b) => b.id === state.summaryBikeFilterId) || null
+      : null;
+
+  // 所有区分切り替えサブタブ（記録タブと同じ白カード＋テーマカラーアンダーバー／2色時は斜めストライプ）
+  const ownershipSubTabsHtml = `
+    <div class="sub-tabs summary-sub-tabs" role="tablist" aria-label="集計対象の切り替え">
+      <button type="button" class="sub-tab-btn ${!isRentalMode ? 'is-active' : ''}" data-summary-ownership="owned" role="tab" aria-selected="${!isRentalMode}">
+        <span>愛車</span>
+        <span class="tab-count">${ownedCount}</span>
+      </button>
+      <button type="button" class="sub-tab-btn ${isRentalMode ? 'is-active' : ''}" data-summary-ownership="rental" role="tab" aria-selected="${isRentalMode}">
+        <span>レンタル / 代車</span>
+        <span class="tab-count">${rentalCount}</span>
+      </button>
+    </div>
+  `;
+
+  // 全車両比較 ⇄ 車両別サマリー 切り替えピル（既存ピルデザイン完全統一）
+  const summaryBikePillsHtml =
+    tabBikes.length > 0
+      ? `
+    <div class="bike-switcher-wrap" aria-label="車両別サマリー切り替え">
+      <button type="button" class="bike-pill ${!selectedSingleBike ? 'is-active' : ''}" data-summary-bike-filter="all">
+        <span class="bike-pill-label">すべて（比較）</span>
+      </button>
+      ${tabBikes
+        .map((b) => {
+          const isSelected = Boolean(selectedSingleBike && selectedSingleBike.id === b.id);
+          const pillTheme = getBikePillThemeConfig(b);
+          const isEntering = isSelected && state.justActivatedPillKey === `summary:${b.id}`;
+          return `
+            <button type="button" class="bike-pill is-vehicle-pill ${pillTheme.className} ${isSelected ? 'is-active' : ''} ${isEntering ? 'is-bar-entering' : ''}" data-summary-bike-filter="${escapeHtml(b.id)}" style="${pillTheme.styleAttr}">
+              <span class="bike-pill-inner">
+                <span class="bike-pill-label">${escapeHtml(b.name)}</span>
+                <span class="bike-pill-bar-track" aria-hidden="true"><span class="bike-pill-bar"></span></span>
+              </span>
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+  `
+      : '';
+
+  // ---- 車両別サマリー表示時 ----
+  if (selectedSingleBike) {
+    const bike = selectedSingleBike;
+    const bikeStats = calculateBikeStats(bike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
+    const activePeriod = ['6m', '12m', 'all'].includes(state.summaryPeriod)
+      ? state.summaryPeriod
+      : 'all';
+    const monthly = buildMonthlyCostSeriesForBike(bike, activePeriod);
+    const curr = normalizeCurrencyCode(bike.currency, 'JPY');
+    const currMeta = getCurrencyMeta(curr);
+    const cardStyle = buildManageCardStyleAttr(bike);
+    const bikeSubHeader = [bike.manufacturer, bike.model_year_code]
+      .filter((s) => Boolean((s || '').trim()))
+      .join(' • ');
+    const periodLabel =
+      activePeriod === '6m' ? '直近6ヶ月' : activePeriod === '12m' ? '直近1年' : '全期間';
+    const runningCost = monthly.totalFuel + monthly.totalPureMaint + monthly.totalRentalFee;
+    const distanceVal = isRentalMode ? bikeStats.rentalSummary.distance : bikeStats.totalDistance;
+
+    return `
+      ${ownershipSubTabsHtml}
+      ${summaryBikePillsHtml}
+
+      <div class="sub-tabs summary-period-tabs" role="tablist" aria-label="集計期間の切り替え">
+        <button type="button" class="sub-tab-btn ${activePeriod === '6m' ? 'is-active' : ''}" data-summary-period="6m" role="tab" aria-selected="${activePeriod === '6m'}">
+          <span>直近6ヶ月</span>
+        </button>
+        <button type="button" class="sub-tab-btn ${activePeriod === '12m' ? 'is-active' : ''}" data-summary-period="12m" role="tab" aria-selected="${activePeriod === '12m'}">
+          <span>直近1年</span>
+        </button>
+        <button type="button" class="sub-tab-btn ${activePeriod === 'all' ? 'is-active' : ''}" data-summary-period="all" role="tab" aria-selected="${activePeriod === 'all'}">
+          <span>全期間</span>
+        </button>
+      </div>
+
+      <section class="card summary-vehicle-hero-card" style="${cardStyle}">
+        <div class="bike-manage-accent-bar" aria-hidden="true"></div>
+        <div class="summary-vehicle-hero-body">
+          <div class="summary-vehicle-hero-head">
+            <div>
+              ${bikeSubHeader ? `<div class="card-maker-label">${escapeHtml(bikeSubHeader)}</div>` : ''}
+              <h3 class="summary-vehicle-hero-title">${escapeHtml(bike.name)}</h3>
+            </div>
+            <span class="log-tag">${currMeta.flag} ${currMeta.code} ・ ${periodLabel}</span>
+          </div>
+          <div class="summary-vehicle-total-row">
+            <span class="summary-vehicle-total-label">期間累計コスト</span>
+            <strong class="summary-vehicle-total-val">${formatCurrency(Math.round(monthly.totalCost), curr)}</strong>
+          </div>
+          <div class="summary-vehicle-kpi-grid">
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon')}<span>燃料代 (${monthly.fuelCount}件)</span></span>
+              <strong>${formatCurrency(Math.round(monthly.totalFuel), curr)}</strong>
+            </div>
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label summary-label-with-icon">${isRentalMode ? `${renderUiIcon('key', 'summary-accent-icon')}<span>レンタル基本料金</span>` : `${renderUiIcon('wrench', 'summary-accent-icon')}<span>維持費 (${monthly.maintCount}件)</span>`}</span>
+              <strong>${formatCurrency(Math.round(isRentalMode ? monthly.totalRentalFee : monthly.totalPureMaint), curr)}</strong>
+            </div>
+            ${
+              !isRentalMode
+                ? `
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label summary-label-with-icon">${renderUiIcon('sparkle', 'summary-accent-icon')}<span>カスタム・パーツ費 (${monthly.customCount}件)</span></span>
+              <strong>${formatCurrency(Math.round(monthly.totalCustom), curr)}</strong>
+            </div>
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label summary-label-with-icon">${renderUiIcon('shield', 'summary-accent-icon')}<span>純粋な維持費計</span></span>
+              <strong>${formatCurrency(Math.round(runningCost), curr)}</strong>
+            </div>
+            `
+                : ''
+            }
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label">総走行距離</span>
+              <strong>${formatNumber(distanceVal, 1)} <small class="summary-unit-accent">km</small></strong>
+            </div>
+            <div class="summary-vehicle-kpi-tile">
+              <span class="kpi-label">平均燃費 / コスト</span>
+              <strong>${bikeStats.avgKmPerLiter != null ? `${formatNumber(bikeStats.avgKmPerLiter, 1)} <small class="summary-unit-accent">km/L</small>` : '-'}${bikeStats.avgCostPerKm != null ? ` <span class="summary-unit-sub">${formatCurrency(bikeStats.avgCostPerKm, curr, 2)}<small class="summary-unit-accent">/km</small></span>` : ''}</strong>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card chart-card summary-chart-card" id="summary-monthly-chart-container"></section>
+    `;
+  }
+
+  // ---- 全車両比較モード（デフォルト） ----
   // 現在の所有区分（愛車 / レンタル）における通貨別台数カウント
   const countByCurrency = {};
   for (const code of CURRENCY_ORDER) countByCurrency[code] = 0;
@@ -3222,10 +3471,7 @@ function buildSummaryViewHtml() {
       : activeOtherSource
     : activeSlot;
 
-  const orderedBikesForSummary = [
-    ...getVehiclesByOwnership('owned'),
-    ...getVehiclesByOwnership('rental'),
-  ];
+  const orderedBikesForSummary = [...ownedOrdered, ...rentalOrdered];
   const summary = calculateOverallSummary(
     orderedBikesForSummary,
     state.fuelLogs,
@@ -3316,6 +3562,62 @@ function buildSummaryViewHtml() {
     summaryTotalLabel = `${srcMeta.flag} ${srcMeta.code} の${scopeNoun} ${summary.perBike.length} 台の累計総費用（${targetMeta.code} 換算）`;
   }
 
+  // 全車両比較・内訳バーチャート（各車両固有の theme_primary、白系は #64748B 補正）
+  const compareChartHtml = (() => {
+    if (summary.perBike.length === 0) return '';
+    const totalSum = Math.max(0, summary.totalCombinedConverted || 0);
+    const maxBikeVal = Math.max(1, ...summary.perBike.map((i) => Number(i.combinedConverted) || 0));
+    const segmentsHtml =
+      totalSum > 0
+        ? summary.perBike
+            .filter((i) => (Number(i.combinedConverted) || 0) > 0)
+            .map((item) => {
+              const color = getVehicleSummaryChartColor(item.bike);
+              const pct = (item.combinedConverted / totalSum) * 100;
+              return `<span class="summary-compare-seg" style="width:${pct.toFixed(2)}%;background:${color};" title="${escapeHtml(item.bike.name)}: ${pct.toFixed(1)}%"></span>`;
+            })
+            .join('')
+        : '<span class="summary-compare-seg is-empty" style="width:100%;"></span>';
+
+    const rowsHtml = summary.perBike
+      .map((item) => {
+        const color = getVehicleSummaryChartColor(item.bike);
+        const sharePct = totalSum > 0 ? (item.combinedConverted / totalSum) * 100 : 0;
+        const barPct = totalSum > 0 ? Math.max(item.combinedConverted > 0 ? 4 : 0, (item.combinedConverted / maxBikeVal) * 100) : 0;
+        return `
+          <button type="button" class="summary-compare-row" data-summary-bike-filter="${escapeHtml(item.bike.id)}">
+            <div class="summary-compare-row-head">
+              <span class="summary-compare-name">
+                <span class="summary-compare-swatch" style="background:${color};" aria-hidden="true"></span>
+                <span>${escapeHtml(item.bike.name)}</span>
+              </span>
+              <span class="summary-compare-nums">
+                <strong>${formatSummaryMoney(item.combinedConverted)}</strong>
+                <small>${sharePct.toFixed(0)}%</small>
+              </span>
+            </div>
+            <div class="summary-compare-track" aria-hidden="true">
+              <span class="summary-compare-fill" style="width:${barPct.toFixed(1)}%;background:${color};"></span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+
+    return `
+      <section class="card summary-compare-card" aria-label="車両別コスト比較チャート">
+        <div class="summary-compare-head">
+          <h3 class="summary-compare-title">車両別コスト比較</h3>
+          <span class="field-hint">タップで車両別推移を表示</span>
+        </div>
+        <div class="summary-compare-stack-bar" role="img" aria-label="車両別コスト構成比バー">
+          ${segmentsHtml}
+        </div>
+        <div class="summary-compare-rows">${rowsHtml}</div>
+      </section>
+    `;
+  })();
+
   // 為替レートバナー（他通貨換算時は実際に使われた通貨のレートを明示表示）
   let rateBannerContentHtml = '';
   if (isOtherMode) {
@@ -3390,76 +3692,74 @@ function buildSummaryViewHtml() {
               isRentalMode && (r?.start_date || r?.end_date)
                 ? `${(r.start_date || '').replace(/-/g, '/')} 〜 ${(r.end_date || '').replace(/-/g, '/')}`
                 : '';
+            const cardStyle = buildManageCardStyleAttr(item.bike);
 
             return `
-              <article class="card summary-bike-card">
-                <div class="summary-bike-top">
-                  <div class="summary-bike-identity">
-                    ${
-                      thumbUrl
-                        ? `<div class="summary-bike-thumb-wrap"><img class="summary-bike-thumb" src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.bike.name)}" style="${getCoverImageStyle(item.bike)}" /></div>`
-                        : ''
-                    }
-                    <div style="min-width:0;flex:1;">
-                      <h3 class="summary-bike-name">
-                        ${item.bike.manufacturer ? `<span class="inline-maker-label">${escapeHtml(item.bike.manufacturer)}</span> ` : ''}${escapeHtml(item.bike.name)}
-                      </h3>
-                      <div class="log-meta-strip" style="margin-top:3px;">
-                        <span class="log-tag">${origMeta.flag} ${origMeta.code}</span>
-                        <span>走行 ${formatNumber(item.totalDistance, 1)} km</span>
-                        ${item.avgKmPerLiter != null ? `<span>平均 ${formatNumber(item.avgKmPerLiter, 1)} km/L</span>` : ''}
-                        ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}</span>` : ''}
+              <article class="card summary-bike-card has-theme-bar" style="${cardStyle}">
+                <div class="bike-manage-accent-bar" aria-hidden="true"></div>
+                <div class="summary-bike-card-inner">
+                  <div class="summary-bike-top">
+                    <div class="summary-bike-identity">
+                      ${
+                        thumbUrl
+                          ? `<div class="summary-bike-thumb-wrap"><img class="summary-bike-thumb" src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.bike.name)}" style="${getCoverImageStyle(item.bike)}" /></div>`
+                          : ''
+                      }
+                      <div style="min-width:0;flex:1;">
+                        ${item.bike.manufacturer ? `<div class="card-maker-label">${escapeHtml(item.bike.manufacturer)}</div>` : ''}
+                        <h3 class="summary-bike-name">
+                          ${escapeHtml(item.bike.name)}
+                        </h3>
+                        <div class="log-meta-strip" style="margin-top:3px;">
+                          <span class="log-tag">${origMeta.flag} ${origMeta.code}</span>
+                          <span>走行 ${formatNumber(item.totalDistance, 1)} <small class="summary-unit-accent">km</small></span>
+                          ${item.avgKmPerLiter != null ? `<span>平均 ${formatNumber(item.avgKmPerLiter, 1)} <small class="summary-unit-accent">km/L</small></span>` : ''}
+                          ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}</span>` : ''}
+                        </div>
                       </div>
                     </div>
+                    <div class="summary-bike-total">
+                      <strong>${formatSummaryMoney(item.combinedConverted)}</strong>
+                      ${isConverted ? `<small>元額 ${formatCurrency(item.combinedOriginal, item.originalCurrency)}</small>` : `<small>換算なし</small>`}
+                    </div>
                   </div>
-                  <div class="summary-bike-total">
-                    <strong>${formatSummaryMoney(item.combinedConverted)}</strong>
-                    ${isConverted ? `<small>元額 ${formatCurrency(item.combinedOriginal, item.originalCurrency)}</small>` : `<small>換算なし</small>`}
-                  </div>
-                </div>
 
-                <div class="summary-bike-grid">
-                  <div>
-                    <span class="kpi-label summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon')}<span>燃料代 (${item.fuelCount}件)</span></span>
-                    <strong>${formatSummaryMoney(item.fuelConverted)}</strong>
-                    ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.fuelOriginal, item.originalCurrency)}</span>` : ''}
+                  <div class="summary-bike-grid">
+                    <div>
+                      <span class="kpi-label summary-label-with-icon">${renderUiIcon('fuel', 'summary-accent-icon')}<span>燃料代 (${item.fuelCount}件)</span></span>
+                      <strong>${formatSummaryMoney(item.fuelConverted)}</strong>
+                      ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.fuelOriginal, item.originalCurrency)}</span>` : ''}
+                    </div>
+                    <div>
+                      <span class="kpi-label summary-label-with-icon">${isRentalMode ? `${renderUiIcon('key', 'summary-accent-icon')}<span>レンタル基本料金</span>` : `${renderUiIcon('wrench', 'summary-accent-icon')}<span>純粋な維持費 (${item.pureMaintCount}件)</span>`}</span>
+                      <strong>${formatSummaryMoney(isRentalMode ? item.secondaryConverted : item.pureMaintConverted)}</strong>
+                      ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(isRentalMode ? item.secondaryOriginal : item.pureMaintOriginal, item.originalCurrency)}</span>` : ''}
+                    </div>
                   </div>
-                  <div>
-                    <span class="kpi-label summary-label-with-icon">${isRentalMode ? `${renderUiIcon('key', 'summary-accent-icon')}<span>レンタル基本料金</span>` : `${renderUiIcon('wrench', 'summary-accent-icon')}<span>純粋な維持費 (${item.pureMaintCount}件)</span>`}</span>
-                    <strong>${formatSummaryMoney(isRentalMode ? item.secondaryConverted : item.pureMaintConverted)}</strong>
-                    ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(isRentalMode ? item.secondaryOriginal : item.pureMaintOriginal, item.originalCurrency)}</span>` : ''}
-                  </div>
+                  ${
+                    !isRentalMode
+                      ? `
+                    <div class="summary-bike-custom-row">
+                      <div class="summary-bike-custom-left">
+                        <span class="summary-label-with-icon">${renderUiIcon('sparkle', 'summary-accent-icon')}<span>カスタム・パーツ費 (${item.customCount}件)</span></span>
+                      </div>
+                      <div class="summary-bike-custom-right">
+                        <strong>${formatSummaryMoney(item.customConverted)}</strong>
+                        ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.customOriginal, item.originalCurrency)}</span>` : ''}
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
                 </div>
-                ${
-                  !isRentalMode
-                    ? `
-                  <div class="summary-bike-custom-row">
-                    <div class="summary-bike-custom-left">
-                      <span class="summary-custom-dot"></span>
-                      <span class="summary-label-with-icon">${renderUiIcon('sparkle', 'summary-accent-icon')}<span>カスタム・パーツ費 (${item.customCount}件)</span></span>
-                    </div>
-                    <div class="summary-bike-custom-right">
-                      <strong>${formatSummaryMoney(item.customConverted)}</strong>
-                      ${isConverted ? `<span class="orig-sub">元額: ${formatCurrency(item.customOriginal, item.originalCurrency)}</span>` : ''}
-                    </div>
-                  </div>
-                `
-                    : ''
-                }
               </article>
             `;
           })
           .join('');
 
   return `
-    <div class="summary-ownership-tabs" role="tablist" aria-label="集計対象の切り替え">
-      <button type="button" class="summary-ownership-btn ${!isRentalMode ? 'is-active' : ''}" data-summary-ownership="owned" role="tab" aria-selected="${!isRentalMode}">
-        愛車 (${ownedCount})
-      </button>
-      <button type="button" class="summary-ownership-btn ${isRentalMode ? 'is-active' : ''}" data-summary-ownership="rental" role="tab" aria-selected="${isRentalMode}">
-        レンタル / 代車 (${rentalCount})
-      </button>
-    </div>
+    ${ownershipSubTabsHtml}
+    ${summaryBikePillsHtml}
 
     <section class="summary-hero">
       <div class="summary-toggle-row is-multi" role="tablist" aria-label="生活拠点通貨と他通貨の切り替え">
@@ -3508,13 +3808,15 @@ function buildSummaryViewHtml() {
       }
     </section>
 
+    ${compareChartHtml}
+
     <div class="rate-banner">
       ${rateBannerContentHtml}
     </div>
 
     <div class="section-header">
       <h3 class="section-title">${isRentalMode ? 'レンタル / 代車別コスト内訳' : '車両別コスト内訳'}</h3>
-      <span class="field-hint">総走行 ${formatNumber(summary.totalDistanceAll, 1)} km</span>
+      <span class="field-hint">総走行 ${formatNumber(summary.totalDistanceAll, 1)} <small class="summary-unit-accent">km</small></span>
     </div>
 
     <div class="log-list">${bikesBreakdownHtml}</div>
@@ -4135,22 +4437,26 @@ function buildTripDetailViewHtml(trip) {
       ${trip.memo ? `<p class="bike-hero-memo">${escapeHtml(trip.memo)}</p>` : ''}
   `;
 
+  const tripAccentStyleAttr = buildTripAccentStyleAttr(bike);
+
   const tripHeroSectionHtml = tripCoverUrl
     ? `
-    <section class="bike-hero-banner trip-detail-hero-banner">
+    <section class="bike-hero-banner trip-detail-hero-banner" style="${tripAccentStyleAttr}">
       <img class="bike-hero-banner-img" src="${escapeHtml(tripCoverUrl)}" alt="${escapeHtml(trip.title)}" style="${tripCoverStyle}" />
       <div class="bike-hero-banner-scrim"></div>
       <div class="bike-hero-banner-content">
         ${tripHeroBodyHtml}
       </div>
+      <div class="trip-hero-accent-bar" aria-hidden="true"></div>
     </section>
   `
     : `
-    <section class="bike-hero-card trip-detail-hero">
+    <section class="bike-hero-card trip-detail-hero" style="${tripAccentStyleAttr}">
       <div class="trip-hero-no-cover-top">
         <button type="button" class="trip-hero-add-cover-btn" data-edit-trip="${escapeHtml(trip.id)}">📷 カバー画像を設定</button>
       </div>
       ${tripHeroBodyHtml}
+      <div class="trip-hero-accent-bar" aria-hidden="true"></div>
     </section>
   `;
 
@@ -4170,7 +4476,7 @@ function buildTripDetailViewHtml(trip) {
 
     ${tripHeroSectionHtml}
 
-    <div class="sub-tabs trip-detail-subtabs" role="tablist" aria-label="旅詳細の表示切り替え">
+    <div class="sub-tabs trip-detail-subtabs" style="${tripAccentStyleAttr}" role="tablist" aria-label="旅詳細の表示切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'memories' ? 'is-active' : ''}" data-trip-detail-tab="memories" role="tab" aria-selected="${activeTab === 'memories'}">
         <span>思い出・タイムライン</span>
         <span class="tab-count">${stats.spots.length}</span>
@@ -4357,28 +4663,49 @@ function buildTripsViewHtml() {
               ? getImageCropStyle(explicitCover.pos_x, explicitCover.pos_y, explicitCover.scale)
               : '';
 
+            const tripCardStyleAttr = buildTripAccentStyleAttr(bike);
+
             return `
-              <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : ''}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
+              <article class="card trip-list-card ${cardPhotoUrl ? 'has-cover' : 'no-cover'}" style="${tripCardStyleAttr}" data-open-trip="${escapeHtml(trip.id)}" role="button" tabindex="0">
                 ${
                   cardPhotoUrl
                     ? `
                   <div class="trip-card-cover-wrap">
                     <img class="trip-card-cover-img" src="${escapeHtml(cardPhotoUrl)}" alt="${escapeHtml(trip.title)}" ${cardCoverStyle ? `style="${cardCoverStyle}"` : ''} loading="lazy" />
+                    <div class="trip-card-cover-scrim"></div>
+                    <div class="trip-card-cover-overlay">
+                      <div class="trip-card-cover-top-row">
+                        <span class="trip-vehicle-badge is-glass">
+                          <span>${escapeHtml(bike ? bike.name : '車両未設定')}</span>
+                        </span>
+                        <span class="trip-card-cover-date">${escapeHtml(periodLabel)}</span>
+                      </div>
+                      <h3 class="trip-card-title is-on-cover">${escapeHtml(trip.title)}</h3>
+                    </div>
                   </div>
+                  <div class="trip-card-accent-bar" aria-hidden="true"></div>
                 `
-                    : ''
+                    : `
+                  <div class="trip-card-accent-bar" aria-hidden="true"></div>
+                `
                 }
                 <div class="trip-card-body">
+                  ${
+                    !cardPhotoUrl
+                      ? `
                   <div class="trip-card-meta-top">
                     <div class="trip-card-badges-left">
                       <span class="trip-vehicle-badge">
-                        <span>${escapeHtml(bike ? bike.name : '車両')}</span>
+                        <span>${escapeHtml(bike ? bike.name : '車両未設定')}</span>
                       </span>
                     </div>
                     <span class="log-date">${escapeHtml(periodLabel)}</span>
                   </div>
 
                   <h3 class="trip-card-title">${escapeHtml(trip.title)}</h3>
+                  `
+                      : ''
+                  }
 
                   <div class="trip-card-metrics is-2col">
                     <div>
@@ -5260,6 +5587,29 @@ function bindMainEvents() {
     });
   }
 
+  // サマリー車両別月次コスト推移グラフ描画
+  if (
+    state.activeNav === 'summary' &&
+    state.summaryBikeFilterId &&
+    state.summaryBikeFilterId !== 'all'
+  ) {
+    const targetBike = state.bikes.find((b) => b.id === state.summaryBikeFilterId);
+    const monthlyContainer = document.getElementById('summary-monthly-chart-container');
+    if (targetBike && monthlyContainer) {
+      const activePeriod = ['6m', '12m', 'all'].includes(state.summaryPeriod)
+        ? state.summaryPeriod
+        : 'all';
+      const monthly = buildMonthlyCostSeriesForBike(targetBike, activePeriod);
+      const bikeTheme = resolveBikeTheme(targetBike);
+      renderSummaryMonthlyChart(monthlyContainer, {
+        months: monthly.months,
+        currency: normalizeCurrencyCode(targetBike.currency, 'JPY'),
+        chartColor: getVehicleSummaryChartColor(targetBike),
+        finish: bikeTheme.finish,
+      });
+    }
+  }
+
   // FAB ボタン
   document.getElementById('main-fab-btn')?.addEventListener('click', () => {
     if (state.activeNav === 'trips') {
@@ -5623,6 +5973,26 @@ function bindMainEvents() {
     btn.addEventListener('click', () => {
       state.summaryOwnershipTab =
         btn.getAttribute('data-summary-ownership') === 'rental' ? 'rental' : 'owned';
+      state.summaryBikeFilterId = 'all';
+      render();
+    });
+  });
+
+  // サマリー「すべて（比較）/ 車両別サマリー」ピル＆比較行切替
+  appRoot.querySelectorAll('[data-summary-bike-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextId = btn.getAttribute('data-summary-bike-filter') || 'all';
+      state.summaryBikeFilterId = nextId;
+      state.justActivatedPillKey = nextId !== 'all' ? `summary:${nextId}` : null;
+      render();
+    });
+  });
+
+  // サマリー車両別「期間」サブタブ切替
+  appRoot.querySelectorAll('[data-summary-period]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = btn.getAttribute('data-summary-period');
+      state.summaryPeriod = ['6m', '12m', 'all'].includes(p) ? p : 'all';
       render();
     });
   });

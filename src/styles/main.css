@@ -1200,7 +1200,7 @@ button {
   bottom: 2px;
   height: 3px;
   border-radius: 999px;
-  background: var(--theme-ui-accent, var(--accent));
+  background: var(--v-subtab-bar, var(--theme-ui-accent, var(--accent)));
   opacity: 0;
   transform: scaleX(0.45);
   transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
@@ -2610,6 +2610,260 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.summary-bike-card.has-theme-bar {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.summary-bike-card-inner {
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-bike-card .card-maker-label {
+  color: var(--card-maker-color, var(--text-muted));
+}
+
+.summary-unit-accent {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--card-maker-color, var(--theme-ui-accent, var(--accent)));
+}
+
+.summary-unit-sub {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+/* サマリー：期間切替 3列サブタブ */
+.summary-period-tabs {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.summary-period-tabs .sub-tab-btn {
+  font-size: 12.5px;
+  padding: 9px 6px 10px;
+  white-space: nowrap;
+}
+
+/* サマリー：全車両比較・内訳バーチャート */
+.summary-compare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.summary-compare-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-compare-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.summary-compare-stack-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2e8f0;
+  gap: 1.5px;
+}
+
+.summary-compare-seg {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  transition: width 260ms ease;
+}
+
+.summary-compare-seg.is-empty {
+  background: #cbd5e1;
+}
+
+.summary-compare-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.summary-compare-row {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  background: #f8fafc;
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.summary-compare-row:active {
+  background: #f1f5f9;
+}
+
+.summary-compare-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-compare-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.summary-compare-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-compare-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.summary-compare-nums {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-compare-nums strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.summary-compare-nums small {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  min-width: 28px;
+  text-align: right;
+}
+
+.summary-compare-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.summary-compare-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms ease;
+}
+
+/* サマリー：車両別サマリー主要指標カード */
+.summary-vehicle-hero-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.summary-vehicle-hero-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.summary-vehicle-hero-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-vehicle-hero-card .card-maker-label {
+  color: var(--card-maker-color, var(--text-muted));
+}
+
+.summary-vehicle-hero-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.summary-vehicle-total-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
+  border-left: 3.5px solid var(--card-maker-color, var(--theme-ui-accent, var(--accent)));
+}
+
+.summary-vehicle-total-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.summary-vehicle-total-val {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-vehicle-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.summary-vehicle-kpi-tile {
+  background: #f8fafc;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.summary-vehicle-kpi-tile strong {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-bike-top {
@@ -4887,15 +5141,19 @@ input[type="number"] {
   transform: scale(0.99);
 }
 
-.trip-list-card.has-cover {
+.trip-list-card.has-cover,
+.trip-list-card.no-cover {
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
 
 .trip-card-cover-wrap {
   position: relative;
   width: 100%;
-  height: 146px;
+  height: 170px;
   background: #0f172a;
   overflow: hidden;
 }
@@ -4905,6 +5163,65 @@ input[type="number"] {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.trip-card-cover-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to top,
+    rgba(15, 23, 42, 0.88) 0%,
+    rgba(15, 23, 42, 0.55) 48%,
+    rgba(15, 23, 42, 0.12) 78%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.trip-card-cover-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 12px 13px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.trip-card-cover-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trip-card-cover-date {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.9);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+}
+
+.trip-card-accent-bar {
+  width: 100%;
+  height: 3px;
+  background: var(--trip-accent-line, linear-gradient(90deg, #334155 0%, #3b82f6 100%));
+  flex-shrink: 0;
+}
+
+.trip-hero-accent-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  z-index: 3;
+  background: var(--trip-accent-line, linear-gradient(90deg, #334155 0%, #3b82f6 100%));
+  pointer-events: none;
 }
 
 .trip-card-photo-count {
@@ -4928,7 +5245,8 @@ input[type="number"] {
   gap: 8px;
 }
 
-.trip-list-card.has-cover .trip-card-body {
+.trip-list-card.has-cover .trip-card-body,
+.trip-list-card.no-cover .trip-card-body {
   padding: 13px 14px 14px;
 }
 
@@ -4952,12 +5270,28 @@ input[type="number"] {
   font-weight: 800;
 }
 
+.trip-vehicle-badge.is-glass {
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  padding: 3px 9px;
+}
+
 .trip-card-title {
   margin: 0;
   font-size: 15.5px;
   font-weight: 800;
   color: var(--text-main);
   line-height: 1.35;
+}
+
+.trip-card-title.is-on-cover {
+  font-size: 16px;
+  line-height: 1.28;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.68);
 }
 
 .trip-card-metrics {
@@ -4997,6 +5331,8 @@ input[type="number"] {
 
 /* 旅詳細ヒーロー */
 .trip-detail-hero {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -6710,6 +7046,22 @@ input[type="number"] {
 
 .trip-detail-subtabs {
   margin-top: 2px;
+}
+
+.trip-detail-subtabs .sub-tab-btn {
+  white-space: nowrap;
+  font-size: 12.5px;
+  padding: 10px 6px 11px;
+  gap: 4px;
+  min-width: 0;
+}
+
+@media (max-width: 375px) {
+  .trip-detail-subtabs .sub-tab-btn {
+    font-size: 12px;
+    padding: 10px 4px 11px;
+    gap: 3px;
+  }
 }
 
 .trip-members-card,

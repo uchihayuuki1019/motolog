@@ -422,6 +422,15 @@ function getChroma(hex) {
   return Math.max(r, g, b) - Math.min(r, g, b);
 }
 
+// 車両未設定の旅ログ等に適用するデフォルトのスレートブルーテーマ
+export const SLATE_BLUE_DEFAULT_THEME = {
+  theme_preset: null,
+  theme_primary: '#334155',
+  theme_accent: '#3b82f6',
+  theme_finish: 'gloss',
+  theme_color: 'custom',
+};
+
 export function getPresetById(presetId) {
   if (!presetId) return null;
   return BIKE_THEME_COLORS.find((c) => c.id === presetId) || null;
@@ -610,6 +619,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   let barBg = '';
   let barBgActive = '';
   let barGlow = '';
+  let subtabBar = '';
 
   let pillBorderIdle = '';
   let pillBgIdle = '';
@@ -680,12 +690,13 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     const effectiveAccent = accentChroma >= 35 ? accent : '#475569';
     cardAccent = accentChroma >= 35 ? accent : '#cbd5e1';
     cardAccentBright = accentChroma >= 35 ? brightenForDark(accent) : '#e2e8f0';
-    graphStroke = readableOnWhite(effectiveAccent);
+    graphStroke = accentChroma >= 35 ? readableOnWhite(accent) : '#64748b';
     graphFill = accentChroma >= 35 ? accent : '#64748b';
     uiAccent = readableOnWhite(effectiveAccent);
     uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
     uiAccentSoft = accentChroma >= 35 ? mixHex(accent, '#ffffff', 0.9) : '#f1f5f9';
     uiAccentBorder = silverBorder;
+    subtabBar = accentChroma >= 35 ? readableOnWhite(accent) : '#64748b';
     headerLine =
       accentChroma >= 35
         ? `linear-gradient(90deg, #e2e8f0 0%, ${accent} 55%, #f8fafc 100%)`
@@ -951,6 +962,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       barBg = 'linear-gradient(90deg, #7367f0 0%, #29a9f5 58%, #30c5d8 100%)';
       barBgActive = 'linear-gradient(90deg, #7c6ef2 0%, #26aef5 54%, #36cde0 100%)';
       barGlow = 'rgba(38, 174, 245, 0.56)';
+      subtabBar = barBgActive;
 
       pillBorderIdle = 'rgba(14, 165, 233, 0.52)';
       pillBgIdle = 'linear-gradient(135deg, #f7f5fc 0%, #faf9f5 40%, #e7f6ff 100%)';
@@ -1011,6 +1023,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBgActive = `linear-gradient(115deg, ${primary} 0%, ${mixHex(primary, '#64748b', 0.32)} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
         barGlow = hexAlpha(activeAccent, 0.68);
       }
+      subtabBar = barBgActive;
 
       const lightIce = mixHex(accent, '#ffffff', 0.91);
       const isH2Mirror = isMirror && resolved.preset === 'h2_mirror_green';
@@ -1199,6 +1212,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-bar-bg': barBg,
       '--v-bar-bg-active': barBgActive,
       '--v-bar-glow': barGlow,
+      '--v-subtab-bar': subtabBar || uiAccent,
       '--v-pill-border': pillBorder,
       '--v-pill-border-idle': pillBorderIdle,
       '--v-pill-bg': pillBg,
@@ -1285,6 +1299,44 @@ export function buildManageCardStyleAttr(bikeOrInput) {
     '--v-ui-accent-border',
   ];
   return keys.map((k) => `${k}:${cssVars[k]}`).join(';');
+}
+
+/**
+ * サマリー画面の比較チャート・凡例・車両別推移グラフで使う車両固有の描画色
+ * - 白・パール系は視認性確保のためプラチナスレート（#64748b）に自動補正
+ * - 車両管理タブ・ピルの象徴色と一致させる
+ */
+export function getVehicleSummaryChartColor(bikeOrInput) {
+  const resolved = resolveBikeTheme(bikeOrInput);
+  const pYiq = getYiq(resolved.primary);
+  const pChroma = getChroma(resolved.primary);
+
+  if (resolved.preset === 'pearl_white' || (resolved.finish === 'pearl' && pChroma < 24 && pYiq >= 195)) {
+    return '#64748b';
+  }
+  if (resolved.preset === 'yamaha_blue') return '#1e56d9';
+  if (resolved.preset === 'vivid_magenta') return '#d61b74';
+  if (resolved.preset === 'h2_mirror_green') return '#008f4c';
+  if (resolved.preset === 'white_racing_blue') return '#0057d9';
+  if (resolved.preset === 'matte_yellowish_white_pearl') return '#0ea5e9';
+
+  if (resolved.finish === 'twotone' || resolved.finish === 'mirror') {
+    const baseColor = pYiq >= 195 ? resolved.accent : resolved.primary;
+    return getYiq(baseColor) >= 200 ? '#64748b' : baseColor;
+  }
+  if (pYiq >= 200) return '#64748b';
+  return resolved.primary;
+}
+
+/**
+ * 旅詳細・旅一覧カードの紐づき車両テーマ用インラインスタイル（車両未設定時はスレートブルー）
+ */
+export function buildTripAccentStyleAttr(bike) {
+  if (!bike) {
+    return '--trip-accent-line:linear-gradient(90deg, #334155 0%, #3b82f6 100%);--v-subtab-bar:#3b82f6;--card-maker-color:#334155;';
+  }
+  const { cssVars } = computeVehicleThemeTokens(bike);
+  return `--trip-accent-line:${cssVars['--card-divider-line']};--v-subtab-bar:${cssVars['--v-subtab-bar']};--card-maker-color:${cssVars['--card-maker-color']};`;
 }
 
 /**
