@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=81';
+} from '../utils/bikeKnowledge.js?v=82';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=81';
+} from '../utils/fuelCalculator.js?v=82';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -514,8 +514,10 @@ export class ModalManager {
     initialPosY = 50,
     initialScale = 1,
     shape = 'rect',
+    aspectRatio = '',
     title = '',
     subtitle = '',
+    guideLabel = '表示される範囲',
     onApply,
   }) {
     if (!imageUrl) return;
@@ -523,10 +525,12 @@ export class ModalManager {
     this._cleanupCoverCrop = null;
 
     const isCircle = shape === 'circle';
+    const effectiveAspect = aspectRatio || (isCircle ? '1 / 1' : '390 / 292');
     const dialogTitle =
       title || (isCircle ? 'プロフィール写真の表示範囲を調整' : 'カバー写真の表示範囲を調整');
     const dialogSub =
       subtitle || '1本指で位置移動・2本指ピンチまたは下のバーで拡大縮小';
+    const effectiveGuideLabel = guideLabel || '表示される範囲';
 
     const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
     let draftPosX = clamp(Number(initialPosX ?? 50), 0, 100);
@@ -550,12 +554,13 @@ export class ModalManager {
         </div>
         <div class="cover-crop-body">
           <div class="cover-crop-stage ${isCircle ? 'is-circle' : ''}" id="cover-crop-stage">
-            <img class="cover-crop-img" id="cover-crop-img" src="${escapeHtml(imageUrl)}" alt="画像調整プレビュー" draggable="false" />
-            ${
-              isCircle
-                ? '<div class="cover-crop-circle-mask" aria-hidden="true"></div>'
-                : '<div class="cover-preview-scrim"></div><div class="cover-crop-grid" aria-hidden="true"></div>'
-            }
+            <div class="cover-crop-frame ${isCircle ? 'is-circle' : ''}" id="cover-crop-frame" style="--crop-aspect: ${escapeHtml(effectiveAspect)};">
+              <img class="cover-crop-img" id="cover-crop-img" src="${escapeHtml(imageUrl)}" alt="画像調整プレビュー" draggable="false" />
+              <div class="cover-crop-guide-mask ${isCircle ? 'is-circle' : ''}" aria-hidden="true">
+                <div class="cover-crop-grid" aria-hidden="true"></div>
+              </div>
+              <span class="cover-crop-guide-label" aria-hidden="true">${escapeHtml(effectiveGuideLabel)}</span>
+            </div>
             <span class="cover-crop-stage-badge" id="cover-crop-scale-badge">1.00×</span>
           </div>
           <div class="cover-crop-controls">
@@ -576,6 +581,7 @@ export class ModalManager {
     this._syncBodyScrollLock();
 
     const stage = overlay.querySelector('#cover-crop-stage');
+    const frame = overlay.querySelector('#cover-crop-frame');
     const img = overlay.querySelector('#cover-crop-img');
     const scaleBadge = overlay.querySelector('#cover-crop-scale-badge');
     const slider = overlay.querySelector('#cover-crop-slider');
@@ -645,7 +651,7 @@ export class ModalManager {
 
     const onStageTouchMove = (e) => {
       if (e.cancelable) e.preventDefault();
-      const rect = stage.getBoundingClientRect();
+      const rect = (frame || stage).getBoundingClientRect();
       const w = Math.max(1, rect.width);
       const h = Math.max(1, rect.height);
 
@@ -721,7 +727,7 @@ export class ModalManager {
     const onMouseMove = (e) => {
       if (!mouseDragging) return;
       e.preventDefault();
-      const rect = stage.getBoundingClientRect();
+      const rect = (frame || stage).getBoundingClientRect();
       const sensitivity = 120 / Math.sqrt(draftScale);
       draftPosX = clamp(mouseStartPosX - ((e.clientX - mouseStartX) / Math.max(1, rect.width)) * sensitivity, 0, 100);
       draftPosY = clamp(mouseStartPosY - ((e.clientY - mouseStartY) / Math.max(1, rect.height)) * sensitivity, 0, 100);
@@ -1760,6 +1766,8 @@ export class ModalManager {
                 initialPosX: posX,
                 initialPosY: posY,
                 initialScale: photoScale,
+                aspectRatio: '390 / 292',
+                guideLabel: '表示される範囲',
                 onApply: ({ posX: nextX, posY: nextY, scale: nextScale }) => {
                   posX = nextX;
                   posY = nextY;
@@ -4013,7 +4021,9 @@ export class ModalManager {
             initialPosY: coverPosY,
             initialScale: coverScale,
             shape: 'rect',
+            aspectRatio: '390 / 276',
             title: '旅カバー写真の表示範囲を調整',
+            guideLabel: '表示される範囲',
             onApply: ({ posX: nextX, posY: nextY, scale: nextScale }) => {
               coverPosX = nextX;
               coverPosY = nextY;
@@ -7076,6 +7086,7 @@ export class ModalManager {
               .filter((id) => pinnedIds.includes(id))
               .slice(0, 3),
             uploaded_photos: existingUploadedPhotos,
+            photo_positions: profile.photo_positions || {},
             notes: String(fd.get('notes') || '').trim(),
           });
 

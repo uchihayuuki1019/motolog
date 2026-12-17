@@ -2397,6 +2397,22 @@ export function normalizeShowcaseProfile(raw) {
     }
   }
 
+  const photoPositions = {};
+  if (src.photo_positions && typeof src.photo_positions === 'object' && !Array.isArray(src.photo_positions)) {
+    for (const [rawKey, val] of Object.entries(src.photo_positions)) {
+      const k = String(rawKey || '').trim();
+      if (!k || !val || typeof val !== 'object') continue;
+      const x = Number(val.x);
+      const y = Number(val.y);
+      const s = Number(val.scale);
+      photoPositions[k] = {
+        x: Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : 50,
+        y: Number.isFinite(y) ? Math.max(0, Math.min(100, Math.round(y))) : 50,
+        scale: Number.isFinite(s) ? Math.max(1, Math.min(2.5, Number(s.toFixed(2)))) : 1,
+      };
+    }
+  }
+
   // 旧 drivetrain 単一フィールドからの自動振り分け互換
   let transmission = String(specsSrc.transmission || '').trim().slice(0, 30);
   let driveType = String(specsSrc.drive_type || '').trim().slice(0, 30);
@@ -2435,6 +2451,7 @@ export function normalizeShowcaseProfile(raw) {
     showcase_photo_ids: photoIds,
     pinned_photo_ids: pinnedPhotoIds,
     uploaded_photos: uploadedPhotos.slice(0, 60),
+    photo_positions: photoPositions,
     notes: String(src.notes || '').trim().slice(0, 600),
   };
 }

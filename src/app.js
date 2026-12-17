@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=81';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=81';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=82';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=82';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=81';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=81';
+} from './services/offlineStore.js?v=82';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=82';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=81';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=81';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=81';
-import { ModalManager } from './ui/modals.js?v=81';
+} from './services/supabaseClient.js?v=82';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=82';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=82';
+import { ModalManager } from './ui/modals.js?v=82';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=81';
+} from './utils/bikeKnowledge.js?v=82';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=81';
+} from './utils/currency.js?v=82';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=81';
-import { compressImageFile } from './utils/imageCompressor.js?v=81';
+} from './utils/fuelCalculator.js?v=82';
+import { compressImageFile } from './utils/imageCompressor.js?v=82';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2332,6 +2332,38 @@ function resolveShowcaseGalleryData(bike) {
   };
 }
 
+function getShowcasePhotoPosition(profile, ph) {
+  const map = profile?.photo_positions;
+  if (!map || typeof map !== 'object' || !ph) {
+    return { x: 50, y: 50, scale: 1 };
+  }
+  const candidates = [ph.id, ph.dedupKey, ...(ph.aliasIds || [])].filter(Boolean);
+  for (const key of candidates) {
+    const pos = map[key];
+    if (pos && typeof pos === 'object') {
+      const x = Number(pos.x);
+      const y = Number(pos.y);
+      const s = Number(pos.scale);
+      return {
+        x: Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : 50,
+        y: Number.isFinite(y) ? Math.max(0, Math.min(100, Math.round(y))) : 50,
+        scale: Number.isFinite(s) ? Math.max(1, Math.min(2.5, Number(s.toFixed(2)))) : 1,
+      };
+    }
+  }
+  return { x: 50, y: 50, scale: 1 };
+}
+
+function buildShowcasePhotoImgStyle(pos) {
+  if (!pos) return '';
+  const x = Number.isFinite(Number(pos.x)) ? Math.max(0, Math.min(100, Math.round(Number(pos.x)))) : 50;
+  const y = Number.isFinite(Number(pos.y)) ? Math.max(0, Math.min(100, Math.round(Number(pos.y)))) : 50;
+  const s = Number.isFinite(Number(pos.scale))
+    ? Math.max(1, Math.min(2.5, Number(Number(pos.scale).toFixed(2))))
+    : 1;
+  return `object-position: ${x}% ${y}%; transform: scale(${s}); transform-origin: ${x}% ${y}%;`;
+}
+
 /**
  * 記録画面「愛車」ショーケースタブのHTMLを生成
  * - 未入力の項目・空セクションは表示せず、登録済み枠だけを綺麗に詰めて表示
@@ -2626,13 +2658,15 @@ function buildShowcaseTabHtml(bike, stats) {
         </div>
         <div class="showcase-shelf-grid is-count-${shelfPhotos.length}">
           ${shelfPhotos
-            .map(
-              (ph, idx) => `
+            .map((ph, idx) => {
+              const pos = getShowcasePhotoPosition(profile, ph);
+              const imgStyle = buildShowcasePhotoImgStyle(pos);
+              return `
                 <button type="button" class="showcase-shelf-tile ${shelfPhotos.length === 3 && idx === 0 ? 'is-lead' : ''}" data-open-showcase-photo="${idx}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || bike.name)}" aria-label="${escapeHtml(ph.caption || 'ベストショット')}を拡大">
-                  <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || bike.name)}" loading="lazy" />
+                  <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || bike.name)}" style="${imgStyle}" loading="lazy" />
                 </button>
-              `
-            )
+              `;
+            })
             .join('')}
         </div>
       </section>
@@ -2743,16 +2777,13 @@ function buildShowcaseTabHtml(bike, stats) {
 function buildShowcaseGalleryPageHtml(bike) {
   const {
     allPhotosSorted,
-    allGroups,
     starredSet,
     pinnedSet,
     orderedBestShots,
-    bestShotGroups,
   } = resolveShowcaseGalleryData(bike);
 
   const activeFilter = state.showcaseGalleryFilter === 'all' ? 'all' : 'pinned';
   const visiblePhotos = activeFilter === 'pinned' ? orderedBestShots : allPhotosSorted;
-  const visibleGroups = activeFilter === 'pinned' ? bestShotGroups : allGroups;
   const isSelectMode = Boolean(state.showcaseGallerySelectMode);
 
   const visibleIdSet = new Set(visiblePhotos.map((p) => p.id));
@@ -2762,7 +2793,6 @@ function buildShowcaseGalleryPageHtml(bike) {
   const allSelectedAreStarred =
     selectedCount > 0 && selectedIds.every((id) => starredSet.has(id));
 
-  let flatIndex = 0;
   const gridContentHtml =
     visiblePhotos.length === 0
       ? `
@@ -2788,67 +2818,54 @@ function buildShowcaseGalleryPageHtml(bike) {
       </div>
     `
       : `
-      <div class="showcase-gallery-groups ${isSelectMode ? 'is-select-mode' : ''}">
-        ${visibleGroups
-          .map((group) => {
-            const tiles = group.photos
-              .map((ph) => {
-                const idx = flatIndex++;
-                const isFixedPin = pinnedSet.has(ph.id);
-                const isSelected = selectedSet.has(ph.id);
-                const dateStr = ph.date ? ph.date.replace(/-/g, '/') : '';
-                const isTrip = ph.source === 'trip';
-                const showTripTitle = isTrip && Boolean(ph.tripTitle);
-                const hasOverlay = showTripTitle || Boolean(dateStr);
-                const captionForPreview = isTrip
-                  ? [ph.tripTitle, dateStr].filter(Boolean).join(' · ')
-                  : dateStr || ph.caption || bike.name;
-
-                return `
-                  <button
-                    type="button"
-                    class="showcase-gallery-tile ${isSelected ? 'is-selected' : ''}"
-                    data-gallery-tile-index="${idx}"
-                    data-gallery-photo-id="${escapeHtml(ph.id)}"
-                    data-longpress-preview="${escapeHtml(ph.url)}"
-                    data-caption="${escapeHtml(captionForPreview)}"
-                    aria-label="${escapeHtml(captionForPreview || '写真')}${isSelectMode ? (isSelected ? '（選択中）' : '（未選択）') : 'を拡大'}"
-                    ${isSelectMode ? `aria-pressed="${isSelected ? 'true' : 'false'}"` : ''}
-                  >
-                    <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(captionForPreview || bike.name)}" loading="lazy" />
-                    ${
-                      activeFilter === 'pinned' && isFixedPin && !isSelectMode
-                        ? `<span class="showcase-gallery-fixed-pin" aria-label="先頭に固定中">
-                            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-                              <path d="M15.2 3.8l5 5-1.5 1.5-1.1-.4-3.7 3.7.7 3.1-1.4 1.4-3.2-3.2-4.6 4.6-1.1-1.1 4.6-4.6-3.2-3.2 1.4-1.4 3.1.7 3.7-3.7-.4-1.1 1.7-1.3z" fill="currentColor" />
-                            </svg>
-                          </span>`
-                        : ''
-                    }
-                    ${
-                      isSelectMode
-                        ? `<span class="showcase-gallery-select-check ${isSelected ? 'is-checked' : ''}" aria-hidden="true">${isSelected ? '✓' : ''}</span>`
-                        : ''
-                    }
-                    ${
-                      hasOverlay
-                        ? `<span class="showcase-gallery-tile-overlay">
-                            ${showTripTitle ? `<span class="showcase-gallery-tile-trip">${escapeHtml(ph.tripTitle)}</span>` : ''}
-                            ${dateStr ? `<span class="showcase-gallery-tile-date">${escapeHtml(dateStr)}</span>` : ''}
-                          </span>`
-                        : ''
-                    }
-                  </button>
-                `;
-              })
-              .join('');
+      <div class="showcase-gallery-grid ${isSelectMode ? 'is-select-mode' : ''}" role="list" aria-label="愛車陳列室の写真一覧">
+        ${visiblePhotos
+          .map((ph, idx) => {
+            const isFixedPin = pinnedSet.has(ph.id);
+            const isSelected = selectedSet.has(ph.id);
+            const dateStr = ph.date ? ph.date.replace(/-/g, '/') : '';
+            const isTrip = ph.source === 'trip';
+            const showTripTitle = isTrip && Boolean(ph.tripTitle);
+            const hasOverlay = showTripTitle || Boolean(dateStr);
+            const captionForPreview = isTrip
+              ? [ph.tripTitle, dateStr].filter(Boolean).join(' · ')
+              : dateStr || ph.caption || bike.name;
 
             return `
-              <div class="showcase-gallery-date-group ${group.isPinnedGroup ? 'is-pinned-group' : ''}">
-                <div class="showcase-gallery-grid" role="list" aria-label="愛車陳列室の写真一覧">
-                  ${tiles}
-                </div>
-              </div>
+              <button
+                type="button"
+                class="showcase-gallery-tile ${isSelected ? 'is-selected' : ''}"
+                data-gallery-tile-index="${idx}"
+                data-gallery-photo-id="${escapeHtml(ph.id)}"
+                data-longpress-preview="${escapeHtml(ph.url)}"
+                data-caption="${escapeHtml(captionForPreview)}"
+                aria-label="${escapeHtml(captionForPreview || '写真')}${isSelectMode ? (isSelected ? '（選択中）' : '（未選択）') : 'を拡大'}"
+                ${isSelectMode ? `aria-pressed="${isSelected ? 'true' : 'false'}"` : ''}
+              >
+                <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(captionForPreview || bike.name)}" loading="lazy" />
+                ${
+                  activeFilter === 'pinned' && isFixedPin && !isSelectMode
+                    ? `<span class="showcase-gallery-fixed-pin" aria-label="先頭に固定中">
+                        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+                          <path d="M15.2 3.8l5 5-1.5 1.5-1.1-.4-3.7 3.7.7 3.1-1.4 1.4-3.2-3.2-4.6 4.6-1.1-1.1 4.6-4.6-3.2-3.2 1.4-1.4 3.1.7 3.7-3.7-.4-1.1 1.7-1.3z" fill="currentColor" />
+                        </svg>
+                      </span>`
+                    : ''
+                }
+                ${
+                  isSelectMode
+                    ? `<span class="showcase-gallery-select-check ${isSelected ? 'is-checked' : ''}" aria-hidden="true">${isSelected ? '✓' : ''}</span>`
+                    : ''
+                }
+                ${
+                  hasOverlay
+                    ? `<span class="showcase-gallery-tile-overlay">
+                        ${showTripTitle ? `<span class="showcase-gallery-tile-trip">${escapeHtml(ph.tripTitle)}</span>` : ''}
+                        ${dateStr ? `<span class="showcase-gallery-tile-date">${escapeHtml(dateStr)}</span>` : ''}
+                      </span>`
+                    : ''
+                }
+              </button>
             `;
           })
           .join('')}
@@ -8234,7 +8251,9 @@ function bindMainEvents() {
       initialPosY: state.profileDraftPosY !== null ? state.profileDraftPosY : myProfile.avatar_pos_y,
       initialScale: state.profileDraftScale !== null ? state.profileDraftScale : myProfile.avatar_scale,
       shape: 'circle',
+      aspectRatio: '1 / 1',
       title: 'プロフィールアイコンを調整',
+      guideLabel: '表示される範囲',
       onApply: ({ posX, posY, scale }) => {
         state.profileDraftPosX = posX;
         state.profileDraftPosY = posY;
@@ -10085,6 +10104,7 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
           isStarred,
           showPin: Boolean(isBestShotContext || isStarred),
           isPinned,
+          showAdjust: Boolean(isPinned),
           showDelete: true,
           canDelete: Boolean(ph.deletable),
           deleteDisabledReason,
@@ -10099,6 +10119,11 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
         const ph = mutableList[idx];
         if (!ph) return;
         await toggleShowcasePhotoFixedPin(getLatestBike(), ph.id);
+      },
+      onAdjustPosition: async (idx) => {
+        const ph = mutableList[idx];
+        if (!ph) return;
+        openShowcasePhotoPositionEditor(getLatestBike(), ph);
       },
       onDelete: async (idx) => {
         const ph = mutableList[idx];
@@ -10119,6 +10144,54 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
       },
     }
   );
+}
+
+function openShowcasePhotoPositionEditor(bike, ph) {
+  if (!bike || !ph) return;
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const { profile, shelfPhotos } = resolveShowcaseGalleryData(latest);
+  const currentPos = getShowcasePhotoPosition(profile, ph);
+  const shelfIdx = shelfPhotos.findIndex((p) => p.id === ph.id);
+  const isWideSlot = shelfPhotos.length === 1 || (shelfPhotos.length === 3 && shelfIdx === 0);
+  const aspectRatio = isWideSlot ? '16 / 9' : '4 / 3';
+  const guideLabel = isWideSlot ? '表示される範囲（上段ワイド）' : '表示される範囲';
+
+  modals.openImageCropDialog({
+    imageUrl: ph.url,
+    initialPosX: currentPos.x,
+    initialPosY: currentPos.y,
+    initialScale: currentPos.scale,
+    shape: 'rect',
+    aspectRatio,
+    title: 'ベストショットの表示位置を調整',
+    guideLabel,
+    onApply: async ({ posX, posY, scale }) => {
+      const freshBike = state.bikes.find((b) => b.id === latest.id) || latest;
+      const freshProfile = normalizeShowcaseProfile(freshBike.showcase_profile || {});
+      const nextPositions = { ...(freshProfile.photo_positions || {}) };
+      const savedPos = {
+        x: Math.round(posX),
+        y: Math.round(posY),
+        scale: Number(Number(scale).toFixed(2)),
+      };
+      nextPositions[ph.id] = savedPos;
+      if (ph.dedupKey && ph.dedupKey !== ph.id) {
+        nextPositions[ph.dedupKey] = savedPos;
+      }
+      try {
+        await applyBikeCarePatch(freshBike.id, {
+          showcase_profile: {
+            ...freshProfile,
+            photo_positions: nextPositions,
+          },
+        });
+        showToast('表示位置を保存しました', 'success');
+        render();
+      } catch (err) {
+        showToast(`表示位置の保存に失敗しました: ${err.message}`, 'error');
+      }
+    },
+  });
 }
 
 async function toggleShowcasePhotoStar(bike, photoId) {
@@ -10339,6 +10412,10 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
       removeKeySet.has(id) || removeKeySet.has(normalizePhotoDedupKey(id));
     const nextStarred = starredIds.filter((id) => !isRemovedId(id));
     const nextPinned = pinnedIds.filter((id) => !isRemovedId(id));
+    const nextPositions = { ...(profile.photo_positions || {}) };
+    for (const k of Object.keys(nextPositions)) {
+      if (isRemovedId(k)) delete nextPositions[k];
+    }
 
     await applyBikeCarePatch(latest.id, {
       showcase_profile: {
@@ -10346,6 +10423,7 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
         uploaded_photos: nextUploaded,
         showcase_photo_ids: nextStarred,
         pinned_photo_ids: nextPinned,
+        photo_positions: nextPositions,
       },
     });
 

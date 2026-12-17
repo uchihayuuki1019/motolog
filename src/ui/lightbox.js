@@ -158,6 +158,11 @@ export class PhotoLightbox {
               <path d="M15.2 3.8l5 5-1.5 1.5-1.1-.4-3.7 3.7.7 3.1-1.4 1.4-3.2-3.2-4.6 4.6-1.1-1.1 4.6-4.6-3.2-3.2 1.4-1.4 3.1.7 3.7-3.7-.4-1.1 1.7-1.3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none" />
             </svg>
           </button>
+          <button type="button" class="lightbox-icon-btn lightbox-adjust-btn" data-action="adjust-position" aria-label="表示位置を調整" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6.5 3.5v13a1 1 0 0 0 1 1h13M3.5 6.5h13a1 1 0 0 1 1 1v13" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+            </svg>
+          </button>
           <button type="button" class="lightbox-icon-btn lightbox-delete-btn" data-action="delete" aria-label="写真を削除" hidden>
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path d="M4.5 7h15M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2m-7.5 0l.9 11.8A1.8 1.8 0 0 0 9.7 20.5h4.6a1.8 1.8 0 0 0 1.8-1.7L17 7M10 11v5.5M14 11v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none" />
@@ -196,6 +201,15 @@ export class PhotoLightbox {
           this._busyAction = true;
           try {
             await this.options.onTogglePin(this.index);
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
+        }
+        if (action === 'adjust-position' && this.options?.onAdjustPosition && !this._busyAction) {
+          this._busyAction = true;
+          try {
+            await this.options.onAdjustPosition(this.index);
           } finally {
             this._busyAction = false;
             this.refreshToolbar();
@@ -554,6 +568,7 @@ export class PhotoLightbox {
     const captionEl = this.el.querySelector('.lightbox-caption');
     const starBtn = this.el.querySelector('.lightbox-star-btn');
     const pinBtn = this.el.querySelector('.lightbox-pin-btn');
+    const adjustBtn = this.el.querySelector('.lightbox-adjust-btn');
     const delBtn = this.el.querySelector('.lightbox-delete-btn');
 
     const dynamicCaption =
@@ -571,6 +586,7 @@ export class PhotoLightbox {
     if (!state) {
       if (starBtn) starBtn.hidden = true;
       if (pinBtn) pinBtn.hidden = true;
+      if (adjustBtn) adjustBtn.hidden = true;
       if (delBtn) delBtn.hidden = true;
       return;
     }
@@ -595,6 +611,11 @@ export class PhotoLightbox {
         state.isPinned ? '先頭固定を解除' : '先頭に固定（最大3枚）'
       );
       pinBtn.title = state.isPinned ? '固定を解除' : '先頭に固定（最大3枚）';
+    }
+
+    if (adjustBtn) {
+      adjustBtn.hidden = !state.showAdjust;
+      adjustBtn.title = '表示位置を調整';
     }
 
     if (delBtn) {

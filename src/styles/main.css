@@ -3889,7 +3889,7 @@ input[type="number"] {
 .cover-crop-overlay {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 140;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3976,11 +3976,14 @@ input[type="number"] {
 .cover-crop-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 390 / 292;
+  padding: 28px 16px 16px;
   border-radius: 14px;
   overflow: hidden;
-  background: #0f172a;
+  background: #0b1120;
   border: 1.5px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -3990,6 +3993,22 @@ input[type="number"] {
 .cover-crop-stage.is-dragging {
   cursor: grabbing;
   border-color: var(--accent);
+}
+
+.cover-crop-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: var(--crop-aspect, 390 / 292);
+  max-height: 290px;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cover-crop-frame.is-circle {
+  width: min(228px, 76%);
+  aspect-ratio: 1 / 1;
 }
 
 .cover-crop-img {
@@ -4003,27 +4022,57 @@ input[type="number"] {
   will-change: transform;
 }
 
+.cover-crop-guide-mask {
+  position: absolute;
+  inset: 0;
+  border: 2px dashed rgba(255, 255, 255, 0.92);
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.52);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.cover-crop-guide-mask.is-circle {
+  border-radius: 50%;
+}
+
+.cover-crop-guide-label {
+  position: absolute;
+  left: 50%;
+  top: -21px;
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  z-index: 3;
+}
+
 .cover-crop-grid {
   position: absolute;
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.22) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.22) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.18) 1px, transparent 1px);
   background-size: 33.333% 33.333%;
-  opacity: 0.42;
+  border-radius: inherit;
+  opacity: 0.35;
   transition: opacity 0.15s ease;
 }
 
 .cover-crop-stage.is-dragging .cover-crop-grid {
-  opacity: 0.72;
+  opacity: 0.65;
 }
 
 .cover-crop-stage-badge {
   position: absolute;
   top: 8px;
   left: 8px;
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(15, 23, 42, 0.76);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 700;
@@ -4031,6 +4080,7 @@ input[type="number"] {
   border-radius: 999px;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+  z-index: 4;
 }
 
 .cover-crop-controls {
@@ -7474,10 +7524,10 @@ input[type="number"] {
 
 /* 丸型プロフィールアイコン位置・拡大調整ステージ */
 .cover-crop-stage.is-circle {
-  width: min(260px, 100%);
-  aspect-ratio: 1 / 1;
-  margin: 0 auto;
-  border-radius: 16px;
+  width: 100%;
+  aspect-ratio: auto;
+  padding: 30px 16px 18px;
+  border-radius: 14px;
 }
 
 .cover-crop-circle-mask {
