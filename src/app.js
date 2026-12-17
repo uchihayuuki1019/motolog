@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=78';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=78';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=79';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=79';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=78';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=78';
+} from './services/offlineStore.js?v=79';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=79';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=78';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=78';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=78';
-import { ModalManager } from './ui/modals.js?v=78';
+} from './services/supabaseClient.js?v=79';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=79';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=79';
+import { ModalManager } from './ui/modals.js?v=79';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=78';
+} from './utils/bikeKnowledge.js?v=79';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=78';
+} from './utils/currency.js?v=79';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=78';
-import { compressImageFile } from './utils/imageCompressor.js?v=78';
+} from './utils/fuelCalculator.js?v=79';
+import { compressImageFile } from './utils/imageCompressor.js?v=79';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -317,13 +317,16 @@ function getGarageBikes() {
 }
 
 function getVehicleGroupsByOwnership(ownershipTab) {
-  const isRental = ownershipTab === 'rental';
-  const filtered = getGarageBikes().filter((b) =>
-    isRental ? b.ownership_type === 'rental' : b.ownership_type !== 'rental'
-  );
+  const mode =
+    ownershipTab === 'rental' || ownershipTab === 'wishlist' ? ownershipTab : 'owned';
+  const filtered = getGarageBikes().filter((b) => {
+    if (mode === 'rental') return b.ownership_type === 'rental';
+    if (mode === 'wishlist') return b.ownership_type === 'wishlist';
+    return b.ownership_type !== 'rental' && b.ownership_type !== 'wishlist';
+  });
   const motos = filtered.filter((b) => b.vehicle_type !== 'car').sort(compareBikesInGroup);
   const cars = filtered.filter((b) => b.vehicle_type === 'car').sort(compareBikesInGroup);
-  const groupOrder = getVehicleGroupOrder(ownershipTab);
+  const groupOrder = getVehicleGroupOrder(mode === 'rental' ? 'rental' : 'owned');
   const ordered = groupOrder === 'car_first' ? [...cars, ...motos] : [...motos, ...cars];
   return { motos, cars, groupOrder, ordered };
 }
@@ -333,13 +336,17 @@ function getVehiclesByOwnership(ownershipTab) {
 }
 
 function getNextSortOrderForGroup(ownershipType, vehicleType, excludeBikeId = null) {
-  const isRental = ownershipType === 'rental';
+  const mode =
+    ownershipType === 'rental' || ownershipType === 'wishlist' ? ownershipType : 'owned';
   const isCar = vehicleType === 'car';
   const peers = getGarageBikes().filter((b) => {
     if (excludeBikeId && b.id === excludeBikeId) return false;
-    const bRental = b.ownership_type === 'rental';
+    const bMode =
+      b.ownership_type === 'rental' || b.ownership_type === 'wishlist'
+        ? b.ownership_type
+        : 'owned';
     const bCar = b.vehicle_type === 'car';
-    return bRental === isRental && bCar === isCar;
+    return bMode === mode && bCar === isCar;
   });
   if (peers.length === 0) return 0;
   const maxOrder = peers.reduce((max, b) => {
@@ -789,7 +796,7 @@ function getBikeCoverUrl(bike) {
 }
 
 function ensureActiveBikeSelected() {
-  const garageBikes = getGarageBikes();
+  const garageBikes = getGarageBikes().filter((b) => b.ownership_type !== 'wishlist');
   if (garageBikes.length === 0) {
     state.activeBikeId = null;
     return;
@@ -5844,9 +5851,10 @@ function buildManageVehicleCardHtml(bike) {
 
   const bikeTheme = resolveBikeTheme(bike);
   const manageCardStyleAttr = buildManageCardStyleAttr(bike);
+  const isWishlist = bike.ownership_type === 'wishlist';
 
   return `
-    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''} ${isSelected ? 'is-selected-card' : ''}" data-theme-finish="${escapeHtml(bikeTheme.finish)}" style="${manageCardStyleAttr}">
+    <article class="card bike-manage-card ${coverUrl ? 'has-cover' : ''} ${!isWishlist && isSelected ? 'is-selected-card' : ''}" data-theme-finish="${escapeHtml(bikeTheme.finish)}" style="${manageCardStyleAttr}">
       ${
         coverUrl
           ? `
@@ -5864,13 +5872,13 @@ function buildManageVehicleCardHtml(bike) {
             ${bikeSubHeader ? `<div class="card-maker-label">${escapeHtml(bikeSubHeader)}</div>` : ''}
             <h3 class="summary-bike-name bike-manage-name-row">
               <span>${escapeHtml(bike.name)}</span>
-              ${isSelected ? '<span class="bike-manage-selected-badge">選択中</span>' : ''}
+              ${!isWishlist && isSelected ? '<span class="bike-manage-selected-badge">選択中</span>' : ''}
             </h3>
             ${
-              isBikeShared(bike) || bike.displacement_cc || bike.default_fuel_type
+              (!isWishlist && isBikeShared(bike)) || bike.displacement_cc || bike.default_fuel_type
                 ? `
             <div class="log-meta-strip" style="margin-top:4px;">
-              ${isBikeShared(bike) ? '<span class="log-tag is-shared-tag">👥 共有中</span>' : ''}
+              ${!isWishlist && isBikeShared(bike) ? '<span class="log-tag is-shared-tag">👥 共有中</span>' : ''}
               ${bike.displacement_cc ? `<span>${formatNumber(bike.displacement_cc)} cc</span>` : ''}
               ${bike.default_fuel_type ? `<span>⛽ ${escapeHtml(bike.default_fuel_type)}</span>` : ''}
             </div>
@@ -5879,23 +5887,34 @@ function buildManageVehicleCardHtml(bike) {
             }
           </div>
           <div class="bike-manage-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
-            <button type="button" class="btn bike-manage-select-btn btn-sm ${isSelected ? 'is-selected' : ''}" data-open-bike="${escapeHtml(bike.id)}" aria-pressed="${isSelected ? 'true' : 'false'}">
-              選択
-            </button>
+            ${
+              isWishlist
+                ? `
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
+              <button type="button" class="btn bike-manage-select-btn btn-sm" data-move-wishlist-to-owned="${escapeHtml(bike.id)}">所有車両へ移動</button>
+            `
+                : `
+              <button type="button" class="btn btn-secondary btn-sm" data-share-bike="${escapeHtml(bike.id)}" aria-label="${escapeHtml(bike.name)}の共有設定">共有</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-bike="${escapeHtml(bike.id)}">編集</button>
+              <button type="button" class="btn bike-manage-select-btn btn-sm ${isSelected ? 'is-selected' : ''}" data-open-bike="${escapeHtml(bike.id)}" aria-pressed="${isSelected ? 'true' : 'false'}">
+                選択
+              </button>
+            `
+            }
           </div>
         </div>
         ${
-          isRental
-            ? `
+          isWishlist
+            ? ''
+            : isRental
+              ? `
           <div class="log-meta-strip">
             ${rentalPeriod ? `<span>📅 ${escapeHtml(rentalPeriod)}${r.days ? ` (${r.days}日間)` : ''}</span>` : ''}
             <span>走行: <strong>${formatNumber(r.distance, 1)} km</strong></span>
             ${r.shop_name ? `<span>📍 ${escapeHtml(r.shop_name)}</span>` : ''}
           </div>
         `
-            : `
+              : `
           <div class="log-meta-strip">
             <span>現在ODO: <strong>${formatNumber(stats.latestOdometer, 1)} km</strong></span>
             ${ownedPeriodText ? `<span>📅 ${escapeHtml(ownedPeriodText)}</span>` : ''}
@@ -5912,7 +5931,9 @@ function buildManageVehicleCardHtml(bike) {
 
 function buildBikesManageViewHtml() {
   const garageBikes = getGarageBikes();
-  const activeBike = garageBikes.find((b) => b.id === state.activeBikeId) || garageBikes[0];
+  const selectableBikes = garageBikes.filter((b) => b.ownership_type !== 'wishlist');
+  const activeBike =
+    selectableBikes.find((b) => b.id === state.activeBikeId) || selectableBikes[0] || null;
   const activeCoverUrl = activeBike ? getBikeCoverUrl(activeBike) : '';
   const activeStats = activeBike
     ? calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs)
@@ -5920,10 +5941,20 @@ function buildBikesManageViewHtml() {
 
   const ownedGroups = getVehicleGroupsByOwnership('owned');
   const rentalGroups = getVehicleGroupsByOwnership('rental');
+  const wishlistGroups = getVehicleGroupsByOwnership('wishlist');
   const ownedList = ownedGroups.ordered;
   const rentalList = rentalGroups.ordered;
-  const activeTab = state.bikesManageTab === 'rental' ? 'rental' : 'owned';
-  const activeGroups = activeTab === 'rental' ? rentalGroups : ownedGroups;
+  const wishlistList = wishlistGroups.ordered;
+  const activeTab =
+    state.bikesManageTab === 'rental' || state.bikesManageTab === 'wishlist'
+      ? state.bikesManageTab
+      : 'owned';
+  const activeGroups =
+    activeTab === 'rental'
+      ? rentalGroups
+      : activeTab === 'wishlist'
+        ? wishlistGroups
+        : ownedGroups;
 
   const motoList = activeGroups.motos;
   const carList = activeGroups.cars;
@@ -5951,6 +5982,19 @@ function buildBikesManageViewHtml() {
     `
       : '';
 
+  const emptyMotoMsg =
+    activeTab === 'rental'
+      ? 'レンタル / 代車のバイクはまだありません'
+      : activeTab === 'wishlist'
+        ? '気になっているバイクはまだありません'
+        : '登録済みのバイクはまだありません';
+  const emptyCarMsg =
+    activeTab === 'rental'
+      ? 'レンタル / 代車の車はまだありません'
+      : activeTab === 'wishlist'
+        ? '気になっている車はまだありません'
+        : '登録済みの車はまだありません';
+
   const motoSectionHtml = `
     <section class="vehicle-group-section">
       <div class="section-header">
@@ -5960,7 +6004,7 @@ function buildBikesManageViewHtml() {
       ${
         motoList.length > 0
           ? `<div class="log-list">${motoList.map(buildManageVehicleCardHtml).join('')}</div>`
-          : `<div class="vehicle-group-empty">${activeTab === 'rental' ? 'レンタル / 代車のバイクはまだありません' : '登録済みのバイクはまだありません'}</div>`
+          : `<div class="vehicle-group-empty">${emptyMotoMsg}</div>`
       }
     </section>
   `;
@@ -5974,10 +6018,13 @@ function buildBikesManageViewHtml() {
       ${
         carList.length > 0
           ? `<div class="log-list">${carList.map(buildManageVehicleCardHtml).join('')}</div>`
-          : `<div class="vehicle-group-empty">${activeTab === 'rental' ? 'レンタル / 代車の車はまだありません' : '登録済みの車はまだありません'}</div>`
+          : `<div class="vehicle-group-empty">${emptyCarMsg}</div>`
       }
     </section>
   `;
+
+  const activeTabLabel =
+    activeTab === 'rental' ? 'レンタル / 代車' : activeTab === 'wishlist' ? '気になる車両' : '所有車両';
 
   return `
     ${activeBannerHtml}
@@ -5987,19 +6034,23 @@ function buildBikesManageViewHtml() {
         <span>👥 招待コードで追加</span>
       </button>
     </div>
-    <div class="sub-tabs" role="tablist" aria-label="所有区分の切り替え">
+    <div class="sub-tabs is-3col" role="tablist" aria-label="所有区分の切り替え">
       <button type="button" class="sub-tab-btn ${activeTab === 'owned' ? 'is-active' : ''}" data-manage-tab="owned" role="tab" aria-selected="${activeTab === 'owned'}">
         <span>所有車両</span>
         <span class="tab-count">${ownedList.length}</span>
       </button>
       <button type="button" class="sub-tab-btn ${activeTab === 'rental' ? 'is-active' : ''}" data-manage-tab="rental" role="tab" aria-selected="${activeTab === 'rental'}">
-        <span>レンタル / 代車</span>
+        <span>レンタル</span>
         <span class="tab-count">${rentalList.length}</span>
+      </button>
+      <button type="button" class="sub-tab-btn ${activeTab === 'wishlist' ? 'is-active' : ''}" data-manage-tab="wishlist" role="tab" aria-selected="${activeTab === 'wishlist'}">
+        <span>気になる</span>
+        <span class="tab-count">${wishlistList.length}</span>
       </button>
     </div>
     <div class="manage-sort-bar">
       <span class="manage-sort-status">
-        ${activeTab === 'rental' ? 'レンタル / 代車' : '所有車両'}の表示順：<strong>${groupOrder === 'car_first' ? '車先頭' : 'バイク先頭'}</strong>
+        ${activeTabLabel}の表示順：<strong>${groupOrder === 'car_first' ? '車先頭' : 'バイク先頭'}</strong>
       </span>
       <button type="button" class="manage-sort-btn" data-action="sort-vehicles">
         <span>⇅ 並び替え</span>
@@ -7295,18 +7346,34 @@ function bindMainEvents() {
     btn.addEventListener('click', () => openJoinSharedBikeEditor());
   });
 
-  // 車両管理タブの「並び替え」ボタン（選択中の所有車両 / レンタル・代車を並び替え）
+  // 車両管理タブの「並び替え」ボタン（選択中の所有車両 / レンタル / 気になるを並び替え）
   appRoot.querySelectorAll('[data-action="sort-vehicles"]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      openVehicleSortEditor(state.bikesManageTab === 'rental' ? 'rental' : 'owned');
+      const sortScope =
+        state.bikesManageTab === 'rental' || state.bikesManageTab === 'wishlist'
+          ? state.bikesManageTab
+          : 'owned';
+      openVehicleSortEditor(sortScope);
     });
   });
 
-  // 車両管理タブの「所有車両 / レンタル・代車」切替
+  // 車両管理タブの「所有車両 / レンタル / 気になる」切替
   appRoot.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.bikesManageTab = btn.getAttribute('data-manage-tab') === 'rental' ? 'rental' : 'owned';
+      const nextTab = btn.getAttribute('data-manage-tab');
+      state.bikesManageTab =
+        nextTab === 'rental' || nextTab === 'wishlist' ? nextTab : 'owned';
       render();
+    });
+  });
+
+  // 気になっている車両 → 所有車両へ移動（納車）
+  appRoot.querySelectorAll('[data-move-wishlist-to-owned]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-move-wishlist-to-owned');
+      const targetBike = state.bikes.find((b) => b.id === bikeId);
+      if (targetBike) await moveWishlistBikeToOwned(targetBike);
     });
   });
 
@@ -8156,7 +8223,7 @@ function openBikeEditor(bike, defaults = {}) {
     onSave: async (payload, photoOptions = {}) => {
       if (bike) {
         const groupChanged =
-          (bike.ownership_type === 'rental') !== (payload.ownership_type === 'rental') ||
+          (bike.ownership_type || 'owned') !== (payload.ownership_type || 'owned') ||
           (bike.vehicle_type === 'car') !== (payload.vehicle_type === 'car');
         const nextPayload = {
           ...payload,
@@ -8168,7 +8235,12 @@ function openBikeEditor(bike, defaults = {}) {
         };
         const updated = await repo.updateBike(bike.id, nextPayload, photoOptions);
         upsertById(state.bikes, updated);
-        if (updated.id === state.activeBikeId) {
+        if (updated.ownership_type === 'wishlist') {
+          state.bikesManageTab = 'wishlist';
+          if (updated.id === state.activeBikeId) {
+            ensureActiveBikeSelected();
+          }
+        } else if (updated.id === state.activeBikeId) {
           state.garageOwnershipTab = updated.ownership_type === 'rental' ? 'rental' : 'owned';
         }
         await hydratePhotoUrls();
@@ -8184,9 +8256,13 @@ function openBikeEditor(bike, defaults = {}) {
         };
         const created = await repo.createBike(nextPayload, photoOptions);
         upsertById(state.bikes, created);
-        state.activeBikeId = created.id;
-        state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
-        localStorage.setItem(SELECTED_BIKE_KEY, created.id);
+        if (created.ownership_type === 'wishlist') {
+          state.bikesManageTab = 'wishlist';
+        } else {
+          state.activeBikeId = created.id;
+          state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
+          localStorage.setItem(SELECTED_BIKE_KEY, created.id);
+        }
         await hydratePhotoUrls();
         persistCurrentStateToIndexedDb();
         showToast(
@@ -8213,6 +8289,31 @@ function openBikeEditor(bike, defaults = {}) {
       render();
     },
   });
+}
+
+async function moveWishlistBikeToOwned(bike) {
+  if (!bike) return;
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  if (latest.ownership_type !== 'wishlist') return;
+  if (!confirm(`「${latest.name}」を所有車両へ移動しますか？`)) return;
+  try {
+    const nextRental = { ...(latest.rental_info || {}) };
+    delete nextRental.__wishlist;
+    const updated = await applyBikeCarePatch(latest.id, {
+      ownership_type: 'owned',
+      rental_info: nextRental,
+    });
+    state.bikesManageTab = 'owned';
+    state.garageOwnershipTab = 'owned';
+    state.activeBikeId = latest.id;
+    localStorage.setItem(SELECTED_BIKE_KEY, latest.id);
+    const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済・復帰時に自動同期）' : '';
+    showToast(`「${latest.name}」を所有車両へ移動しました${offlineSuffix}`, 'success');
+    render();
+  } catch (err) {
+    console.error(err);
+    showToast(err?.message || '所有車両への移動に失敗しました', 'error');
+  }
 }
 
 async function openBikeShareEditor(bike) {

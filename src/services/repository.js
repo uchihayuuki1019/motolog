@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=78';
+} from '../utils/bikeKnowledge.js?v=79';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -1065,6 +1065,9 @@ function normalizeRentalInfo(raw) {
   if (src.__showcase && typeof src.__showcase === 'object') {
     out.__showcase = normalizeShowcaseProfile(src.__showcase);
   }
+  if (src.__wishlist === true) {
+    out.__wishlist = true;
+  }
   return out;
 }
 
@@ -1107,14 +1110,21 @@ function hydrateBikeOwnershipDates(bike) {
       ? nativeShowcase
       : fallbackShowcase || {}
   );
+  const effectiveOwnershipType =
+    bike.ownership_type === 'rental'
+      ? 'rental'
+      : bike.ownership_type === 'wishlist' || r.__wishlist === true
+        ? 'wishlist'
+        : 'owned';
   const hydratedOwnedStart = cleanDate(bike.owned_start_date) || cleanDate(r.owned_start_date) || mergedShowcase.delivery_date;
-  if (!mergedShowcase.delivery_date && hydratedOwnedStart && bike.ownership_type !== 'rental') {
+  if (!mergedShowcase.delivery_date && hydratedOwnedStart && effectiveOwnershipType === 'owned') {
     mergedShowcase.delivery_date = hydratedOwnedStart;
   }
 
   return {
     ...bike,
     ...hydratedTheme,
+    ownership_type: effectiveOwnershipType,
     showcase_profile: mergedShowcase,
     owned_start_date: hydratedOwnedStart,
     owned_end_date: cleanDate(bike.owned_end_date) || cleanDate(r.owned_end_date),
@@ -1250,17 +1260,24 @@ const ALLOWED_VEHICLE_CATEGORIES = new Set([
 
 function buildBikePayload(input, extra = {}) {
   const vehicleType = input.vehicle_type === 'car' ? 'car' : 'bike';
+  const isWishlist = input.ownership_type === 'wishlist';
+  // DB の CHECK 制約 (ownership_type in ('owned', 'rental')) を満たすため wishlist は owned + rental_info.__wishlist で透過保存
   const ownershipType = input.ownership_type === 'rental' ? 'rental' : 'owned';
   const cleanDate = (v) => {
     const s = String(v || '').trim();
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
   };
-  const ownedStartDate = ownershipType === 'owned' ? cleanDate(input.owned_start_date) : '';
-  const ownedEndDate = ownershipType === 'owned' ? cleanDate(input.owned_end_date) : '';
+  const ownedStartDate = ownershipType === 'owned' && !isWishlist ? cleanDate(input.owned_start_date) : '';
+  const ownedEndDate = ownershipType === 'owned' && !isWishlist ? cleanDate(input.owned_end_date) : '';
   const normalizedRental = normalizeRentalInfo(input.rental_info);
   delete normalizedRental.owned_start_date;
   delete normalizedRental.owned_end_date;
   delete normalizedRental.__theme_v2;
+  if (isWishlist) {
+    normalizedRental.__wishlist = true;
+  } else {
+    delete normalizedRental.__wishlist;
+  }
 
   const resolvedTheme = resolveBikeTheme(input);
   const themePreset = resolvedTheme.isCustom ? null : resolvedTheme.preset;
@@ -1742,12 +1759,12 @@ export class MotoRepository {
         }),
       };
       const db = readDemoDb();
-      const record = {
+      const record = hydrateBikeOwnershipDates({
         user_id: 'demo-user',
         ...payload,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      };
+      });
       db.bikes.push(record);
       writeDemoDb(db);
       this._notifyDemoBroadcast('bikes');
@@ -1886,7 +1903,11 @@ export class MotoRepository {
       const db = readDemoDb();
       const idx = db.bikes.findIndex((b) => b.id === id);
       if (idx === -1) throw new Error('車両が見つかりません');
-      db.bikes[idx] = { ...db.bikes[idx], ...payload, updated_at: new Date().toISOString() };
+      db.bikes[idx] = hydrateBikeOwnershipDates({
+        ...db.bikes[idx],
+        ...payload,
+        updated_at: new Date().toISOString(),
+      });
       writeDemoDb(db);
       this._notifyDemoBroadcast('bikes');
       return db.bikes[idx];
@@ -2104,6 +2125,9 @@ export class MotoRepository {
     if ('custom_trackers' in partial) patch.custom_trackers = normalizeCustomTrackers(partial.custom_trackers);
     if ('deadlines' in partial) patch.deadlines = normalizeDeadlines(partial.deadlines);
     if ('rental_info' in partial) patch.rental_info = normalizeRentalInfo(partial.rental_info);
+    if ('ownership_type' in partial) {
+      patch.ownership_type = partial.ownership_type === 'rental' ? 'rental' : 'owned';
+    }
     if ('cooling_type' in partial) patch.cooling_type = partial.cooling_type || '';
     if ('bike_category' in partial) patch.bike_category = partial.bike_category || '';
     if ('oil_capacity' in partial) patch.oil_capacity = String(partial.oil_capacity || '').trim();

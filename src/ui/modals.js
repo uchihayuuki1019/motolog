@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=78';
+} from '../utils/bikeKnowledge.js?v=79';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=78';
+} from '../utils/fuelCalculator.js?v=79';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -836,7 +836,12 @@ export class ModalManager {
   }) {
     const isEdit = Boolean(bike);
     let selectedVehicleType = bike?.vehicle_type === 'car' ? 'car' : defaultVehicleType === 'car' ? 'car' : 'bike';
-    let selectedOwnershipType = bike?.ownership_type === 'rental' ? 'rental' : defaultOwnershipType === 'rental' ? 'rental' : 'owned';
+    let selectedOwnershipType =
+      bike?.ownership_type === 'rental' || bike?.ownership_type === 'wishlist'
+        ? bike.ownership_type
+        : defaultOwnershipType === 'rental' || defaultOwnershipType === 'wishlist'
+          ? defaultOwnershipType
+          : 'owned';
     let selectedCurrency = normalizeCurrencyCode(bike?.currency, 'JPY');
 
     const initialPhotoPath = bike?.photo_url || '';
@@ -1040,14 +1045,18 @@ export class ModalManager {
             </div>
             <div class="field">
               <label>所有区分</label>
-              <div class="segment-group" role="radiogroup" aria-label="所有区分">
+              <div class="segment-group is-3col" role="radiogroup" aria-label="所有区分">
                 <label class="segment-option">
                   <input type="radio" name="ownership_type" value="owned" ${selectedOwnershipType === 'owned' ? 'checked' : ''} />
-                  <span>🏠 所有</span>
+                  <span>所有</span>
                 </label>
                 <label class="segment-option">
                   <input type="radio" name="ownership_type" value="rental" ${selectedOwnershipType === 'rental' ? 'checked' : ''} />
-                  <span>🔑 レンタル</span>
+                  <span>レンタル</span>
+                </label>
+                <label class="segment-option">
+                  <input type="radio" name="ownership_type" value="wishlist" ${selectedOwnershipType === 'wishlist' ? 'checked' : ''} />
+                  <span>気になる</span>
                 </label>
               </div>
             </div>
@@ -1076,7 +1085,7 @@ export class ModalManager {
           </div>
 
           <!-- ナンバー（任意）＋ ヒーロー表示 ON/OFF -->
-          <div class="plate-field-box">
+          <div class="plate-field-box" id="bike-plate-box" ${selectedOwnershipType === 'wishlist' ? 'hidden' : ''}>
             <div class="field">
               <label for="bike-license-plate">ナンバー（任意）</label>
               <input id="bike-license-plate" name="license_plate" type="text" maxlength="30"
@@ -1092,7 +1101,7 @@ export class ModalManager {
             </label>
           </div>
 
-          <div class="field">
+          <div class="field" id="bike-currency-field" ${selectedOwnershipType === 'wishlist' ? 'hidden' : ''}>
             <label>基準通貨 <span class="req">*</span></label>
             <div class="currency-select-grid" role="radiogroup" aria-label="基準通貨">
               ${CURRENCY_ORDER.map((code) => {
@@ -1119,8 +1128,8 @@ export class ModalManager {
             <div class="quick-chip-row" id="bike-fuel-chips"></div>
           </div>
 
-          <!-- 所有車両専用ブロック（レンタル時は自動非表示） -->
-          <div id="bike-owned-only-section" class="form-stack" ${selectedOwnershipType === 'rental' ? 'hidden' : ''}>
+          <!-- 所有車両専用ブロック（レンタル・気になる時は自動非表示） -->
+          <div id="bike-owned-only-section" class="form-stack" ${selectedOwnershipType !== 'owned' ? 'hidden' : ''}>
             <div class="field">
               <label for="bike-oil-interval">
                 オイル交換の目安 (km) <span class="req">*</span>
@@ -1507,14 +1516,20 @@ export class ModalManager {
         const ccOdoRow = root.querySelector('#bike-cc-odo-row');
         const odoField = root.querySelector('#bike-odo-field');
         const odoInput = root.querySelector('#bike-odo');
+        const plateBox = root.querySelector('#bike-plate-box');
+        const currencyField = root.querySelector('#bike-currency-field');
 
         const syncOwnershipUi = () => {
           const isRental = selectedOwnershipType === 'rental';
-          ownedOnlySection.hidden = isRental;
-          oilInput.required = !isRental;
-          if (odoField) odoField.hidden = isRental;
-          if (odoInput) odoInput.required = !isRental;
-          if (ccOdoRow) ccOdoRow.classList.toggle('is-single-col', isRental);
+          const isWishlist = selectedOwnershipType === 'wishlist';
+          const isNonOwned = isRental || isWishlist;
+          ownedOnlySection.hidden = isNonOwned;
+          oilInput.required = !isNonOwned;
+          if (odoField) odoField.hidden = isNonOwned;
+          if (odoInput) odoInput.required = !isNonOwned;
+          if (ccOdoRow) ccOdoRow.classList.toggle('is-single-col', isNonOwned);
+          if (plateBox) plateBox.hidden = isWishlist;
+          if (currencyField) currencyField.hidden = isWishlist;
         };
 
         const syncCurrencyUi = () => {
@@ -1538,7 +1553,8 @@ export class ModalManager {
 
         form.querySelectorAll('input[name="ownership_type"]').forEach((r) => {
           r.addEventListener('change', () => {
-            selectedOwnershipType = r.value === 'rental' ? 'rental' : 'owned';
+            selectedOwnershipType =
+              r.value === 'rental' || r.value === 'wishlist' ? r.value : 'owned';
             syncOwnershipUi();
           });
         });
@@ -5401,7 +5417,12 @@ export class ModalManager {
     onSave,
   }) {
     const isRental = ownershipType === 'rental';
-    const scopeLabel = isRental ? 'レンタル / 代車' : '所有車両';
+    const isWishlist = ownershipType === 'wishlist';
+    const scopeLabel = isRental
+      ? 'レンタル / 代車'
+      : isWishlist
+        ? '気になっている車両'
+        : '所有車両';
     let selectedGroupOrder = initialGroupOrder === 'car_first' ? 'car_first' : 'bike_first';
     let isSubmitting = false;
 
@@ -5413,7 +5434,8 @@ export class ModalManager {
 
     const buildGroupItemsHtml = (list, groupKey) => {
       if (!list.length) {
-        return `<div class="sort-group-empty">${isRental ? 'レンタル / 代車の' : ''}${groupKey === 'car' ? '車' : 'バイク'}はまだ登録されていません</div>`;
+        const prefix = isRental ? 'レンタル / 代車の' : isWishlist ? '気になっている' : '';
+        return `<div class="sort-group-empty">${prefix}${groupKey === 'car' ? '車' : 'バイク'}はまだ登録されていません</div>`;
       }
       const canDrag = list.length > 1;
       return `
