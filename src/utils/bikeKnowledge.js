@@ -2366,7 +2366,17 @@ export function normalizeShowcaseProfile(raw) {
   }
 
   const photoIds = Array.isArray(src.showcase_photo_ids)
-    ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 12)
+    ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 60)
+    : [];
+  const photoIdSet = new Set(photoIds);
+  const pinnedPhotoIds = Array.isArray(src.pinned_photo_ids)
+    ? [
+        ...new Set(
+          src.pinned_photo_ids
+            .map((id) => String(id || '').trim())
+            .filter((id) => Boolean(id) && photoIdSet.has(id))
+        ),
+      ].slice(0, 3)
     : [];
 
   const uploadedPhotos = [];
@@ -2423,7 +2433,8 @@ export function normalizeShowcaseProfile(raw) {
     delivery_date: cleanDate(src.delivery_date),
     custom_parts: customParts,
     showcase_photo_ids: photoIds,
-    uploaded_photos: uploadedPhotos.slice(0, 30),
+    pinned_photo_ids: pinnedPhotoIds,
+    uploaded_photos: uploadedPhotos.slice(0, 60),
     notes: String(src.notes || '').trim().slice(0, 600),
   };
 }

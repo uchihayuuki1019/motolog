@@ -13,12 +13,15 @@ export class PhotoLightbox {
     this.el = null;
     this.photos = [];
     this.index = 0;
+    this.caption = '';
+    this.options = null;
     this.scale = 1;
     this.panX = 0;
     this.panY = 0;
     this.touchStartX = 0;
     this.touchStartY = 0;
     this._lastGestureEndAt = 0;
+    this._busyAction = false;
     this._onKeyDown = this._handleKeyDown.bind(this);
   }
 
@@ -30,14 +33,16 @@ export class PhotoLightbox {
     document.documentElement.classList.toggle('modal-open', anyOpen);
   }
 
-  open(photos = [], startIndex = 0, caption = '') {
+  open(photos = [], startIndex = 0, caption = '', options = null) {
     if (!photos.length) return;
-    this.photos = photos;
-    this.index = Math.max(0, Math.min(startIndex, photos.length - 1));
+    this.photos = [...photos];
+    this.index = Math.max(0, Math.min(startIndex, this.photos.length - 1));
     this.caption = caption;
+    this.options = options && typeof options === 'object' ? options : null;
     this.scale = 1;
     this.panX = 0;
     this.panY = 0;
+    this._busyAction = false;
 
     if (!this.el) {
       this._createEl();
@@ -55,9 +60,28 @@ export class PhotoLightbox {
     if (!this.el) return;
     this._resetSwipeVisuals();
     this._resetZoom(false);
+    this.options = null;
+    this._busyAction = false;
     this.el.classList.remove('is-open');
     this._syncBodyScrollLock();
     document.removeEventListener('keydown', this._onKeyDown);
+  }
+
+  refreshToolbar() {
+    if (!this.el || !this.el.classList.contains('is-open')) return;
+    this._renderToolbarAndCaption();
+  }
+
+  removeAt(index) {
+    if (!this.el || index < 0 || index >= this.photos.length) return;
+    this.photos.splice(index, 1);
+    if (this.photos.length === 0) {
+      this.close();
+      return;
+    }
+    this.index = Math.max(0, Math.min(index, this.photos.length - 1));
+    this._resetZoom(false);
+    this._render();
   }
 
   _resetSwipeVisuals() {
@@ -124,6 +148,21 @@ export class PhotoLightbox {
       <div class="lightbox-topbar">
         <span class="lightbox-counter">1 / 1</span>
         <div class="lightbox-actions">
+          <button type="button" class="lightbox-icon-btn lightbox-star-btn" data-action="toggle-star" aria-label="ベストショット登録" hidden>
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M12 3.2l2.68 5.43 6 .87-4.34 4.23 1.02 5.97L12 16.88l-5.36 2.82 1.02-5.97L3.32 9.5l6-.87L12 3.2z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" />
+            </svg>
+          </button>
+          <button type="button" class="lightbox-icon-btn lightbox-pin-btn" data-action="toggle-pin" aria-label="先頭に固定" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M15.2 3.8l5 5-1.5 1.5-1.1-.4-3.7 3.7.7 3.1-1.4 1.4-3.2-3.2-4.6 4.6-1.1-1.1 4.6-4.6-3.2-3.2 1.4-1.4 3.1.7 3.7-3.7-.4-1.1 1.7-1.3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none" />
+            </svg>
+          </button>
+          <button type="button" class="lightbox-icon-btn lightbox-delete-btn" data-action="delete" aria-label="写真を削除" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M4.5 7h15M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2m-7.5 0l.9 11.8A1.8 1.8 0 0 0 9.7 20.5h4.6a1.8 1.8 0 0 0 1.8-1.7L17 7M10 11v5.5M14 11v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+            </svg>
+          </button>
           <button type="button" class="lightbox-btn lightbox-close" data-action="close" aria-label="閉じる">✕</button>
         </div>
       </div>
@@ -137,13 +176,40 @@ export class PhotoLightbox {
       <div class="lightbox-caption"></div>
     `;
 
-    el.addEventListener('click', (e) => {
+    el.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-action]');
       if (btn) {
         const action = btn.getAttribute('data-action');
         if (action === 'close') this.close();
         if (action === 'prev') this._step(-1);
         if (action === 'next') this._step(1);
+        if (action === 'toggle-star' && this.options?.onToggleStar && !this._busyAction) {
+          this._busyAction = true;
+          try {
+            await this.options.onToggleStar(this.index);
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
+        }
+        if (action === 'toggle-pin' && this.options?.onTogglePin && !this._busyAction) {
+          this._busyAction = true;
+          try {
+            await this.options.onTogglePin(this.index);
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
+        }
+        if (action === 'delete' && this.options?.onDelete && !this._busyAction) {
+          this._busyAction = true;
+          try {
+            await this.options.onDelete(this.index);
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
+        }
         return;
       }
       if (performance.now() - this._lastGestureEndAt < 260) {
@@ -483,11 +549,69 @@ export class PhotoLightbox {
     this._render();
   }
 
+  _renderToolbarAndCaption() {
+    if (!this.el) return;
+    const captionEl = this.el.querySelector('.lightbox-caption');
+    const starBtn = this.el.querySelector('.lightbox-star-btn');
+    const pinBtn = this.el.querySelector('.lightbox-pin-btn');
+    const delBtn = this.el.querySelector('.lightbox-delete-btn');
+
+    const dynamicCaption =
+      typeof this.options?.getCaption === 'function'
+        ? this.options.getCaption(this.index)
+        : this.caption;
+    captionEl.innerHTML = dynamicCaption ? escapeHtml(dynamicCaption) : '';
+    captionEl.style.display = dynamicCaption ? 'block' : 'none';
+
+    const state =
+      typeof this.options?.getToolbarState === 'function'
+        ? this.options.getToolbarState(this.index)
+        : null;
+
+    if (!state) {
+      if (starBtn) starBtn.hidden = true;
+      if (pinBtn) pinBtn.hidden = true;
+      if (delBtn) delBtn.hidden = true;
+      return;
+    }
+
+    if (starBtn) {
+      starBtn.hidden = !state.showStar;
+      starBtn.classList.toggle('is-starred', Boolean(state.isStarred));
+      starBtn.setAttribute('aria-pressed', state.isStarred ? 'true' : 'false');
+      starBtn.setAttribute(
+        'aria-label',
+        state.isStarred ? 'ベストショットから外す' : 'ベストショットに登録'
+      );
+      starBtn.title = state.isStarred ? 'ベストショット解除' : 'ベストショットに登録';
+    }
+
+    if (pinBtn) {
+      pinBtn.hidden = !state.showPin;
+      pinBtn.classList.toggle('is-pinned', Boolean(state.isPinned));
+      pinBtn.setAttribute('aria-pressed', state.isPinned ? 'true' : 'false');
+      pinBtn.setAttribute(
+        'aria-label',
+        state.isPinned ? '先頭固定を解除' : '先頭に固定（最大3枚）'
+      );
+      pinBtn.title = state.isPinned ? '固定を解除' : '先頭に固定（最大3枚）';
+    }
+
+    if (delBtn) {
+      delBtn.hidden = !state.showDelete;
+      delBtn.classList.toggle('is-disabled', state.canDelete === false);
+      delBtn.setAttribute('aria-disabled', state.canDelete === false ? 'true' : 'false');
+      delBtn.title =
+        state.canDelete === false
+          ? state.deleteDisabledReason || 'この写真は削除できません'
+          : '写真を削除';
+    }
+  }
+
   _render() {
     const url = this.photos[this.index];
     const img = this.el.querySelector('.lightbox-img');
     const counter = this.el.querySelector('.lightbox-counter');
-    const captionEl = this.el.querySelector('.lightbox-caption');
     const prevBtn = this.el.querySelector('.lightbox-nav.prev');
     const nextBtn = this.el.querySelector('.lightbox-nav.next');
 
@@ -499,8 +623,7 @@ export class PhotoLightbox {
     prevBtn.style.display = showNav ? 'flex' : 'none';
     nextBtn.style.display = showNav ? 'flex' : 'none';
 
-    captionEl.innerHTML = this.caption ? escapeHtml(this.caption) : '';
-    captionEl.style.display = this.caption ? 'block' : 'none';
+    this._renderToolbarAndCaption();
   }
 
   _handleKeyDown(e) {

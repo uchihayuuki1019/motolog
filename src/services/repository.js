@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=80';
+} from '../utils/bikeKnowledge.js?v=81';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -3425,6 +3425,20 @@ export class MotoRepository {
   async uploadShowcasePhotos(bikeId, compressedPhotos) {
     if (!compressedPhotos || compressedPhotos.length === 0) return [];
     return this._uploadPhotos(bikeId, 'showcase', compressedPhotos);
+  }
+
+  async deleteShowcaseStoragePaths(paths = []) {
+    const cleanPaths = (paths || [])
+      .map((p) => String(p || '').trim())
+      .filter((p) => p && !p.startsWith('data:') && !/^https?:\/\//i.test(p));
+    if (!cleanPaths.length || !this.isSupabase()) return;
+    try {
+      const client = await this._getOnlineClientOrNull();
+      if (!client) return;
+      await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(cleanPaths).catch(() => {});
+    } catch {
+      // ignore storage cleanup errors
+    }
   }
 
   async _uploadPhotos(bikeId, logId, compressedPhotos) {

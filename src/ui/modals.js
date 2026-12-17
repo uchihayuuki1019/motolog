@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=80';
+} from '../utils/bikeKnowledge.js?v=81';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=80';
+} from '../utils/fuelCalculator.js?v=81';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -7072,6 +7072,9 @@ export class ModalManager {
             delivery_date: deliveryVal,
             custom_parts: parts,
             showcase_photo_ids: pinnedIds,
+            pinned_photo_ids: (profile.pinned_photo_ids || [])
+              .filter((id) => pinnedIds.includes(id))
+              .slice(0, 3),
             uploaded_photos: existingUploadedPhotos,
             notes: String(fd.get('notes') || '').trim(),
           });
