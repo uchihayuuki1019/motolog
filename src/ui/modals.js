@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=77';
+} from '../utils/bikeKnowledge.js?v=78';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=77';
+} from '../utils/fuelCalculator.js?v=78';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6635,7 +6635,8 @@ export class ModalManager {
     const selectedSignatures = new Set(profile.specs.signature_tags || []);
     const selectedFeatures = new Set(profile.specs.feature_tags || []);
     let parts = (profile.custom_parts || []).map((p) => ({ ...p }));
-    let pinnedIds = [...(profile.showcase_photo_ids || [])].slice(0, 6);
+    let pinnedIds = [...(profile.showcase_photo_ids || [])].slice(0, 12);
+    const existingUploadedPhotos = (profile.uploaded_photos || []).map((p) => ({ ...p }));
     const initialDisp = profile.specs.displacement_cc ?? bike?.displacement_cc ?? '';
     const initialDelivery = profile.delivery_date || (!isRental ? bike?.owned_start_date || '' : '');
     let isSubmitting = false;
@@ -6763,8 +6764,8 @@ export class ModalManager {
               ? `
             <div class="form-section-box">
               <div class="showcase-photo-picker-head">
-                <span class="form-section-title">ベストショット選択（最大6枚）</span>
-                <span class="field-hint" id="sc-photo-count">${pinnedIds.length} / 6 選択中</span>
+                <span class="form-section-title">ベストショット選択（最大12枚・先頭3枚を展示）</span>
+                <span class="field-hint" id="sc-photo-count">${pinnedIds.length} / 12 選択中</span>
               </div>
               <p class="field-hint" style="margin:0;">タップでピン留め切替・長押しで拡大プレビュー</p>
               <div class="showcase-photo-picker-grid" id="sc-photo-grid"></div>
@@ -6909,7 +6910,7 @@ export class ModalManager {
 
         const renderPhotoPicker = () => {
           if (!photoGridEl) return;
-          if (photoCountEl) photoCountEl.textContent = `${pinnedIds.length} / 6 選択中`;
+          if (photoCountEl) photoCountEl.textContent = `${pinnedIds.length} / 12 選択中`;
           photoGridEl.innerHTML = allPhotos
             .map((ph) => {
               const idx = pinnedIds.indexOf(ph.id);
@@ -6928,7 +6929,7 @@ export class ModalManager {
               if (!id) return;
               if (pinnedIds.includes(id)) {
                 pinnedIds = pinnedIds.filter((v) => v !== id);
-              } else if (pinnedIds.length < 6) {
+              } else if (pinnedIds.length < 12) {
                 pinnedIds.push(id);
               }
               renderPhotoPicker();
@@ -7049,6 +7050,7 @@ export class ModalManager {
             delivery_date: deliveryVal,
             custom_parts: parts,
             showcase_photo_ids: pinnedIds,
+            uploaded_photos: existingUploadedPhotos,
             notes: String(fd.get('notes') || '').trim(),
           });
 

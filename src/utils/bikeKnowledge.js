@@ -2366,8 +2366,26 @@ export function normalizeShowcaseProfile(raw) {
   }
 
   const photoIds = Array.isArray(src.showcase_photo_ids)
-    ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 6)
+    ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 12)
     : [];
+
+  const uploadedPhotos = [];
+  const seenUp = new Set();
+  if (Array.isArray(src.uploaded_photos)) {
+    for (const item of src.uploaded_photos) {
+      if (!item || typeof item !== 'object') continue;
+      const path = String(item.path || '').trim();
+      const uid = String(item.id || path).trim();
+      if (!path || !uid || seenUp.has(uid)) continue;
+      seenUp.add(uid);
+      uploadedPhotos.push({
+        id: uid,
+        path,
+        date: cleanDate(item.date),
+        caption: String(item.caption || '').trim().slice(0, 60),
+      });
+    }
+  }
 
   // 旧 drivetrain 単一フィールドからの自動振り分け互換
   let transmission = String(specsSrc.transmission || '').trim().slice(0, 30);
@@ -2405,6 +2423,7 @@ export function normalizeShowcaseProfile(raw) {
     delivery_date: cleanDate(src.delivery_date),
     custom_parts: customParts,
     showcase_photo_ids: photoIds,
+    uploaded_photos: uploadedPhotos.slice(0, 30),
     notes: String(src.notes || '').trim().slice(0, 600),
   };
 }
@@ -2426,6 +2445,7 @@ export function hasShowcaseProfileData(profile) {
       p.delivery_date ||
       p.custom_parts.length > 0 ||
       p.showcase_photo_ids.length > 0 ||
+      p.uploaded_photos.length > 0 ||
       p.notes
   );
 }

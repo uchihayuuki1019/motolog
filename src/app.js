@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=77';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=77';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=78';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=78';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=77';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=77';
+} from './services/offlineStore.js?v=78';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=78';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=77';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=77';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=77';
-import { ModalManager } from './ui/modals.js?v=77';
+} from './services/supabaseClient.js?v=78';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=78';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=78';
+import { ModalManager } from './ui/modals.js?v=78';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=77';
+} from './utils/bikeKnowledge.js?v=78';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=77';
+} from './utils/currency.js?v=78';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=77';
-import { compressImageFile } from './utils/imageCompressor.js?v=77';
+} from './utils/fuelCalculator.js?v=78';
+import { compressImageFile } from './utils/imageCompressor.js?v=78';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -139,6 +139,8 @@ const state = {
   activeBikeId: localStorage.getItem(SELECTED_BIKE_KEY) || null,
   garageDefaultTab: loadGarageDefaultTab(), // 'showcase' | 'fuel'
   activeBikeTab: loadGarageDefaultTab(), // 'showcase' | 'fuel' | 'maintenance' | 'rental'
+  activeShowcaseGalleryBikeId: null,
+  showcaseGalleryFilter: 'pinned', // 'pinned' | 'all' | 'trips'
   showcasePartsExpandedIds: new Set(),
   garageOwnershipTab: 'owned', // 'owned' | 'rental'
   tripFilterBikeId: 'all', // 'all' | bike.id
@@ -750,8 +752,18 @@ async function hydratePhotoUrls() {
   const profileAvatarPaths = (state.profiles || [])
     .map((p) => p?.avatar_url)
     .filter((p) => typeof p === 'string' && p.length > 0);
+  const showcaseUploadPaths = (state.bikes || []).flatMap((b) => {
+    const up = b?.showcase_profile?.uploaded_photos;
+    return Array.isArray(up) ? up.map((item) => item?.path).filter((p) => typeof p === 'string' && p.length > 0) : [];
+  });
   const allPaths = [
-    ...new Set([...bikePhotoPaths, ...maintPhotoPaths, ...tripSpotPhotoPaths, ...profileAvatarPaths]),
+    ...new Set([
+      ...bikePhotoPaths,
+      ...maintPhotoPaths,
+      ...tripSpotPhotoPaths,
+      ...profileAvatarPaths,
+      ...showcaseUploadPaths,
+    ]),
   ];
   if (allPaths.length === 0) return;
   const resolved = await repo.resolvePhotoUrls(allPaths);
@@ -1499,12 +1511,20 @@ function renderMainApp() {
 
   let showFab = false;
   let fabLabel = '';
-  if (state.activeNav === 'garage' && Boolean(activeBikeForFab) && effectiveBikeTab !== 'rental') {
+  let fabCompact = false;
+  if (
+    state.activeNav === 'garage' &&
+    Boolean(activeBikeForFab) &&
+    !state.activeShowcaseGalleryBikeId &&
+    effectiveBikeTab !== 'rental'
+  ) {
     showFab = true;
-    fabLabel =
-      effectiveBikeTab === 'showcase' || effectiveBikeTab === 'fuel'
-        ? '＋ 給油を記録'
-        : '＋ 整備を記録';
+    if (effectiveBikeTab === 'showcase' || effectiveBikeTab === 'fuel') {
+      fabLabel = '＋ 給油';
+      fabCompact = true;
+    } else {
+      fabLabel = '＋ 整備を記録';
+    }
   } else if (state.activeNav === 'trips' && !state.tripTableMissing) {
     const viewingTrip = state.activeTripId
       ? state.tripLogs.find((t) => t.id === state.activeTripId)
@@ -1563,7 +1583,7 @@ function renderMainApp() {
 
     ${
       showFab
-        ? `<button type="button" class="fab-btn" id="main-fab-btn">${fabLabel}</button>`
+        ? `<button type="button" class="fab-btn ${fabCompact ? 'is-compact-fab' : ''}" id="main-fab-btn">${fabLabel}</button>`
         : ''
     }
 
@@ -1726,6 +1746,14 @@ function getOrderedVehiclesForPills(bikes = []) {
 }
 
 function buildGarageViewHtml() {
+  if (state.activeShowcaseGalleryBikeId) {
+    const galleryBike = state.bikes.find((b) => b.id === state.activeShowcaseGalleryBikeId);
+    if (galleryBike) {
+      return buildShowcaseGalleryPageHtml(galleryBike);
+    }
+    state.activeShowcaseGalleryBikeId = null;
+  }
+
   const ownedVehicles = getVehiclesByOwnership('owned');
   const rentalVehicles = getVehiclesByOwnership('rental');
   const isRentalTab = state.garageOwnershipTab === 'rental';
@@ -1938,38 +1966,91 @@ function collectBikeShowcasePhotos(bike) {
   if (!bike) return [];
   const photos = [];
   const seen = new Set();
-  const pushPhoto = (id, url, caption = '') => {
+  const pushPhoto = ({ id, url, caption = '', date = '', source = 'other', tripTitle = '' }) => {
     const cleanId = String(id || '').trim();
     const cleanUrl = String(url || '').trim();
     if (!cleanId || !cleanUrl || seen.has(cleanId)) return;
     seen.add(cleanId);
-    photos.push({ id: cleanId, url: cleanUrl, caption });
+    photos.push({
+      id: cleanId,
+      url: cleanUrl,
+      caption: String(caption || '').trim(),
+      date: String(date || '').trim(),
+      source,
+      tripTitle: String(tripTitle || '').trim(),
+    });
   };
 
-  // 1. この車両の旅写真（スポット写真＋カバー写真）
-  const bikeTrips = state.tripLogs.filter((t) => t.bike_id === bike.id);
+  // 1. 陳列室から直接アップロードした愛車専用ショット
+  const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
+  for (const up of profile.uploaded_photos || []) {
+    pushPhoto({
+      id: up.id || up.path,
+      url: getResolvedPhotoUrl(up.path),
+      caption: up.caption || bike.name || 'ベストショット',
+      date: up.date || '',
+      source: 'uploaded',
+    });
+  }
+
+  // 2. この車両の旅写真（スポット写真＋カバー写真）
+  const bikeTrips = state.tripLogs
+    .filter((t) => t.bike_id === bike.id)
+    .sort((a, b) => String(b.start_date || '').localeCompare(String(a.start_date || '')));
   for (const trip of bikeTrips) {
     const { spots, coverMeta } = splitTripSpotsAndExpenses(trip);
+    const tripDate = String(trip.start_date || '').trim();
     if (coverMeta?.photo_path) {
-      pushPhoto(
-        coverMeta.photo_path,
-        getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path),
-        trip.title || '旅のカバー写真'
-      );
+      pushPhoto({
+        id: coverMeta.photo_path,
+        url: getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path),
+        caption: trip.title || '旅のカバー写真',
+        date: tripDate,
+        source: 'trip',
+        tripTitle: trip.title || '',
+      });
     }
     for (const sp of spots) {
       for (const p of getSpotPhotoPaths(sp)) {
-        pushPhoto(p, getResolvedPhotoUrl(p), sp.place_name || trip.title || '旅の写真');
+        pushPhoto({
+          id: p,
+          url: getResolvedPhotoUrl(p),
+          caption: sp.place_name || sp.memo || trip.title || '旅の写真',
+          date: tripDate,
+          source: 'trip',
+          tripTitle: trip.title || '',
+        });
       }
     }
   }
 
-  // 2. この車両のメンテナンス写真
+  // 3. この車両のメンテナンス写真
   const bikeMaints = state.maintenanceLogs.filter((m) => m.bike_id === bike.id);
   for (const m of bikeMaints) {
     const paths = Array.isArray(m.photo_urls) ? m.photo_urls : [];
+    const mDate = String(m.recorded_at || '').slice(0, 10);
     for (const p of paths) {
-      pushPhoto(p, getResolvedPhotoUrl(p), m.details || '整備写真');
+      pushPhoto({
+        id: p,
+        url: getResolvedPhotoUrl(p),
+        caption: m.details || '整備写真',
+        date: mDate,
+        source: 'maintenance',
+      });
+    }
+  }
+
+  // 4. 車両のカバー画像（設定されている場合）
+  if (bike.photo_url) {
+    const coverUrl = getBikeCoverUrl(bike);
+    if (coverUrl) {
+      pushPhoto({
+        id: bike.photo_url,
+        url: coverUrl,
+        caption: `${bike.name} カバー写真`,
+        date: bike.owned_start_date || '',
+        source: 'cover',
+      });
     }
   }
 
@@ -1998,7 +2079,8 @@ function buildShowcaseTabHtml(bike, stats) {
   const pinnedPhotos = (profile.showcase_photo_ids || [])
     .map((id) => photoById.get(id))
     .filter(Boolean)
-    .slice(0, 6);
+    .slice(0, 12);
+  const shelfPhotos = pinnedPhotos.slice(0, 3);
 
   // 相棒ヒストリー自動集計
   const historyDistance = isRental
@@ -2098,8 +2180,16 @@ function buildShowcaseTabHtml(bike, stats) {
 
   const signatureFeatures = specs.signature_tags || [];
   const standardFeatures = specs.feature_tags || [];
-  const headerEngineText = specs.engine_type || (!dispCc ? 'SPECIFICATION' : '');
   const headerDispText = dispCc != null ? `${formatNumber(dispCc)} cc` : '';
+  const headerEngineText = specs.engine_type || '';
+  const headerLine1Html =
+    headerDispText && headerEngineText
+      ? `<span class="showcase-specs-disp-inline">${escapeHtml(headerDispText)}</span><span class="showcase-specs-line1-dot" aria-hidden="true">·</span><span class="showcase-specs-engine-title">${escapeHtml(headerEngineText)}</span>`
+      : headerDispText
+        ? `<span class="showcase-specs-disp-inline">${escapeHtml(headerDispText)}</span>`
+        : headerEngineText
+          ? `<span class="showcase-specs-engine-title">${escapeHtml(headerEngineText)}</span>`
+          : `<span class="showcase-specs-engine-title">SPECIFICATION</span>`;
   const headerSubLine = [specs.transmission, specs.drive_type].filter(Boolean).join(' · ') || specs.drivetrain || '';
   const signatureIconSvg = `<svg class="showcase-sig-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.8 1.5L3.2 9h4.2l-.6 5.5L12.8 7H8.6l.2-5.5z" fill="currentColor"/></svg>`;
 
@@ -2109,8 +2199,7 @@ function buildShowcaseTabHtml(bike, stats) {
         <div class="showcase-specs-header-band">
           <div class="showcase-specs-header-left">
             <div class="showcase-specs-header-line1">
-              ${headerEngineText ? `<span class="showcase-specs-engine-title">${escapeHtml(headerEngineText)}</span>` : ''}
-              ${headerDispText ? `<span class="showcase-specs-disp-inline">${escapeHtml(headerDispText)}</span>` : ''}
+              ${headerLine1Html}
             </div>
             ${headerSubLine ? `<div class="showcase-specs-header-line2">${escapeHtml(headerSubLine)}</div>` : ''}
           </div>
@@ -2253,19 +2342,22 @@ function buildShowcaseTabHtml(bike, stats) {
     `;
   })();
 
-  // ④ ベストショット（最大6枚・タップで2本指ピンチ専用ライトボックス）
-  const bestShotsCardHtml = showBestShotsCard
-    ? `
-      <section class="card showcase-card showcase-shots-card">
+  // ④ ベストショット展示棚（相棒ヒストリーと行った旅の記録の間に配置・0枚時は1行誘導カード）
+  const bestShotsCardHtml =
+    shelfPhotos.length > 0
+      ? `
+      <section class="card showcase-card showcase-shots-card is-shelf">
         <div class="showcase-card-head">
           <h4 class="showcase-card-title">ベストショット</h4>
-          <span class="field-hint">${pinnedPhotos.length}枚</span>
+          <button type="button" class="showcase-gallery-more-link" data-open-showcase-gallery="${escapeHtml(bike.id)}" data-gallery-filter="pinned">
+            すべて見る →
+          </button>
         </div>
-        <div class="showcase-shots-grid is-count-${Math.min(6, pinnedPhotos.length)}">
-          ${pinnedPhotos
+        <div class="showcase-shelf-grid is-count-${shelfPhotos.length}">
+          ${shelfPhotos
             .map(
               (ph, idx) => `
-                <button type="button" class="showcase-shot-tile" data-open-showcase-photo="${idx}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || bike.name)}" aria-label="${escapeHtml(ph.caption || 'ベストショット')}を拡大">
+                <button type="button" class="showcase-shelf-tile ${shelfPhotos.length === 3 && idx === 0 ? 'is-lead' : ''}" data-open-showcase-photo="${idx}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || bike.name)}" aria-label="${escapeHtml(ph.caption || 'ベストショット')}を拡大">
                   <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || bike.name)}" loading="lazy" />
                 </button>
               `
@@ -2274,7 +2366,15 @@ function buildShowcaseTabHtml(bike, stats) {
         </div>
       </section>
     `
-    : '';
+      : `
+      <button type="button" class="card showcase-shots-empty-strip" data-open-showcase-gallery="${escapeHtml(bike.id)}" data-gallery-filter="all">
+        <span class="showcase-shots-empty-left">
+          <span class="showcase-shots-empty-title">＋ ベストショットを選ぶ</span>
+          <span class="showcase-shots-empty-sub">${candidatePhotos.length > 0 ? `写真 ${candidatePhotos.length} 枚から展示棚に飾る` : '端末から写真を追加して展示棚を作る'}</span>
+        </span>
+        <span class="showcase-shots-empty-arrow" aria-hidden="true">→</span>
+      </button>
+    `;
 
   // ④-2 行った旅の記録（横スクロールカード・タップで旅詳細へ直接遷移）
   const tripsTrailCardHtml = showTripsCard
@@ -2355,10 +2455,133 @@ function buildShowcaseTabHtml(bike, stats) {
       ${emptyGuideCardHtml}
       ${specsCardHtml}
       ${historyCardHtml}
-      ${partsCardHtml}
       ${bestShotsCardHtml}
       ${tripsTrailCardHtml}
+      ${partsCardHtml}
       ${notesCardHtml}
+    </div>
+  `;
+}
+
+/**
+ * 全画面「陳列室（ベストショット・ギャラリー）」ビュー
+ * - ピン留め済み／すべての写真／旅の写真の切り替え
+ * - 既存写真からのピン留め ON/OFF、先頭（展示棚トップ）へ移動、その場で端末から新規アップロードに対応
+ */
+function buildShowcaseGalleryPageHtml(bike) {
+  const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
+  const allPhotos = collectBikeShowcasePhotos(bike);
+  const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+  const pinnedIds = (profile.showcase_photo_ids || []).filter((id) => photoById.has(id));
+  const pinnedSet = new Set(pinnedIds);
+  const pinnedPhotos = pinnedIds.map((id) => photoById.get(id)).filter(Boolean);
+  const tripPhotos = allPhotos.filter((p) => p.source === 'trip');
+
+  const activeFilter =
+    state.showcaseGalleryFilter === 'all' || state.showcaseGalleryFilter === 'trips'
+      ? state.showcaseGalleryFilter
+      : 'pinned';
+
+  const visiblePhotos =
+    activeFilter === 'pinned'
+      ? pinnedPhotos
+      : activeFilter === 'trips'
+        ? tripPhotos
+        : allPhotos;
+
+  const tilesHtml =
+    visiblePhotos.length === 0
+      ? `
+      <div class="empty-state showcase-gallery-empty">
+        <div class="empty-state-icon">🖼️</div>
+        <h3>${
+          activeFilter === 'pinned'
+            ? 'まだベストショットが選ばれていません'
+            : activeFilter === 'trips'
+              ? 'この車両の旅写真はまだありません'
+              : 'まだ写真がありません'
+        }</h3>
+        <p>${
+          activeFilter === 'pinned' && allPhotos.length > 0
+            ? '「すべての写真」タブから星マークでピン留めするか、右上の「＋ 写真を追加」から登録できます。'
+            : '右上の「＋ 写真を追加」から愛車のベストショットをアップロードできます。'
+        }</p>
+        ${
+          activeFilter === 'pinned' && allPhotos.length > 0
+            ? `<button type="button" class="btn btn-outline btn-sm" data-showcase-gallery-filter="all">すべての写真 (${allPhotos.length}) から選ぶ</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" data-trigger-showcase-upload="${escapeHtml(bike.id)}">＋ 写真を追加</button>`
+        }
+      </div>
+    `
+      : `
+      <div class="showcase-gallery-grid" role="list" aria-label="愛車陳列室の写真一覧">
+        ${visiblePhotos
+          .map((ph, idx) => {
+            const pinIndex = pinnedIds.indexOf(ph.id);
+            const isPinned = pinIndex !== -1;
+            const isOnShelf = isPinned && pinIndex < 3;
+            const dateStr = ph.date ? ph.date.replace(/-/g, '/') : '';
+            const metaText = ph.tripTitle || ph.caption || '';
+            return `
+              <div class="showcase-gallery-card ${isPinned ? 'is-pinned' : ''}" role="listitem">
+                <div class="showcase-gallery-thumb-wrap">
+                  <button type="button" class="showcase-gallery-thumb-btn" data-open-gallery-photo="${idx}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(metaText || bike.name)}" aria-label="${escapeHtml(metaText || '写真')}を拡大">
+                    <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(metaText || bike.name)}" loading="lazy" />
+                  </button>
+                  ${isOnShelf ? `<span class="showcase-gallery-shelf-badge">展示 ${pinIndex + 1}</span>` : ''}
+                  <button type="button" class="showcase-gallery-pin-btn ${isPinned ? 'is-pinned' : ''}" data-toggle-gallery-pin="${escapeHtml(ph.id)}" aria-label="${isPinned ? 'ピン留め解除' : 'ベストショットにピン留め'}">
+                    ${isPinned ? '★' : '☆'}
+                  </button>
+                </div>
+                <div class="showcase-gallery-meta">
+                  <div class="showcase-gallery-meta-text">
+                    ${metaText ? `<span class="showcase-gallery-caption">${escapeHtml(metaText)}</span>` : ''}
+                    ${dateStr ? `<span class="showcase-gallery-date">${escapeHtml(dateStr)}</span>` : ''}
+                  </div>
+                  ${
+                    activeFilter === 'pinned' && pinIndex > 0
+                      ? `<button type="button" class="showcase-gallery-top-btn" data-promote-gallery-pin="${escapeHtml(ph.id)}" title="展示棚の先頭へ">先頭へ</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+  return `
+    <div class="showcase-gallery-page">
+      <div class="fuel-all-header">
+        <div class="fuel-all-header-left">
+          <button type="button" class="fuel-back-btn" data-action="close-showcase-gallery">← 愛車へ</button>
+          <div class="fuel-all-title-wrap">
+            <h3 class="fuel-all-title">陳列室・ベストショット</h3>
+            <div class="fuel-all-sub">${escapeHtml(bike.name)}（厳選 ${pinnedPhotos.length} 枚 / 全 ${allPhotos.length} 枚）</div>
+          </div>
+        </div>
+        <div class="trip-detail-header-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-trigger-showcase-upload="${escapeHtml(bike.id)}">＋ 写真を追加</button>
+          <input type="file" id="showcase-gallery-upload-input" accept="image/*" multiple hidden />
+        </div>
+      </div>
+
+      <div class="trip-cost-subseg showcase-gallery-tabs" role="tablist" aria-label="陳列室の表示切り替え">
+        <button type="button" class="trip-cost-subseg-btn ${activeFilter === 'pinned' ? 'is-active' : ''}" data-showcase-gallery-filter="pinned" role="tab" aria-selected="${activeFilter === 'pinned'}">
+          ベストショット (${pinnedPhotos.length})
+        </button>
+        <button type="button" class="trip-cost-subseg-btn ${activeFilter === 'all' ? 'is-active' : ''}" data-showcase-gallery-filter="all" role="tab" aria-selected="${activeFilter === 'all'}">
+          すべての写真 (${allPhotos.length})
+        </button>
+        <button type="button" class="trip-cost-subseg-btn ${activeFilter === 'trips' ? 'is-active' : ''}" data-showcase-gallery-filter="trips" role="tab" aria-selected="${activeFilter === 'trips'}">
+          旅の写真 (${tripPhotos.length})
+        </button>
+      </div>
+
+      <p class="showcase-gallery-hint">★ でピン留めすると先頭 3 枚が「愛車」タブの展示棚に飾られます。タップで拡大・長押しでプレビュー。</p>
+
+      ${tilesHtml}
     </div>
   `;
 }
@@ -6519,23 +6742,115 @@ function bindMainEvents() {
   appRoot.querySelectorAll('[data-open-showcase-photo]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const ctx = getActiveBikeContext();
-      if (!ctx?.bike) return;
-      const profile = normalizeShowcaseProfile(ctx.bike.showcase_profile || {});
-      const allPhotos = collectBikeShowcasePhotos(ctx.bike);
+      const targetBike =
+        state.bikes.find((b) => b.id === state.activeBikeId) ||
+        getVehiclesByOwnership(state.garageOwnershipTab)[0];
+      if (!targetBike) return;
+      const profile = normalizeShowcaseProfile(targetBike.showcase_profile || {});
+      const allPhotos = collectBikeShowcasePhotos(targetBike);
       const photoById = new Map(allPhotos.map((p) => [p.id, p]));
       const pinned = (profile.showcase_photo_ids || [])
         .map((id) => photoById.get(id))
         .filter(Boolean)
-        .slice(0, 6);
+        .slice(0, 12);
       if (!pinned.length) return;
       const idx = Math.max(0, Math.min(pinned.length - 1, Number(btn.getAttribute('data-open-showcase-photo')) || 0));
       lightbox.open(
         pinned.map((p) => p.url),
         idx,
-        pinned[idx]?.caption || ctx.bike.name || ''
+        pinned[idx]?.caption || targetBike.name || ''
       );
     });
+  });
+  appRoot.querySelectorAll('[data-open-showcase-gallery]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-open-showcase-gallery');
+      if (!bikeId) return;
+      const requestedFilter = btn.getAttribute('data-gallery-filter');
+      state.activeShowcaseGalleryBikeId = bikeId;
+      state.showcaseGalleryFilter =
+        requestedFilter === 'all' || requestedFilter === 'trips' ? requestedFilter : 'pinned';
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-action="close-showcase-gallery"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeShowcaseGalleryBikeId = null;
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-showcase-gallery-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-showcase-gallery-filter');
+      if (next === 'pinned' || next === 'all' || next === 'trips') {
+        state.showcaseGalleryFilter = next;
+        render();
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-open-gallery-photo]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const bike = state.bikes.find((b) => b.id === state.activeShowcaseGalleryBikeId);
+      if (!bike) return;
+      const profile = normalizeShowcaseProfile(bike.showcase_profile || {});
+      const allPhotos = collectBikeShowcasePhotos(bike);
+      const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+      const pinnedPhotos = (profile.showcase_photo_ids || [])
+        .map((id) => photoById.get(id))
+        .filter(Boolean);
+      const list =
+        state.showcaseGalleryFilter === 'pinned'
+          ? pinnedPhotos
+          : state.showcaseGalleryFilter === 'trips'
+            ? allPhotos.filter((p) => p.source === 'trip')
+            : allPhotos;
+      if (!list.length) return;
+      const idx = Math.max(0, Math.min(list.length - 1, Number(btn.getAttribute('data-open-gallery-photo')) || 0));
+      lightbox.open(
+        list.map((p) => p.url),
+        idx,
+        list[idx]?.tripTitle || list[idx]?.caption || bike.name || ''
+      );
+    });
+  });
+  appRoot.querySelectorAll('[data-toggle-gallery-pin]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const bike = state.bikes.find((b) => b.id === state.activeShowcaseGalleryBikeId);
+      const photoId = btn.getAttribute('data-toggle-gallery-pin');
+      if (bike && photoId) {
+        await toggleShowcasePhotoPin(bike, photoId);
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-promote-gallery-pin]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const bike = state.bikes.find((b) => b.id === state.activeShowcaseGalleryBikeId);
+      const photoId = btn.getAttribute('data-promote-gallery-pin');
+      if (bike && photoId) {
+        await promoteShowcasePhotoPin(bike, photoId);
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-trigger-showcase-upload]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const input = document.getElementById('showcase-gallery-upload-input');
+      if (input) input.click();
+    });
+  });
+  document.getElementById('showcase-gallery-upload-input')?.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    const bike = state.bikes.find((b) => b.id === state.activeShowcaseGalleryBikeId);
+    if (bike && files.length > 0) {
+      await uploadShowcaseGalleryPhotos(bike, files);
+    }
   });
   appRoot.querySelectorAll('[data-jump-trip-from-showcase]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -9302,6 +9617,107 @@ function openBikeShowcaseEditor(bike) {
       render();
     },
   });
+}
+
+async function toggleShowcasePhotoPin(bike, photoId) {
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+  const current = [...(profile.showcase_photo_ids || [])];
+  let nextIds;
+  let message;
+  if (current.includes(photoId)) {
+    nextIds = current.filter((id) => id !== photoId);
+    message = 'ベストショットから外しました';
+  } else {
+    if (current.length >= 12) {
+      showToast('ベストショットは最大12枚までピン留めできます', 'warn');
+      return;
+    }
+    nextIds = [...current, photoId];
+    message = 'ベストショットにピン留めしました';
+  }
+  try {
+    await applyBikeCarePatch(latest.id, {
+      showcase_profile: { ...profile, showcase_photo_ids: nextIds },
+    });
+    showToast(message, 'success');
+    render();
+  } catch (err) {
+    showToast(`ピン留めの保存に失敗しました: ${err.message}`, 'error');
+  }
+}
+
+async function promoteShowcasePhotoPin(bike, photoId) {
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+  const current = [...(profile.showcase_photo_ids || [])];
+  if (!current.includes(photoId)) return;
+  const nextIds = [photoId, ...current.filter((id) => id !== photoId)];
+  try {
+    await applyBikeCarePatch(latest.id, {
+      showcase_profile: { ...profile, showcase_photo_ids: nextIds },
+    });
+    showToast('展示棚の先頭（メイン写真）に設定しました', 'success');
+    render();
+  } catch (err) {
+    showToast(`並び替えの保存に失敗しました: ${err.message}`, 'error');
+  }
+}
+
+async function uploadShowcaseGalleryPhotos(bike, files) {
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const selected = files.slice(0, 6);
+  showToast(`写真 ${selected.length} 枚を圧縮・保存中...`, 'info');
+  try {
+    const compressed = [];
+    for (const file of selected) {
+      const c = await compressImageFile(file);
+      compressed.push(c);
+    }
+    const uploadedPaths = await repo.uploadShowcasePhotos(latest.id, compressed);
+    if (!uploadedPaths.length) return;
+    const nowDate = new Date();
+    const todayStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+    const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+    const ts = Date.now();
+    const newEntries = uploadedPaths.map((p, idx) => ({
+      id: repo.isSupabase() ? p : `sc-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      path: p,
+      date: todayStr,
+      caption: latest.name || 'ベストショット',
+    }));
+    const newIds = newEntries.map((entry) => entry.id);
+    const nextUploaded = [...newEntries, ...(profile.uploaded_photos || [])].slice(0, 30);
+    const nextPinned = [
+      ...newIds,
+      ...(profile.showcase_photo_ids || []).filter((id) => !newIds.includes(id)),
+    ].slice(0, 12);
+
+    // 署名付きURL（またはデモ DataURL）を即座にキャッシュ反映
+    if (repo.isSupabase()) {
+      const resolvedMap = await repo.resolvePhotoUrls(uploadedPaths);
+      for (const [k, v] of resolvedMap.entries()) {
+        state.photoUrlMap.set(k, v);
+      }
+    } else {
+      uploadedPaths.forEach((p, i) => {
+        if (compressed[i]?.dataUrl) state.photoUrlMap.set(p, compressed[i].dataUrl);
+      });
+    }
+
+    await applyBikeCarePatch(latest.id, {
+      showcase_profile: {
+        ...profile,
+        uploaded_photos: nextUploaded,
+        showcase_photo_ids: nextPinned,
+      },
+    });
+    state.showcaseGalleryFilter = 'pinned';
+    showToast(`写真 ${uploadedPaths.length} 枚を陳列室に追加しました`, 'success');
+    render();
+  } catch (err) {
+    showToast(`写真の追加に失敗しました: ${err.message}`, 'error');
+  }
 }
 
 async function applyMaintenanceTrackerSync(bike, odometer, trackerSync) {

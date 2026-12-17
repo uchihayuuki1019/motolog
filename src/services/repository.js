@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=77';
+} from '../utils/bikeKnowledge.js?v=78';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -3373,6 +3373,11 @@ export class MotoRepository {
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       throw err;
     }
+  }
+
+  async uploadShowcasePhotos(bikeId, compressedPhotos) {
+    if (!compressedPhotos || compressedPhotos.length === 0) return [];
+    return this._uploadPhotos(bikeId, 'showcase', compressedPhotos);
   }
 
   async _uploadPhotos(bikeId, logId, compressedPhotos) {
