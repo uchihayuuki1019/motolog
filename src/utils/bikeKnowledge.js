@@ -2230,17 +2230,26 @@ export const SHOWCASE_ENGINE_PRESETS = [
   'EV・モーター',
 ];
 
-export const SHOWCASE_DRIVETRAIN_PRESETS = [
+export const SHOWCASE_TRANSMISSION_PRESETS = [
   '6速MT',
   '5速MT',
   'CVT / AT',
   'DCT / 自動MT',
+];
+
+export const SHOWCASE_DRIVE_TYPE_PRESETS = [
   'チェーン駆動',
   'シャフト駆動',
   'ベルト駆動',
-  'FR / MR',
+  'FR',
+  'MR / RR',
   'FF',
   '4WD / AWD',
+];
+
+export const SHOWCASE_DRIVETRAIN_PRESETS = [
+  ...SHOWCASE_TRANSMISSION_PRESETS,
+  ...SHOWCASE_DRIVE_TYPE_PRESETS,
 ];
 
 export const SHOWCASE_SIGNATURE_KEYWORDS = [
@@ -2360,10 +2369,29 @@ export function normalizeShowcaseProfile(raw) {
     ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 6)
     : [];
 
+  // 旧 drivetrain 単一フィールドからの自動振り分け互換
+  let transmission = String(specsSrc.transmission || '').trim().slice(0, 30);
+  let driveType = String(specsSrc.drive_type || '').trim().slice(0, 30);
+  const legacyDrivetrain = String(specsSrc.drivetrain || '').trim().slice(0, 60);
+  if (!transmission && !driveType && legacyDrivetrain) {
+    const parts = legacyDrivetrain.split(/\s*[·・,]\s*/).filter(Boolean);
+    for (const part of parts) {
+      if (/(mt|cvt|at|dct|速|オートマ|セミオート)/i.test(part) && !transmission) {
+        transmission = part.slice(0, 30);
+      } else if (/(チェーン|シャフト|ベルト|fr|mr|rr|ff|4wd|awd|2wd|駆動)/i.test(part) && !driveType) {
+        driveType = part.slice(0, 30);
+      } else if (!driveType) {
+        driveType = part.slice(0, 30);
+      }
+    }
+  }
+
   return {
     specs: {
       engine_type: String(specsSrc.engine_type || '').trim().slice(0, 30),
-      drivetrain: String(specsSrc.drivetrain || '').trim().slice(0, 30),
+      transmission,
+      drive_type: driveType,
+      drivetrain: [transmission, driveType].filter(Boolean).join(' · ') || legacyDrivetrain,
       displacement_cc: cleanNum(specsSrc.displacement_cc),
       max_power_ps: cleanNum(specsSrc.max_power_ps),
       max_power_rpm: cleanNum(specsSrc.max_power_rpm),
@@ -2386,6 +2414,8 @@ export function hasShowcaseProfileData(profile) {
   const s = p.specs;
   return Boolean(
     s.engine_type ||
+      s.transmission ||
+      s.drive_type ||
       s.drivetrain ||
       s.max_power_ps != null ||
       s.max_torque_nm != null ||

@@ -3,12 +3,13 @@ import {
   BIKE_THEME_COLORS,
   COOLING_TYPES,
   CUSTOM_THEME_FINISH_OPTIONS,
-  SHOWCASE_DRIVETRAIN_PRESETS,
+  SHOWCASE_DRIVE_TYPE_PRESETS,
   SHOWCASE_ENGINE_PRESETS,
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
   SHOWCASE_SIGNATURE_PRESETS,
   SHOWCASE_STANDARD_PRESETS,
+  SHOWCASE_TRANSMISSION_PRESETS,
   THEME_FINISH_META,
   THEME_PRESET_CATEGORIES,
   buildInlinePillStyleAttr,
@@ -23,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=76';
+} from '../utils/bikeKnowledge.js?v=77';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -48,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=76';
+} from '../utils/fuelCalculator.js?v=77';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6658,9 +6659,14 @@ export class ModalManager {
               <div class="quick-chip-row is-compact" id="sc-engine-chips"></div>
             </div>
             <div class="field">
-              <label for="sc-drivetrain">駆動・ミッション（任意）</label>
-              <input id="sc-drivetrain" name="drivetrain" type="text" maxlength="30" placeholder="例: 6速MT / CVT / シャフト駆動" value="${escapeHtml(profile.specs.drivetrain || '')}" />
-              <div class="quick-chip-row is-compact" id="sc-drivetrain-chips"></div>
+              <label for="sc-transmission">ミッション（変速・任意）</label>
+              <input id="sc-transmission" name="transmission" type="text" maxlength="30" placeholder="例: 6速MT / CVT / DCT" value="${escapeHtml(profile.specs.transmission || '')}" />
+              <div class="quick-chip-row is-compact" id="sc-transmission-chips"></div>
+            </div>
+            <div class="field">
+              <label for="sc-drive-type">駆動方式（任意）</label>
+              <input id="sc-drive-type" name="drive_type" type="text" maxlength="30" placeholder="例: チェーン駆動 / FR / 4WD" value="${escapeHtml(profile.specs.drive_type || '')}" />
+              <div class="quick-chip-row is-compact" id="sc-drive-type-chips"></div>
             </div>
             <div class="field-row">
               <div class="field">
@@ -6785,8 +6791,10 @@ export class ModalManager {
         const form = root.querySelector('#showcase-edit-form');
         const engineInput = root.querySelector('#sc-engine-type');
         const engineChipsEl = root.querySelector('#sc-engine-chips');
-        const drivetrainInput = root.querySelector('#sc-drivetrain');
-        const drivetrainChipsEl = root.querySelector('#sc-drivetrain-chips');
+        const transmissionInput = root.querySelector('#sc-transmission');
+        const transmissionChipsEl = root.querySelector('#sc-transmission-chips');
+        const driveTypeInput = root.querySelector('#sc-drive-type');
+        const driveTypeChipsEl = root.querySelector('#sc-drive-type-chips');
         const weightInput = root.querySelector('#sc-weight');
         const powerInput = root.querySelector('#sc-power-ps');
         const pwrEl = root.querySelector('#sc-pwr-preview');
@@ -6989,11 +6997,15 @@ export class ModalManager {
         engineInput?.addEventListener('input', () =>
           renderPresetPicker(engineInput, engineChipsEl, SHOWCASE_ENGINE_PRESETS)
         );
-        drivetrainInput?.addEventListener('input', () =>
-          renderPresetPicker(drivetrainInput, drivetrainChipsEl, SHOWCASE_DRIVETRAIN_PRESETS)
+        transmissionInput?.addEventListener('input', () =>
+          renderPresetPicker(transmissionInput, transmissionChipsEl, SHOWCASE_TRANSMISSION_PRESETS)
+        );
+        driveTypeInput?.addEventListener('input', () =>
+          renderPresetPicker(driveTypeInput, driveTypeChipsEl, SHOWCASE_DRIVE_TYPE_PRESETS)
         );
         renderPresetPicker(engineInput, engineChipsEl, SHOWCASE_ENGINE_PRESETS);
-        renderPresetPicker(drivetrainInput, drivetrainChipsEl, SHOWCASE_DRIVETRAIN_PRESETS);
+        renderPresetPicker(transmissionInput, transmissionChipsEl, SHOWCASE_TRANSMISSION_PRESETS);
+        renderPresetPicker(driveTypeInput, driveTypeChipsEl, SHOWCASE_DRIVE_TYPE_PRESETS);
 
         weightInput?.addEventListener('input', updatePwrPreview);
         powerInput?.addEventListener('input', updatePwrPreview);
@@ -7016,10 +7028,14 @@ export class ModalManager {
           };
           const dispVal = toNumOrNull(fd.get('displacement_cc'));
           const deliveryVal = !isRental ? String(fd.get('delivery_date') || '').trim() : '';
+          const transmissionVal = String(fd.get('transmission') || '').trim();
+          const driveTypeVal = String(fd.get('drive_type') || '').trim();
           const nextProfile = normalizeShowcaseProfile({
             specs: {
               engine_type: String(fd.get('engine_type') || '').trim(),
-              drivetrain: String(fd.get('drivetrain') || '').trim(),
+              transmission: transmissionVal,
+              drive_type: driveTypeVal,
+              drivetrain: [transmissionVal, driveTypeVal].filter(Boolean).join(' · '),
               displacement_cc: dispVal,
               max_power_ps: toNumOrNull(fd.get('max_power_ps')),
               max_power_rpm: toNumOrNull(fd.get('max_power_rpm')),

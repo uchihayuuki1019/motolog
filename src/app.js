@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=76';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=76';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=77';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=77';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=76';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=76';
+} from './services/offlineStore.js?v=77';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=77';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=76';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=76';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=76';
-import { ModalManager } from './ui/modals.js?v=76';
+} from './services/supabaseClient.js?v=77';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=77';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=77';
+import { ModalManager } from './ui/modals.js?v=77';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=76';
+} from './utils/bikeKnowledge.js?v=77';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=76';
+} from './utils/currency.js?v=77';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=76';
-import { compressImageFile } from './utils/imageCompressor.js?v=76';
+} from './utils/fuelCalculator.js?v=77';
+import { compressImageFile } from './utils/imageCompressor.js?v=77';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2049,6 +2049,8 @@ function buildShowcaseTabHtml(bike, stats) {
   const hasProfileEntry = hasShowcaseProfileData(profile);
   const showSpecsCard =
     Boolean(specs.engine_type) ||
+    Boolean(specs.transmission) ||
+    Boolean(specs.drive_type) ||
     Boolean(specs.drivetrain) ||
     hasPower ||
     hasTorque ||
@@ -2067,11 +2069,8 @@ function buildShowcaseTabHtml(bike, stats) {
   const showTripsCard = bikeTrips.length > 0;
   const showNotesCard = Boolean(profile.notes);
 
-  // ① スペック & 機構カード
+  // ① スペック & 機構カード（下段は最高出力｜最大トルク｜車両重量の最大3列、排気量は上部ヘッダー帯へ）
   const specsGridItems = [];
-  if (dispCc != null) {
-    specsGridItems.push({ label: '排気量', value: `${formatNumber(dispCc)}`, unit: 'cc', sub: '' });
-  }
   if (hasPower) {
     specsGridItems.push({
       label: '最高出力',
@@ -2099,11 +2098,9 @@ function buildShowcaseTabHtml(bike, stats) {
 
   const signatureFeatures = specs.signature_tags || [];
   const standardFeatures = specs.feature_tags || [];
-  const headerLeftMain = specs.engine_type
-    ? specs.engine_type
-    : dispCc != null
-      ? `${formatNumber(dispCc)}cc クラス`
-      : 'SPECIFICATION';
+  const headerEngineText = specs.engine_type || (!dispCc ? 'SPECIFICATION' : '');
+  const headerDispText = dispCc != null ? `${formatNumber(dispCc)} cc` : '';
+  const headerSubLine = [specs.transmission, specs.drive_type].filter(Boolean).join(' · ') || specs.drivetrain || '';
   const signatureIconSvg = `<svg class="showcase-sig-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.8 1.5L3.2 9h4.2l-.6 5.5L12.8 7H8.6l.2-5.5z" fill="currentColor"/></svg>`;
 
   const specsCardHtml = showSpecsCard
@@ -2111,8 +2108,11 @@ function buildShowcaseTabHtml(bike, stats) {
       <section class="card showcase-card showcase-specs-card is-showroom">
         <div class="showcase-specs-header-band">
           <div class="showcase-specs-header-left">
-            <span class="showcase-specs-engine-title">${escapeHtml(headerLeftMain)}</span>
-            ${specs.drivetrain ? `<span class="showcase-specs-drivetrain">${escapeHtml(specs.drivetrain)}</span>` : ''}
+            <div class="showcase-specs-header-line1">
+              ${headerEngineText ? `<span class="showcase-specs-engine-title">${escapeHtml(headerEngineText)}</span>` : ''}
+              ${headerDispText ? `<span class="showcase-specs-disp-inline">${escapeHtml(headerDispText)}</span>` : ''}
+            </div>
+            ${headerSubLine ? `<div class="showcase-specs-header-line2">${escapeHtml(headerSubLine)}</div>` : ''}
           </div>
           ${
             pwrVal != null

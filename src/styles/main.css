@@ -9143,23 +9143,40 @@ input[type="number"] {
 
 .showcase-specs-header-left {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.showcase-specs-header-line1 {
+  display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 4px 7px;
   min-width: 0;
 }
 
 .showcase-specs-engine-title {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 800;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: #ffffff;
 }
 
-.showcase-specs-drivetrain {
+.showcase-specs-disp-inline {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.94);
+  font-variant-numeric: tabular-nums;
+}
+
+.showcase-specs-header-line2 {
   font-size: 11.5px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.76);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+  line-height: 1.3;
+  word-break: break-word;
 }
 
 .showcase-pwr-plate {
@@ -9271,6 +9288,18 @@ input[type="number"] {
   border-top: 1px solid rgba(15, 23, 42, 0.08);
 }
 
+.showcase-specs-hairline-grid.is-count-3 .showcase-spec-hairline-cell {
+  padding: 10px 7px;
+}
+
+.showcase-specs-hairline-grid.is-count-3 .showcase-spec-hairline-cell:first-child {
+  padding-left: 2px;
+}
+
+.showcase-specs-hairline-grid.is-count-3 .showcase-spec-hairline-cell:last-child {
+  padding-right: 2px;
+}
+
 .showcase-specs-hairline-grid.is-count-3 .showcase-spec-hairline-cell + .showcase-spec-hairline-cell {
   border-left: 1px solid rgba(15, 23, 42, 0.08);
 }
@@ -9282,24 +9311,34 @@ input[type="number"] {
 }
 
 .showcase-spec-val {
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-main);
   font-variant-numeric: tabular-nums;
   line-height: 1.18;
+  white-space: nowrap;
+}
+
+.showcase-specs-hairline-grid.is-count-3 .showcase-spec-val {
+  font-size: clamp(16px, 4.3vw, 19px);
 }
 
 .showcase-spec-val small {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 800;
   color: var(--theme-ink-on-light, var(--theme-ui-accent, var(--accent)));
 }
 
-.showcase-spec-sub {
+.showcase-specs-hairline-grid.is-count-3 .showcase-spec-val small {
   font-size: 10.5px;
+}
+
+.showcase-spec-sub {
+  font-size: 10px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 通常装備タグ（2段目・控えめトーン＋--theme-ink-on-light高コントラスト） */
