@@ -2460,18 +2460,65 @@ button {
    全体サマリー画面
    ========================================================================== */
 .summary-hero {
-  background: linear-gradient(145deg, var(--bg-hero-start), var(--bg-hero-end));
+  position: relative;
+  overflow: hidden;
+  background: var(--summary-hero-bg, linear-gradient(145deg, #1b222a 0%, #26303b 100%));
   color: #ffffff;
   border-radius: var(--radius-lg);
   padding: 16px;
-  box-shadow: var(--shadow-md);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.summary-hero.is-compare-neutral {
+  background: linear-gradient(145deg, #1b222a 0%, #26303b 100%);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.summary-hero.is-compare-neutral::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.25) 0%, rgba(226, 232, 240, 0.55) 50%, rgba(148, 163, 184, 0.25) 100%);
+  pointer-events: none;
+}
+
+.summary-hero.is-vehicle-summary {
+  background: var(--summary-hero-bg, linear-gradient(145deg, #1b222a 0%, #26303b 100%));
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.26), 0 0 22px var(--summary-hero-glow, transparent);
+}
+
+.summary-hero.is-vehicle-summary::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--summary-hero-line, #3b82f6);
+  pointer-events: none;
+}
+
+.summary-hero.is-vehicle-summary::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: var(--summary-hero-accent, #3b82f6);
+  pointer-events: none;
 }
 
 .summary-toggle-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(15, 23, 42, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   padding: 4px;
   border-radius: 12px;
   margin-bottom: 14px;
@@ -2480,7 +2527,7 @@ button {
 .currency-switch-btn {
   border: none;
   background: transparent;
-  color: #cbd5e1;
+  color: rgba(255, 255, 255, 0.8);
   padding: 10px 8px;
   border-radius: 9px;
   font-size: 13.5px;
@@ -2488,15 +2535,30 @@ button {
   transition: all 0.15s ease;
 }
 
+.currency-switch-btn .currency-switch-cnt {
+  color: rgba(255, 255, 255, 0.68);
+}
+
 .currency-switch-btn.is-active {
-  background: var(--v-accent-bg, var(--accent));
+  background: var(--summary-hero-tab-bg, #334155);
+  color: var(--summary-hero-tab-text, #ffffff);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.currency-switch-btn.is-active .currency-switch-cnt {
+  color: inherit;
+  opacity: 0.88;
+}
+
+.summary-hero.is-compare-neutral .currency-switch-btn.is-active {
+  background: #334155;
   color: #ffffff;
-  box-shadow: var(--shadow-fab);
 }
 
 .summary-total-label {
   font-size: 12px;
-  color: #94a3b8;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .summary-total-value {
@@ -2504,6 +2566,7 @@ button {
   font-weight: 800;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+  color: #ffffff;
   margin: 2px 0 10px;
 }
 
@@ -2512,7 +2575,7 @@ button {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
   padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .summary-split.is-2x2 {
@@ -2520,24 +2583,22 @@ button {
 }
 
 .summary-split.is-2x2 .summary-split-item {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
   padding: 8px 10px;
 }
 
 .summary-split.is-2x2 .summary-split-item.is-running {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-:root.is-light-hero .summary-split.is-2x2 .summary-split-item {
-  background: rgba(15, 23, 42, 0.045);
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .summary-split-item span {
   display: block;
   font-size: 11px;
-  color: #94a3b8;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
 }
 
 .summary-label-with-icon {
@@ -2565,16 +2626,17 @@ button {
 }
 
 .summary-accent-icon.is-hero-icon {
-  color: var(--theme-ui-accent-bright, var(--accent));
+  color: var(--summary-hero-icon, #93c5fd);
 }
 
-:root.is-light-hero .summary-accent-icon.is-hero-icon {
-  color: var(--theme-ui-accent, #0057d9);
+.summary-hero.is-compare-neutral .summary-accent-icon.is-hero-icon {
+  color: #93c5fd;
 }
 
 .summary-split-item strong {
   font-size: 16px;
   font-weight: 800;
+  color: #ffffff;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2787,14 +2849,30 @@ button {
   transition: width 260ms ease;
 }
 
-/* サマリー：車両別サマリー主要指標カード */
+/* サマリー：車両別サマリー主要指標カード（全色共通ダークベース＋上端/左端テーマライン） */
 .summary-vehicle-hero-card {
+  position: relative;
   padding: 0;
   overflow: hidden;
+  background: var(--summary-hero-bg, linear-gradient(145deg, #1b222a 0%, #26303b 100%));
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.26), 0 0 22px var(--summary-hero-glow, transparent);
+}
+
+.summary-vehicle-hero-card::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: var(--summary-hero-accent, #3b82f6);
+  pointer-events: none;
 }
 
 .summary-vehicle-hero-body {
-  padding: 14px;
+  padding: 14px 14px 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -2808,14 +2886,20 @@ button {
 }
 
 .summary-vehicle-hero-card .card-maker-label {
-  color: var(--card-maker-color, var(--text-muted));
+  color: var(--summary-hero-icon, #93c5fd);
 }
 
 .summary-vehicle-hero-title {
   margin: 0;
   font-size: 18px;
   font-weight: 800;
-  color: var(--text-main);
+  color: #ffffff;
+}
+
+.summary-vehicle-hero-card .log-tag {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.9);
 }
 
 .summary-vehicle-total-row {
@@ -2825,21 +2909,21 @@ button {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: #f8fafc;
-  border: 1px solid var(--border-subtle);
-  border-left: 3.5px solid var(--card-maker-color, var(--theme-ui-accent, var(--accent)));
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3.5px solid var(--summary-hero-accent, #3b82f6);
 }
 
 .summary-vehicle-total-label {
   font-size: 12px;
   font-weight: 700;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .summary-vehicle-total-val {
   font-size: 22px;
   font-weight: 800;
-  color: var(--text-main);
+  color: #ffffff;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2850,12 +2934,31 @@ button {
 }
 
 .summary-vehicle-kpi-tile {
-  background: #f8fafc;
-  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
   padding: 9px 10px;
   display: flex;
   flex-direction: column;
+}
+
+.summary-vehicle-kpi-tile .kpi-label,
+.summary-vehicle-kpi-tile .summary-label-with-icon > span {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.summary-vehicle-kpi-tile strong {
+  color: #ffffff;
+}
+
+.summary-vehicle-kpi-tile .summary-accent-icon,
+.summary-vehicle-kpi-tile .summary-unit-accent {
+  color: var(--summary-hero-icon, #93c5fd);
+}
+
+.summary-vehicle-kpi-tile .summary-unit-sub {
+  color: rgba(255, 255, 255, 0.78);
+}
   gap: 3px;
 }
 
@@ -4446,32 +4549,7 @@ input[type="number"] {
    パールホワイト（白系バイク）テーマ用ライトヒーロー＆補助スタイル
    ※ トップヘッダー(.app-header)は常にダークスレート固定、写真カバーバナー(.bike-hero-banner)上は白文字維持
    ========================================================================== */
-/* パールホワイト / ホワイト×ブルー時のサマリーヒーロー高コントラスト（カバー未設定の車両カードはダークグラデ＋4pxアクセントラインに統一） */
-:root.is-light-hero .summary-hero {
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
-}
-
-:root.is-light-hero .summary-toggle-row {
-  background: rgba(15, 23, 42, 0.08);
-}
-
-:root.is-light-hero .currency-switch-btn {
-  color: #475569;
-}
-
-:root.is-light-hero .currency-switch-btn.is-active {
-  color: #ffffff;
-}
-
-:root.is-light-hero .summary-total-label,
-:root.is-light-hero .summary-split-item span {
-  color: #475569;
-}
-
-:root.is-light-hero .summary-split {
-  border-top-color: rgba(15, 23, 42, 0.12);
-}
+/* ※ サマリーヒーロー(.summary-hero)は全色共通で高コントラストなダーク構造に統一済み */
 
 /* パールホワイト・ホワイト×ブルー時に背景 var(--bg-hero-start) と白文字が同化する要素を確実に高コントラスト化 */
 :root.is-light-hero .btn-dark {
@@ -6080,16 +6158,11 @@ input[type="number"] {
   margin-top: 10px;
   padding: 9px 10px;
   border-radius: 11px;
-  background: rgba(15, 23, 42, 0.34);
+  background: rgba(15, 23, 42, 0.42);
   border: 1px solid rgba(255, 255, 255, 0.16);
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-}
-
-:root.is-light-hero .summary-other-controls {
-  background: rgba(255, 255, 255, 0.78);
-  border-color: rgba(15, 23, 42, 0.14);
 }
 
 .summary-other-field {
@@ -6102,11 +6175,7 @@ input[type="number"] {
 .summary-other-field label {
   font-size: 10.5px;
   font-weight: 700;
-  color: rgba(226, 232, 240, 0.88);
-}
-
-:root.is-light-hero .summary-other-field label {
-  color: #475569;
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .summary-inline-select {
@@ -6115,17 +6184,11 @@ input[type="number"] {
   padding: 6px 8px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(15, 23, 42, 0.7);
+  background: rgba(15, 23, 42, 0.72);
   color: #ffffff;
   font-size: 16px;
   font-weight: 700;
   text-overflow: ellipsis;
-}
-
-:root.is-light-hero .summary-inline-select {
-  background: #ffffff;
-  border-color: #cbd5e1;
-  color: #0f172a;
 }
 
 .summary-other-fixed-target {

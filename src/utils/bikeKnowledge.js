@@ -183,13 +183,15 @@ export const BIKE_THEME_COLORS = [
     id: 'kawasaki_lime',
     category: 'maker',
     name: 'ライムグリーン×エボニー',
-    primary: '#3eb800',
-    accent: '#181c20',
+    primary: '#1e6b18',
+    accent: '#56bd22',
+    accentHighlight: '#66cc2a',
+    darkEnd: '#121a14',
     finish: 'twotone',
-    swatch: '#3eb800',
-    swatchEnd: '#181c20',
-    swatchBorder: '#2f8f00',
-    summaryColor: '#3a9b00',
+    swatch: '#1e6b18',
+    swatchEnd: '#121a14',
+    swatchBorder: '#56bd22',
+    summaryColor: '#2a821e',
   },
   {
     id: 'honda_red',
@@ -941,6 +943,22 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       const isH2 = presetId === 'h2_mirror_green';
       const isWhiteBlue = presetId === 'white_racing_blue';
       const isAurora = presetId === 'matte_yellowish_white_pearl';
+      const isKawasakiLime = presetId === 'kawasaki_lime';
+
+      if (isKawasakiLime) {
+        // カワサキ ライムグリーン×エボニー：深みのあるレーシンググリーン地×エボニー暗部×鮮やかライム細部ハイライト
+        return {
+          bg: 'linear-gradient(135deg, #121a14 0%, #1e6b18 28%, #2e8a20 42%, #174913 64%, #24781a 86%, #121a14 100%)',
+          text: '#ffffff',
+          border: '1.5px solid #56bd22',
+          shadow:
+            '0 5px 16px rgba(18, 26, 20, 0.38), 0 2px 10px rgba(86, 189, 34, 0.24), inset 0 1px 0 rgba(102, 204, 42, 0.42)',
+          textShadow: '0 1px 2px rgba(0, 0, 0, 0.65)',
+          glintBg:
+            'linear-gradient(90deg, transparent 0%, rgba(18, 26, 20, 0.65) 20%, rgba(255, 255, 255, 0.96) 50%, rgba(102, 204, 42, 0.72) 78%, transparent 100%)',
+          glintShadow: '0 0 6px rgba(102, 204, 42, 0.48)',
+        };
+      }
 
       if (isAurora) {
         // マットイエローイッシュホワイトパール：シルク白パール光反射パネル × 左紫→右スカイブルーのオーロラ偏光枠
@@ -1093,6 +1111,10 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBg = `linear-gradient(115deg, #94a3b8 0%, #cbd5e1 37.5%, ${deepAccent} 38.5%, ${brightAccent} 100%)`;
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
+      } else if (resolved.preset === 'kawasaki_lime') {
+        barBg = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #2a821e 36.5%, #66cc2a 100%)';
+        barBgActive = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #2a821e 36.5%, #66cc2a 100%)';
+        barGlow = 'rgba(102, 204, 42, 0.46)';
       } else {
         const leftMid = mixHex(primary, '#64748b', 0.28);
         barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
@@ -1170,11 +1192,12 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         cardStart = '#111827';
         cardEnd = '#1e293b';
       } else {
-        heroStart = primary;
-        heroEnd = mixHex(primary, baseDarkEnd, 0.5);
-        heroMid = baseDarkEnd;
-        cardStart = primary;
-        cardEnd = baseDarkEnd;
+        // 非ライトツートン（ライムグリーン・イエロー等）でも大面積背景が原色ベタ塗りにならないようダークチャコール基調へ安全化
+        heroStart = mixHex(primary, '#111820', 0.72);
+        heroEnd = mixHex(baseDarkEnd, '#18212b', 0.62);
+        heroMid = mixHex(primary, '#141c24', 0.66);
+        cardStart = heroStart;
+        cardEnd = heroEnd;
       }
       summaryColor = resolved.summaryColor || accent;
     }
@@ -1290,12 +1313,37 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     summaryColor = resolved.summaryColor || primary;
   }
 
+  // 全色共通「サマリー累計コストカード」用ダークベース安全トークン（白・黄・ライム等でも必ず高コントラスト）
+  const summaryTintSource =
+    primaryYiq >= 195 && accentChroma >= 24 ? accent : primary;
+  const summaryHeroStart = mixHex('#171e26', summaryTintSource, 0.16);
+  const summaryHeroEnd = mixHex('#232c37', summaryTintSource, 0.11);
+  const summaryHeroLine = headerLine || `linear-gradient(90deg, ${cardAccent} 0%, ${cardAccentBright} 100%)`;
+  const summaryHeroGlow = hexAlpha(
+    getYiq(cardAccentBright) >= 100 ? cardAccentBright : cardAccent,
+    0.22
+  );
+  const summaryHeroIcon = brightenForDark(
+    accentChroma >= 24 && accentYiq >= 85 ? accent : cardAccentBright || cardAccent
+  );
+  const summaryTabBg =
+    getYiq(uiAccent) >= 165 ? mixHex(uiAccent, '#0f172a', 0.34) : uiAccent;
+  const summaryTabText = getYiq(summaryTabBg) >= 165 ? '#0f172a' : '#ffffff';
+
   return {
     resolved,
     isLightHero,
     finish,
     summaryColor,
     cssVars: {
+      // サマリー累計コストカード専用（全色共通ダーク構造＋テーマライン）
+      '--summary-hero-bg': `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`,
+      '--summary-hero-line': summaryHeroLine,
+      '--summary-hero-accent': cardAccentBright || cardAccent,
+      '--summary-hero-glow': summaryHeroGlow,
+      '--summary-hero-icon': summaryHeroIcon,
+      '--summary-hero-tab-bg': summaryTabBg,
+      '--summary-hero-tab-text': summaryTabText,
       // 新規仕様の動的テーマトークン（:root & コンポーネント共通）
       '--v-btn-bg': btnBg,
       '--v-btn-text': btnText,
@@ -1435,6 +1483,25 @@ export function getVehicleSummaryChartColor(bikeOrInput) {
   if (cChroma < 22 && cYiq >= 185) return '#64748b';
   if (cYiq >= 185) return mixHex(candidate, '#3b2004', 0.44);
   return candidate;
+}
+
+/**
+ * サマリー画面「累計コスト・比較カード」用インラインスタイル
+ * - 個別車両選択時は、対象車両のテーマ色を控えめに混ぜたダークグラデ＋上端/左端ラインを適用
+ */
+export function buildSummaryHeroStyleAttr(bike) {
+  if (!bike) return '';
+  const { cssVars } = computeVehicleThemeTokens(bike);
+  const keys = [
+    '--summary-hero-bg',
+    '--summary-hero-line',
+    '--summary-hero-accent',
+    '--summary-hero-glow',
+    '--summary-hero-icon',
+    '--summary-hero-tab-bg',
+    '--summary-hero-tab-text',
+  ];
+  return keys.map((k) => `${k}:${cssVars[k]}`).join(';') + ';';
 }
 
 /**

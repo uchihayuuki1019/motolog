@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=69';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=69';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=70';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=70';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=69';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=69';
+} from './services/offlineStore.js?v=70';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=70';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,14 +14,15 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=69';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=69';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=69';
-import { ModalManager } from './ui/modals.js?v=69';
+} from './services/supabaseClient.js?v=70';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=70';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=70';
+import { ModalManager } from './ui/modals.js?v=70';
 import {
   SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
   buildManageCardStyleAttr,
+  buildSummaryHeroStyleAttr,
   buildTripAccentStyleAttr,
   computeVehicleThemeTokens,
   getBikeCareRecommendations,
@@ -30,7 +31,7 @@ import {
   getThemeColorMeta,
   getVehicleSummaryChartColor,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=69';
+} from './utils/bikeKnowledge.js?v=70';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -51,7 +52,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=69';
+} from './utils/currency.js?v=70';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -65,8 +66,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=69';
-import { compressImageFile } from './utils/imageCompressor.js?v=69';
+} from './utils/fuelCalculator.js?v=70';
+import { compressImageFile } from './utils/imageCompressor.js?v=70';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -3388,7 +3389,7 @@ function buildSummaryViewHtml() {
         </button>
       </div>
 
-      <section class="card summary-vehicle-hero-card" style="${cardStyle}">
+      <section class="card summary-vehicle-hero-card" style="${cardStyle};${buildSummaryHeroStyleAttr(bike)}">
         <div class="bike-manage-accent-bar" aria-hidden="true"></div>
         <div class="summary-vehicle-hero-body">
           <div class="summary-vehicle-hero-head">
@@ -3766,11 +3767,22 @@ function buildSummaryViewHtml() {
           })
           .join('');
 
+  const selectedSummaryHeroBike =
+    state.summaryBikeFilterId && state.summaryBikeFilterId !== 'all'
+      ? orderedBikesForSummary.find((b) => b.id === state.summaryBikeFilterId) || null
+      : null;
+  const summaryHeroClass = selectedSummaryHeroBike
+    ? 'summary-hero is-vehicle-summary'
+    : 'summary-hero is-compare-neutral';
+  const summaryHeroStyleAttr = selectedSummaryHeroBike
+    ? ` style="${buildSummaryHeroStyleAttr(selectedSummaryHeroBike)}"`
+    : '';
+
   return `
     ${ownershipSubTabsHtml}
     ${summaryBikePillsHtml}
 
-    <section class="summary-hero">
+    <section class="${summaryHeroClass}"${summaryHeroStyleAttr}>
       <div class="summary-toggle-row is-multi" role="tablist" aria-label="生活拠点通貨と他通貨の切り替え">
         ${slotButtonsHtml}
       </div>
