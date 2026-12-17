@@ -67,88 +67,107 @@ export function getCategoriesByVehicleType(vehicleType = 'bike') {
 }
 
 /**
- * 車両テーマカラー＆塗装質感（CSS変数アーキテクチャ）
+ * 車両テーマカラー＆塗装質感（4タイプ塗装エンジン：mirror / twotone / metallic / matte）
+ * ※既存保存データ互換のため pearl / gloss も内部正規化対象として保持
  */
 export const THEME_FINISH_META = {
+  mirror: { id: 'mirror', label: '銀鏡', desc: '鋭い鏡面ハイライト・クリア反射と引き締まった縁取り' },
+  twotone: { id: 'twotone', label: 'ツートン', desc: '明確な2色分離・光反射パネルと右下1本スリット' },
+  metallic: { id: 'metallic', label: 'メタリック', desc: '多層グロス塗装とエッジの微細な金属光沢ライン' },
+  matte: { id: 'matte', label: 'マット', desc: 'ギラつかない重厚なサテン陰影と締まるアクセントリム' },
   pearl: { id: 'pearl', label: 'パール', desc: '真珠光沢とメタリックシルバーの立体感' },
-  metallic: { id: 'metallic', label: 'メタリック', desc: '斜め45度の艶ハイライトと深み' },
   gloss: { id: 'gloss', label: 'グロス', desc: '鮮やかなソリッド発色とクリア感' },
-  matte: { id: 'matte', label: 'マット', desc: '光沢を抑えたフラット質感とシャープ枠' },
-  twotone: { id: 'twotone', label: 'ツートン', desc: '2色分割バーとベース×アクセント枠' },
-  mirror: { id: 'mirror', label: 'ミラー', desc: '鏡面ダークベース×重厚アクセント光彩' },
 };
 
 export const VALID_THEME_FINISHES = new Set(Object.keys(THEME_FINISH_META));
 
-// カスタムカラー作成時の質感セレクター（5択）
+// カスタムカラー作成時の質感セレクター（4タイプ統一）
 export const CUSTOM_THEME_FINISH_OPTIONS = [
-  THEME_FINISH_META.pearl,
-  THEME_FINISH_META.metallic,
-  THEME_FINISH_META.gloss,
-  THEME_FINISH_META.matte,
+  THEME_FINISH_META.mirror,
   THEME_FINISH_META.twotone,
+  THEME_FINISH_META.metallic,
+  THEME_FINISH_META.matte,
 ];
 
 export const THEME_PRESET_CATEGORIES = [
   { id: 'monotone', label: 'パール・モノトーン' },
   { id: 'maker', label: '定番メーカーカラー' },
   { id: 'special', label: 'ツートン・スペシャル' },
-  { id: 'metallic_unique', label: '個性派・メタリック' },
+  { id: 'metallic_unique', label: '個性派・クラシック' },
 ];
 
 /**
- * カテゴリ別 15 種類の車両テーマカラープリセット
+ * カテゴリ別 21 種類の車両テーマカラープリセット
+ * - 既存 16 ID をすべて維持しつつ 4 タイプ質感・黄金比ペアへ刷新＋定番 5 色を追加
+ * - H2 / G6 / ヤマハブルー / ビビッドマゼンタ / マットイエローイッシュホワイトパールは完成済みビジュアルを完全保護
  */
 export const BIKE_THEME_COLORS = [
-  // パール・モノトーン（4色）
+  // パール・モノトーン（5色）
   {
     id: 'pearl_white',
     category: 'monotone',
-    name: 'パールホワイト',
-    primary: '#ffffff',
-    accent: '#cbd5e1',
-    finish: 'pearl',
+    name: 'パールホワイト×プラチナ',
+    primary: '#f8fafc',
+    accent: '#64748b',
+    finish: 'twotone',
     swatch: '#ffffff',
-    swatchEnd: '#e2e8f0',
-    swatchBorder: '#cbd5e1',
-    summaryColor: '#94a3b8',
+    swatchEnd: '#cbd5e1',
+    swatchBorder: '#94a3b8',
+    summaryColor: '#64748b',
     isLightHero: true,
   },
   {
     id: 'jet_black',
     category: 'monotone',
-    name: 'ジェットブラック',
-    primary: '#111827',
-    accent: '#374151',
-    finish: 'gloss',
-    swatch: '#111827',
-    swatchEnd: '#374151',
+    name: 'ジェットブラック×クローム',
+    primary: '#0f141c',
+    accent: '#94a3b8',
+    accentHighlight: '#cbd5e1',
+    darkEnd: '#1e2633',
+    finish: 'mirror',
+    swatch: '#0f141c',
+    swatchEnd: '#64748b',
+    swatchBorder: '#475569',
     summaryColor: '#1f2937',
   },
   {
     id: 'matte_black',
     category: 'monotone',
-    name: 'マットブラック',
-    primary: '#2e323a',
-    accent: '#4b5563',
+    name: 'マットブラック×ゴールド',
+    primary: '#23272f',
+    accent: '#c8a24b',
     finish: 'matte',
-    swatch: '#2e323a',
-    swatchEnd: '#2e323a',
+    swatch: '#23272f',
+    swatchEnd: '#c8a24b',
+    swatchBorder: '#c8a24b',
     summaryColor: '#374151',
   },
   {
     id: 'gunmetal_silver',
     category: 'monotone',
-    name: 'ガンメタリックシルバー',
-    primary: '#64748b',
-    accent: '#94a3b8',
+    name: 'マットガンメタ×シルバー',
+    primary: '#3d4552',
+    accent: '#cbd5e1',
+    finish: 'matte',
+    swatch: '#3d4552',
+    swatchEnd: '#94a3b8',
+    swatchBorder: '#94a3b8',
+    summaryColor: '#475569',
+  },
+  {
+    id: 'champagne_silver',
+    category: 'monotone',
+    name: 'シャンパンシルバー',
+    primary: '#9c9488',
+    accent: '#d6cfc4',
     finish: 'metallic',
-    swatch: '#94a3b8',
-    swatchEnd: '#475569',
-    summaryColor: '#64748b',
+    swatch: '#d6cfc4',
+    swatchEnd: '#78716c',
+    swatchBorder: '#a8a29e',
+    summaryColor: '#78716c',
   },
 
-  // 定番メーカーカラー（5色）
+  // 定番メーカーカラー（6色）
   {
     id: 'yamaha_blue',
     category: 'maker',
@@ -163,49 +182,63 @@ export const BIKE_THEME_COLORS = [
   {
     id: 'kawasaki_lime',
     category: 'maker',
-    name: 'カワサキライムグリーン',
-    primary: '#65d000',
-    accent: '#4d9e00',
-    finish: 'gloss',
-    swatch: '#65d000',
-    swatchEnd: '#4d9e00',
-    summaryColor: '#4d9e00',
+    name: 'ライムグリーン×エボニー',
+    primary: '#3eb800',
+    accent: '#181c20',
+    finish: 'twotone',
+    swatch: '#3eb800',
+    swatchEnd: '#181c20',
+    swatchBorder: '#2f8f00',
+    summaryColor: '#3a9b00',
   },
   {
     id: 'honda_red',
     category: 'maker',
-    name: 'レーシングレッド',
-    primary: '#dc2626',
-    accent: '#ef4444',
-    finish: 'gloss',
-    swatch: '#dc2626',
-    swatchEnd: '#991b1b',
-    summaryColor: '#dc2626',
+    name: 'グランプリレッド×ホワイト',
+    primary: '#c8102e',
+    accent: '#f8fafc',
+    finish: 'twotone',
+    swatch: '#c8102e',
+    swatchEnd: '#f8fafc',
+    swatchBorder: '#991b1b',
+    summaryColor: '#c8102e',
+  },
+  {
+    id: 'suzuki_triton_blue',
+    category: 'maker',
+    name: 'トリトンブルー×シルバー',
+    primary: '#0052b4',
+    accent: '#cbd5e1',
+    finish: 'metallic',
+    swatch: '#0066db',
+    swatchEnd: '#003b82',
+    summaryColor: '#0052b4',
   },
   {
     id: 'champion_yellow',
     category: 'maker',
-    name: 'チャンピオンイエロー',
-    primary: '#facc15',
-    accent: '#eab308',
-    finish: 'gloss',
+    name: 'チャンピオンイエロー×カーボン',
+    primary: '#eab308',
+    accent: '#1f2937',
+    finish: 'twotone',
     swatch: '#facc15',
-    swatchEnd: '#ca8a04',
-    summaryColor: '#ca8a04',
+    swatchEnd: '#1f2937',
+    swatchBorder: '#a16207',
+    summaryColor: '#b45309',
   },
   {
     id: 'orange',
     category: 'maker',
-    name: 'スポーツオレンジ',
-    primary: '#f97316',
-    accent: '#ea580c',
-    finish: 'gloss',
-    swatch: '#f97316',
-    swatchEnd: '#c2410c',
-    summaryColor: '#f97316',
+    name: 'レーシングオレンジ',
+    primary: '#ea580c',
+    accent: '#fb923c',
+    finish: 'metallic',
+    swatch: '#fb923c',
+    swatchEnd: '#9a3412',
+    summaryColor: '#ea580c',
   },
 
-  // ツートン・スペシャル（2色）
+  // ツートン・スペシャル（4色）
   {
     id: 'h2_mirror_green',
     category: 'special',
@@ -248,8 +281,21 @@ export const BIKE_THEME_COLORS = [
     summaryColor: '#0ea5e9',
     isLightHero: true,
   },
+  {
+    id: 'pearl_white_red',
+    category: 'special',
+    name: 'パールホワイト×レーシングレッド',
+    primary: '#ffffff',
+    accent: '#c8102e',
+    finish: 'twotone',
+    swatch: '#ffffff',
+    swatchEnd: '#c8102e',
+    swatchBorder: '#cbd5e1',
+    summaryColor: '#c8102e',
+    isLightHero: true,
+  },
 
-  // 個性派・メタリック（4色）
+  // 個性派・クラシック（6色）
   {
     id: 'vivid_magenta',
     category: 'metallic_unique',
@@ -266,36 +312,59 @@ export const BIKE_THEME_COLORS = [
     summaryColor: '#d61b74',
   },
   {
+    id: 'british_green',
+    category: 'metallic_unique',
+    name: 'ブリティッシュグリーン',
+    primary: '#0f4c3a',
+    accent: '#c8a24b',
+    finish: 'metallic',
+    swatch: '#166b52',
+    swatchEnd: '#082c21',
+    summaryColor: '#0f4c3a',
+  },
+  {
+    id: 'wine_red_candy',
+    category: 'metallic_unique',
+    name: 'キャンディワインレッド',
+    primary: '#7f1d2e',
+    accent: '#d4a373',
+    finish: 'metallic',
+    swatch: '#a6263d',
+    swatchEnd: '#4c0d19',
+    summaryColor: '#881337',
+  },
+  {
     id: 'midnight_purple',
     category: 'metallic_unique',
     name: 'ミッドナイトパープル',
-    primary: '#581c87',
-    accent: '#7e22ce',
+    primary: '#4c1d95',
+    accent: '#a855f7',
     finish: 'metallic',
-    swatch: '#7e22ce',
-    swatchEnd: '#3b0764',
+    swatch: '#7c3aed',
+    swatchEnd: '#2e1065',
     summaryColor: '#6b21a8',
   },
   {
     id: 'turquoise_metallic',
     category: 'metallic_unique',
     name: 'ターコイズメタリック',
-    primary: '#0891b2',
-    accent: '#06b6d4',
+    primary: '#0e7490',
+    accent: '#67e8f9',
     finish: 'metallic',
     swatch: '#06b6d4',
-    swatchEnd: '#0e7490',
+    swatchEnd: '#155e75',
     summaryColor: '#0891b2',
   },
   {
     id: 'olive_khaki',
     category: 'metallic_unique',
-    name: 'オリーブカーキ',
-    primary: '#3f6212',
-    accent: '#4d7c0f',
+    name: 'マットカーキ×サンド',
+    primary: '#3f4d2c',
+    accent: '#c2a878',
     finish: 'matte',
-    swatch: '#3f6212',
-    swatchEnd: '#3f6212',
+    swatch: '#3f4d2c',
+    swatchEnd: '#c2a878',
+    swatchBorder: '#c2a878',
     summaryColor: '#3f6212',
   },
 ];
@@ -808,48 +877,55 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       cardEnd = '#262b35';
       summaryColor = '#d61b74';
     } else {
-      btnBg = `linear-gradient(135deg, ${darkTone} 0%, ${primary} 36%, ${sheenTone} 52%, ${primary} 70%, ${deepTone} 100%)`;
-      btnText = primaryYiq >= 165 ? '#111827' : '#ffffff';
-      btnBorder =
-        primaryYiq >= 165
-          ? '1.5px solid #111827'
-          : `1px solid ${hexAlpha(sheenTone, 0.42)}`;
-      btnShadow = `0 8px 22px ${hexAlpha(primary, 0.38)}, inset 0 1px 0 ${hexAlpha('#ffffff', 0.34)}`;
+      // 多層グロス・メタリック塗装エンジン（5層深み＋金属エッジハイライト）
+      const isBrightMetallic = primaryYiq >= 158;
+      const deepBase = mixHex(primary, '#090d16', 0.36);
+      const midBright = mixHex(primary, '#ffffff', isBrightMetallic ? 0.24 : 0.34);
+      const crispEdge = accentChroma >= 22 && accent !== primary ? accent : mixHex(primary, '#ffffff', 0.44);
+      const darkRim = mixHex(primary, '#090d16', 0.48);
 
-      barBg = `linear-gradient(135deg, ${darkTone} 0%, ${sheenTone} 48%, ${primary} 100%)`;
-      barBgActive = `linear-gradient(135deg, ${primary} 0%, ${mixHex(primary, '#ffffff', 0.42)} 50%, ${accent} 100%)`;
-      barGlow = hexAlpha(primary, 0.66);
+      btnBg = `linear-gradient(135deg, ${deepBase} 0%, ${primary} 30%, ${midBright} 48%, ${primary} 68%, ${deepTone} 100%)`;
+      btnText = isBrightMetallic ? '#0f172a' : '#ffffff';
+      btnBorder = isBrightMetallic
+        ? `1.5px solid ${mixHex(primary, '#0f172a', 0.42)}`
+        : `1px solid ${darkRim}`;
+      btnShadow = `0 6px 18px ${hexAlpha(deepBase, 0.34)}, inset 0 1px 0 rgba(255, 255, 255, ${isBrightMetallic ? 0.65 : 0.34}), inset 0 -1px 0 ${hexAlpha(darkRim, 0.38)}`;
+      btnTextShadow = isBrightMetallic ? 'none' : '0 1px 2px rgba(0, 0, 0, 0.45)';
 
-      pillBorderIdle = hexAlpha(primary, 0.6);
-      pillBgIdle = `linear-gradient(135deg, ${hexAlpha(darkTone, 0.08)} 0%, ${hexAlpha(primary, 0.13)} 100%)`;
+      barBg = `linear-gradient(135deg, ${deepBase} 0%, ${primary} 42%, ${midBright} 72%, ${crispEdge} 100%)`;
+      barBgActive = `linear-gradient(135deg, ${deepBase} 0%, ${midBright} 48%, ${crispEdge} 78%, ${primary} 100%)`;
+      barGlow = hexAlpha(primary, 0.56);
+
+      pillBorderIdle = hexAlpha(readableOnWhite(primary), 0.58);
+      pillBgIdle = `linear-gradient(135deg, ${hexAlpha(deepBase, 0.06)} 0%, ${hexAlpha(primary, 0.13)} 100%)`;
       pillTextIdle = '#1e293b';
-      pillBorder = primary;
-      pillBg = `linear-gradient(135deg, ${hexAlpha(primary, 0.14)} 0%, ${hexAlpha(sheenTone, 0.26)} 52%, ${hexAlpha(primary, 0.2)} 100%)`;
-      pillText = readableOnWhite(mixHex(primary, '#0f172a', 0.22));
-      pillShadow = `0 0 0 3px ${hexAlpha(primary, 0.24)}, 0 4px 12px ${hexAlpha(primary, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.45)`;
+      pillBorder = readableOnWhite(primary);
+      pillBg = `linear-gradient(135deg, ${hexAlpha(primary, 0.13)} 0%, ${hexAlpha(midBright, 0.26)} 52%, ${hexAlpha(primary, 0.18)} 100%)`;
+      pillText = readableOnWhite(mixHex(primary, '#0f172a', 0.24));
+      pillShadow = `0 0 0 3px ${hexAlpha(primary, 0.22)}, 0 4px 12px ${hexAlpha(deepBase, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.52)`;
 
       pillUBg = `linear-gradient(135deg, #ffffff 0%, ${hexAlpha(primary, 0.1)} 100%)`;
-      pillUBorder = darkTone;
+      pillUBorder = readableOnWhite(deepBase);
       pillUText = '#0f172a';
-      pillUShadow = `0 3px 10px ${hexAlpha(primary, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
+      pillUShadow = `0 3px 10px ${hexAlpha(deepBase, 0.18)}, 0 0 0 2px ${hexAlpha(primary, 0.14)}`;
 
-      cardAccent = primary;
-      cardAccentBright = brightenForDark(accentChroma >= 20 ? accent : primary);
+      cardAccent = readableOnWhite(primary);
+      cardAccentBright = brightenForDark(accentChroma >= 24 ? accent : primary);
       graphStroke = readableOnWhite(primary);
-      graphFill = primary;
+      graphFill = readableOnWhite(primary);
       uiAccent = readableOnWhite(primary);
-      uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+      uiAccentDark = mixHex(uiAccent, '#0f172a', 0.24);
       uiAccentSoft = mixHex(primary, '#ffffff', 0.9);
-      uiAccentBorder = mixHex(primary, '#ffffff', 0.62);
-      headerLine = `linear-gradient(90deg, ${darkTone} 0%, ${primary} 38%, ${sheenTone} 70%, ${accent} 100%)`;
+      uiAccentBorder = mixHex(readableOnWhite(primary), '#ffffff', 0.62);
+      headerLine = `linear-gradient(90deg, ${deepBase} 0%, ${primary} 36%, ${midBright} 68%, ${crispEdge} 100%)`;
       cardMakerColor = readableMakerOnWhite(primary);
-      cardDividerLine = `linear-gradient(90deg, ${darkTone} 0%, ${primary} 40%, ${sheenTone} 72%, ${deepTone} 100%)`;
+      cardDividerLine = `linear-gradient(90deg, ${deepBase} 0%, ${primary} 40%, ${midBright} 72%, ${crispEdge} 100%)`;
       heroStart = mixHex(primary, '#0b0f17', 0.72);
       heroEnd = mixHex(primary, '#0b0f17', 0.58);
       heroMid = mixHex(primary, '#0b0f17', 0.46);
       cardStart = heroStart;
       cardEnd = heroMid;
-      summaryColor = resolved.summaryColor || primary;
+      summaryColor = resolved.summaryColor || readableOnWhite(primary);
     }
   } else if (finish === 'twotone' || finish === 'mirror') {
     // 2色テーマ（twotone / mirror・カスタム2色含む）共通の光反射ボタン自動生成ヘルパー
@@ -1065,23 +1141,27 @@ export function computeVehicleThemeTokens(bikeOrInput) {
           ? mirrorShadow
           : `0 4px 12px ${hexAlpha(primary, 0.42)}, 0 0 0 2px ${hexAlpha(activeAccent, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.12)`;
 
-      cardAccent = accent;
-      cardAccentBright = isMirror ? accentHighlight : brightenForDark(accent);
-      graphStroke = readableOnWhite(accent);
-      graphFill = accent;
-      uiAccent = readableOnWhite(accent);
+      // 白・極明色アクセント（例: グランプリレッド×ホワイト）の場合は白背景上で溶けないよう primary を可読アクセントに採用
+      const isAccentNearWhite = accentYiq >= 195 && primaryYiq < 190;
+      const readableKeyColor = isAccentNearWhite ? primary : accent;
+
+      cardAccent = readableKeyColor;
+      cardAccentBright = isMirror ? accentHighlight : brightenForDark(readableKeyColor);
+      graphStroke = readableOnWhite(readableKeyColor);
+      graphFill = readableOnWhite(readableKeyColor);
+      uiAccent = readableOnWhite(readableKeyColor);
       uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
-      uiAccentSoft = mixHex(accent, '#ffffff', 0.91);
-      uiAccentBorder = mixHex(accent, '#ffffff', 0.6);
+      uiAccentSoft = mixHex(readableKeyColor, '#ffffff', 0.91);
+      uiAccentBorder = mixHex(readableOnWhite(readableKeyColor), '#ffffff', 0.6);
       headerLine = isMirror
         ? `linear-gradient(90deg, ${mixHex(baseDarkEnd, '#475569', 0.35)} 0%, ${accent} 32%, ${activeAccent} 78%, ${accent} 100%)`
         : `linear-gradient(90deg, ${isLightBase ? '#f8fafc' : primary} 0%, ${isLightBase ? '#e2e8f0' : primary} 35%, ${accent} 35%, ${accent} 100%)`;
-      cardMakerColor = readableMakerOnWhite(accent);
+      cardMakerColor = readableMakerOnWhite(readableKeyColor);
       cardDividerLine = isMirror
         ? `linear-gradient(90deg, ${primary} 0%, ${baseDarkEnd} 34%, ${accent} 62%, ${activeAccent} 100%)`
         : isLightBase
           ? `linear-gradient(90deg, #e2e8f0 0%, #cbd5e1 26%, ${accent} 56%, ${mixHex(accent, '#0f172a', 0.16)} 100%)`
-          : `linear-gradient(90deg, ${primary} 0%, ${primary} 36%, ${accent} 64%, ${accent} 100%)`;
+          : `linear-gradient(90deg, ${primary} 0%, ${primary} 36%, ${isAccentNearWhite ? '#cbd5e1' : accent} 64%, ${isAccentNearWhite ? '#94a3b8' : accent} 100%)`;
 
       if (isLightBase) {
         heroStart = '#ffffff';
@@ -1099,49 +1179,65 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       summaryColor = resolved.summaryColor || accent;
     }
   } else if (finish === 'matte') {
-    // マット質感：光沢グラデーションを排した完全フラット質感＋シャープなボーダー
-    const borderTone = accentChroma >= 15 || accent !== primary ? accent : mixHex(primary, '#ffffff', 0.24);
-    const isLightMatte = primaryYiq >= 152;
+    // マット塗装エンジン：ギラつかない重厚サテン陰影＋低彩度エッジ＋締まるアクセントリム
+    const hasDistinctAccent = accent !== primary && (accentChroma >= 12 || Math.abs(accentYiq - primaryYiq) >= 24);
+    const rimColor = hasDistinctAccent ? accent : mixHex(primary, '#cbd5e1', 0.34);
+    const isLightMatte = primaryYiq >= 158;
+    const satinTop = mixHex(primary, '#ffffff', isLightMatte ? 0.12 : 0.08);
+    const satinBottom = mixHex(primary, '#07090d', isLightMatte ? 0.1 : 0.22);
+    const readableRim = readableOnWhite(rimColor);
 
-    btnBg = primary;
-    btnText = isLightMatte ? '#111827' : '#f8fafc';
-    btnBorder = isLightMatte ? '1.5px solid #111827' : `1.5px solid ${borderTone}`;
-    btnShadow = '0 4px 12px rgba(15, 23, 42, 0.24)';
+    btnBg = `linear-gradient(145deg, ${satinTop} 0%, ${primary} 54%, ${satinBottom} 100%)`;
+    btnText = isLightMatte ? '#0f172a' : '#f8fafc';
+    btnBorder = isLightMatte ? `1.5px solid ${mixHex(primary, '#0f172a', 0.5)}` : `1.5px solid ${rimColor}`;
+    btnShadow = `0 5px 14px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, ${isLightMatte ? 0.5 : 0.12}), inset 0 -1px 0 rgba(0, 0, 0, 0.28)`;
+    btnTextShadow = isLightMatte ? 'none' : '0 1px 2px rgba(0, 0, 0, 0.5)';
 
-    barBg = primary;
-    barBgActive = primary;
-    barGlow = hexAlpha(primary, 0.28);
+    barBg = hasDistinctAccent
+      ? `linear-gradient(90deg, ${primary} 0%, ${primary} 66%, ${rimColor} 66%, ${rimColor} 100%)`
+      : primary;
+    barBgActive = hasDistinctAccent
+      ? `linear-gradient(90deg, ${satinBottom} 0%, ${primary} 60%, ${rimColor} 100%)`
+      : primary;
+    barGlow = hexAlpha(hasDistinctAccent ? rimColor : primary, 0.36);
+    subtabBar = barBgActive;
 
-    pillBorderIdle = hexAlpha(primary, 0.62);
-    pillBgIdle = hexAlpha(primary, 0.1);
+    pillBorderIdle = hexAlpha(hasDistinctAccent ? readableRim : primary, 0.58);
+    pillBgIdle = `linear-gradient(145deg, ${hexAlpha(primary, 0.06)} 0%, ${hexAlpha(primary, 0.12)} 100%)`;
     pillTextIdle = '#1e293b';
-    pillBorder = primary;
-    pillBg = hexAlpha(primary, 0.2);
-    pillText = readableOnWhite(primary);
-    pillShadow = `0 0 0 2px ${hexAlpha(primary, 0.2)}, 0 3px 8px rgba(15, 23, 42, 0.14)`;
+    pillBorder = hasDistinctAccent ? rimColor : primary;
+    pillBg = `linear-gradient(145deg, ${satinTop} 0%, ${primary} 58%, ${satinBottom} 100%)`;
+    pillText = isLightMatte ? '#0f172a' : '#f8fafc';
+    pillShadow = `0 0 0 2px ${hexAlpha(rimColor, 0.24)}, 0 4px 10px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.1)`;
 
-    pillUBg = '#f8fafc';
+    pillUBg = `linear-gradient(145deg, #ffffff 0%, ${hexAlpha(primary, 0.08)} 100%)`;
     pillUBorder = primary;
     pillUText = '#0f172a';
-    pillUShadow = '0 2px 6px rgba(15, 23, 42, 0.14)';
+    pillUShadow = `0 2px 8px rgba(15, 23, 42, 0.14), 0 0 0 1.5px ${hexAlpha(rimColor, 0.22)}`;
 
-    cardAccent = primary;
-    cardAccentBright = brightenForDark(accentChroma >= 25 ? accent : primary);
+    cardAccent = hasDistinctAccent ? rimColor : primary;
+    cardAccentBright = brightenForDark(hasDistinctAccent ? rimColor : primary);
     graphStroke = readableOnWhite(primary);
-    graphFill = primary;
-    uiAccent = readableOnWhite(primary);
-    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.2);
-    uiAccentSoft = mixHex(primary, '#ffffff', 0.91);
-    uiAccentBorder = mixHex(primary, '#ffffff', 0.65);
-    headerLine = primaryYiq < 70 ? mixHex(primary, '#94a3b8', 0.36) : primary;
-    cardMakerColor = readableMakerOnWhite(primary);
-    cardDividerLine = primary;
+    graphFill = readableOnWhite(primary);
+    uiAccent = readableOnWhite(hasDistinctAccent && accentChroma >= 28 ? rimColor : primary);
+    uiAccentDark = mixHex(uiAccent, '#0f172a', 0.22);
+    uiAccentSoft = mixHex(primary, '#ffffff', 0.92);
+    uiAccentBorder = hasDistinctAccent ? mixHex(readableRim, '#ffffff', 0.52) : mixHex(primary, '#ffffff', 0.62);
+    headerLine = hasDistinctAccent
+      ? `linear-gradient(90deg, ${satinBottom} 0%, ${primary} 48%, ${rimColor} 100%)`
+      : primaryYiq < 70
+        ? mixHex(primary, '#94a3b8', 0.36)
+        : primary;
+    cardMakerColor = readableMakerOnWhite(hasDistinctAccent && accentChroma >= 28 ? rimColor : primary);
+    cardDividerLine = hasDistinctAccent
+      ? `linear-gradient(90deg, ${satinBottom} 0%, ${primary} 52%, ${rimColor} 100%)`
+      : primary;
     heroStart = mixHex(primary, '#0f172a', 0.36);
     heroEnd = mixHex(primary, '#0f172a', 0.24);
     heroMid = mixHex(primary, '#0f172a', 0.16);
     cardStart = heroStart;
     cardEnd = heroEnd;
-    summaryColor = resolved.summaryColor || primary;
+    summaryColor = resolved.summaryColor || readableOnWhite(primary);
   } else {
     // グロス質感（デフォルト）：鮮やかなソリッド発色＋YIQ輝度による自動濃黒文字＆引き締め枠線
     const isBrightGloss = primaryYiq >= 150;
@@ -1235,6 +1331,13 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-header-line': headerLine,
       '--card-maker-color': cardMakerColor,
       '--card-divider-line': cardDividerLine,
+      // 明暗差の自動コントラスト保護トークン（全プリセット・カスタム色共通）
+      '--theme-ink': btnText,
+      '--theme-chart-stroke': readableOnWhite(graphStroke || uiAccent),
+      '--theme-border-soft':
+        primaryYiq < 60
+          ? hexAlpha(brightenForDark(accent || primary), 0.32)
+          : uiAccentBorder || hexAlpha(readableOnWhite(primary), 0.26),
       // 既存 CSS とのシームレス互換変数
       '--accent': uiAccent,
       '--accent-dark': uiAccentDark,
@@ -1303,7 +1406,7 @@ export function buildManageCardStyleAttr(bikeOrInput) {
 
 /**
  * サマリー画面の比較チャート・凡例・車両別推移グラフで使う車両固有の描画色
- * - 白・パール系は視認性確保のためプラチナスレート（#64748b）に自動補正
+ * - 白・銀・黄など明るいカラーは白背景でもくっきり視認できるトーンへ自動補正
  * - 車両管理タブ・ピルの象徴色と一致させる
  */
 export function getVehicleSummaryChartColor(bikeOrInput) {
@@ -1319,13 +1422,19 @@ export function getVehicleSummaryChartColor(bikeOrInput) {
   if (resolved.preset === 'h2_mirror_green') return '#008f4c';
   if (resolved.preset === 'white_racing_blue') return '#0057d9';
   if (resolved.preset === 'matte_yellowish_white_pearl') return '#0ea5e9';
-
-  if (resolved.finish === 'twotone' || resolved.finish === 'mirror') {
-    const baseColor = pYiq >= 195 ? resolved.accent : resolved.primary;
-    return getYiq(baseColor) >= 200 ? '#64748b' : baseColor;
+  if (resolved.summaryColor && getYiq(resolved.summaryColor) < 190) {
+    return resolved.summaryColor;
   }
-  if (pYiq >= 200) return '#64748b';
-  return resolved.primary;
+
+  let candidate = resolved.primary;
+  if (resolved.finish === 'twotone' || resolved.finish === 'mirror') {
+    candidate = pYiq >= 195 ? resolved.accent : resolved.primary;
+  }
+  const cYiq = getYiq(candidate);
+  const cChroma = getChroma(candidate);
+  if (cChroma < 22 && cYiq >= 185) return '#64748b';
+  if (cYiq >= 185) return mixHex(candidate, '#3b2004', 0.44);
+  return candidate;
 }
 
 /**
@@ -1333,10 +1442,28 @@ export function getVehicleSummaryChartColor(bikeOrInput) {
  */
 export function buildTripAccentStyleAttr(bike) {
   if (!bike) {
-    return '--trip-accent-line:linear-gradient(90deg, #334155 0%, #3b82f6 100%);--v-subtab-bar:#3b82f6;--card-maker-color:#334155;';
+    return '--trip-accent-line:linear-gradient(90deg, #334155 0%, #3b82f6 100%);--v-subtab-bar:#3b82f6;--card-maker-color:#334155;--v-card-accent:#3b82f6;';
   }
   const { cssVars } = computeVehicleThemeTokens(bike);
-  return `--trip-accent-line:${cssVars['--card-divider-line']};--v-subtab-bar:${cssVars['--v-subtab-bar']};--card-maker-color:${cssVars['--card-maker-color']};`;
+  const keys = [
+    '--v-subtab-bar',
+    '--card-maker-color',
+    '--v-card-accent',
+    '--v-btn-bg',
+    '--v-btn-text',
+    '--v-btn-border',
+    '--v-btn-shadow',
+    '--v-btn-text-shadow',
+    '--v-glint-bg',
+    '--v-glint-shadow',
+    '--v-ui-accent',
+    '--v-ui-accent-soft',
+    '--v-ui-accent-border',
+    '--theme-ink',
+    '--theme-chart-stroke',
+    '--theme-border-soft',
+  ];
+  return `--trip-accent-line:${cssVars['--card-divider-line']};${keys.map((k) => `${k}:${cssVars[k]}`).join(';')};`;
 }
 
 /**

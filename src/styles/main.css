@@ -8752,3 +8752,180 @@ input[type="number"] {
 .trip-balance-net.is-minus {
   color: #dc2626;
 }
+
+/* ==========================================================================
+   カラー選択 UI：ミニチュア質感プレビュー＆編集モード折りたたみ
+   ========================================================================== */
+.theme-picker-details {
+  padding: 0;
+  overflow: hidden;
+}
+
+.theme-picker-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.theme-picker-summary::-webkit-details-marker {
+  display: none;
+}
+
+.theme-picker-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.theme-picker-caret {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: transform 0.16s ease;
+}
+
+.theme-picker-details[open] .theme-picker-caret {
+  transform: rotate(90deg);
+}
+
+.theme-picker-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 58%;
+}
+
+.theme-summary-mini-chip {
+  width: 24px;
+  height: 15px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+}
+
+.theme-picker-summary-right .theme-selected-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-picker-details-body {
+  padding: 0 13px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 11px;
+}
+
+/* ミニチュア質感プレビューチップグリッド */
+.color-swatch-grid.is-miniature {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.color-swatch-btn.is-miniature {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-subtle);
+  background: #ffffff;
+  text-align: left;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+}
+
+.color-swatch-btn.is-miniature:active {
+  transform: scale(0.97);
+}
+
+.color-swatch-btn.is-miniature.is-active {
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 0 0 2.5px var(--focus-ring, rgba(37, 99, 235, 0.2));
+  background: #f8fafc;
+}
+
+.color-swatch-chip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  padding: 4px 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 6px rgba(15, 23, 42, 0.12);
+}
+
+/* mirror / twotone ミニチュアチップの右下1本光反射スリット */
+.color-swatch-chip[data-theme-finish='twotone']::after,
+.color-swatch-chip[data-theme-finish='mirror']::after {
+  content: '';
+  position: absolute;
+  width: 28px;
+  height: 1.8px;
+  bottom: 6px;
+  right: -7px;
+  transform: rotate(-45deg);
+  background: var(--v-glint-bg, none);
+  box-shadow: var(--v-glint-shadow, none);
+  pointer-events: none;
+}
+
+/* metallic ミニチュアチップの微細エッジ光沢 */
+.color-swatch-chip[data-theme-finish='metallic']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(125deg, rgba(255, 255, 255, 0.22) 0%, transparent 36%, rgba(255, 255, 255, 0.14) 52%, transparent 64%);
+  pointer-events: none;
+}
+
+.color-swatch-finish-pill {
+  align-self: flex-end;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.64);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  backdrop-filter: blur(4px);
+}
+
+.color-swatch-chip-bar {
+  width: 62%;
+  height: 3px;
+  border-radius: 999px;
+  align-self: flex-start;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.color-swatch-btn.is-miniature .color-swatch-caption {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-main);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-align: center;
+}
+
+/* 車両管理カードの暗い色・マット色でも境界が潰れないソフトエッジ保護 */
+.bike-manage-card {
+  border-color: var(--theme-border-soft, var(--border));
+}

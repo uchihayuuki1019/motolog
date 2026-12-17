@@ -16,7 +16,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=68';
+} from '../utils/bikeKnowledge.js?v=69';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -41,7 +41,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=68';
+} from '../utils/fuelCalculator.js?v=69';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -896,44 +896,33 @@ export class ModalManager {
     let posY = Math.max(0, Math.min(100, Number(bike?.photo_pos_y ?? 50)));
     let photoScale = Math.max(1, Math.min(2.5, Number(bike?.photo_scale ?? 1) || 1));
 
-    const buildSwatchDotBg = (c) => {
-      if (c.swatchBg) {
-        return c.swatchBg;
-      }
-      if (c.finish === 'pearl') {
-        return 'linear-gradient(145deg, #ffffff 0%, #f1f5f9 58%, #cbd5e1 100%)';
-      }
-      if (c.finish === 'matte') {
-        return c.primary;
-      }
-      if (c.finish === 'twotone' || c.finish === 'mirror') {
-        return `linear-gradient(135deg, ${c.primary} 0%, ${c.primary} 48%, ${c.accent} 52%, ${c.accent} 100%)`;
-      }
-      if (c.finish === 'metallic') {
-        return `linear-gradient(135deg, ${c.swatchEnd || c.primary} 0%, ${c.swatch || c.primary} 48%, #ffffff 56%, ${c.primary} 74%, ${c.swatchEnd || c.primary} 100%)`;
-      }
-      return `linear-gradient(135deg, ${c.swatch || c.primary} 0%, ${c.swatchEnd || c.primary} 100%)`;
-    };
-
     const themeCategoriesHtml = THEME_PRESET_CATEGORIES.map((cat) => {
       const items = BIKE_THEME_COLORS.filter((c) => c.category === cat.id);
       if (items.length === 0) return '';
       return `
         <div class="theme-category-block">
           <div class="theme-category-label">${escapeHtml(cat.label)}</div>
-          <div class="color-swatch-grid is-categorized" role="radiogroup" aria-label="${escapeHtml(cat.label)}">
+          <div class="color-swatch-grid is-miniature" role="radiogroup" aria-label="${escapeHtml(cat.label)}">
             ${items
               .map((c) => {
-                const bg = buildSwatchDotBg(c);
-                const ringBorder = c.swatchBorder
-                  ? `box-shadow:inset 0 0 0 1px ${c.swatchBorder};`
-                  : '';
+                const { cssVars } = computeVehicleThemeTokens(c.id);
+                const finishLabel = THEME_FINISH_META[c.finish]?.label || c.finish;
+                const chipStyle = [
+                  `background:${cssVars['--v-btn-bg']}`,
+                  `border:${cssVars['--v-btn-border']}`,
+                  `--v-glint-bg:${cssVars['--v-glint-bg']}`,
+                  `--v-glint-shadow:${cssVars['--v-glint-shadow']}`,
+                  `--v-bar-bg-active:${cssVars['--v-bar-bg-active']}`,
+                ].join(';');
                 return `
-                  <button type="button" class="color-swatch-btn is-finish-${c.finish} ${c.id === selectedThemePreset ? 'is-active' : ''}"
+                  <button type="button" class="color-swatch-btn is-miniature is-finish-${c.finish} ${c.id === selectedThemePreset ? 'is-active' : ''}"
                     data-theme-preset="${c.id}"
-                    aria-label="${escapeHtml(c.name)}"
-                    title="${escapeHtml(c.name)}（${escapeHtml(THEME_FINISH_META[c.finish]?.label || c.finish)}）">
-                    <span class="color-swatch-dot" style="background:${bg};${ringBorder}"></span>
+                    aria-label="${escapeHtml(c.name)}（${escapeHtml(finishLabel)}）"
+                    title="${escapeHtml(c.name)}（${escapeHtml(finishLabel)}）">
+                    <span class="color-swatch-chip" data-theme-finish="${escapeHtml(c.finish)}" style="${chipStyle}">
+                      <span class="color-swatch-finish-pill">${escapeHtml(finishLabel)}</span>
+                      <span class="color-swatch-chip-bar" style="background:${cssVars['--v-bar-bg-active']};"></span>
+                    </span>
                     <span class="color-swatch-caption">${escapeHtml(c.name)}</span>
                   </button>
                 `;
@@ -945,7 +934,7 @@ export class ModalManager {
     }).join('');
 
     const customFinishOptionsHtml = CUSTOM_THEME_FINISH_OPTIONS.map((f) => {
-      const isSelected = selectedThemeFinish === f.id || (selectedThemeFinish === 'mirror' && f.id === 'twotone');
+      const isSelected = selectedThemeFinish === f.id;
       return `
         <button type="button" class="custom-finish-chip ${isSelected ? 'is-active' : ''}" data-custom-finish="${f.id}">
           ${escapeHtml(f.label)}
@@ -1325,52 +1314,60 @@ export class ModalManager {
             <textarea id="bike-memo" name="memo" rows="2" placeholder="特徴・ショップ連絡先・思い出メモなど">${escapeHtml(bike?.memo || '')}</textarea>
           </div>
 
-          <!-- 車両ごとのテーマカラー＆塗装質感選択（一番下） -->
-          <div class="form-section-box theme-picker-section" id="bike-theme-section">
-            <div class="theme-picker-head">
-              <span class="form-section-title">テーマカラー・塗装質感</span>
-              <span class="theme-selected-name" id="bike-theme-name">${escapeHtml(initialTheme.name)}</span>
-            </div>
+          <!-- 車両ごとのテーマカラー＆塗装質感選択（編集モード時はデフォルト折りたたみ） -->
+          <details class="form-section-box theme-picker-section theme-picker-details" id="bike-theme-section" ${isEdit ? '' : 'open'}>
+            <summary class="theme-picker-summary">
+              <span class="theme-picker-summary-left">
+                <span class="theme-picker-caret" aria-hidden="true">▸</span>
+                <span class="form-section-title">テーマカラー・塗装質感</span>
+              </span>
+              <span class="theme-picker-summary-right">
+                <span class="theme-summary-mini-chip" id="bike-theme-summary-chip" aria-hidden="true"></span>
+                <span class="theme-selected-name" id="bike-theme-name">${escapeHtml(initialTheme.name)}</span>
+              </span>
+            </summary>
 
-            <div class="theme-live-preview-box" id="bike-theme-live-preview" aria-label="テーマカラーのリアルタイムプレビュー"></div>
+            <div class="theme-picker-details-body">
+              <div class="theme-live-preview-box" id="bike-theme-live-preview" aria-label="テーマカラーのリアルタイムプレビュー"></div>
 
-            <div class="theme-categories-stack">
-              ${themeCategoriesHtml}
-            </div>
-
-            <details class="custom-theme-details" id="bike-custom-theme-details" ${isInitiallyCustomTheme ? 'open' : ''}>
-              <summary class="details-summary-row">
-                <span>カスタムカラーを作成</span>
-                <span class="details-set-badge ${isInitiallyCustomTheme ? '' : 'is-subtle'}" id="bike-custom-theme-badge">${isInitiallyCustomTheme ? 'カスタム中' : '自由配色'}</span>
-              </summary>
-              <div class="custom-theme-body">
-                <div class="custom-color-pickers-row">
-                  <label class="custom-color-picker-card" for="bike-custom-primary">
-                    <span class="custom-color-picker-title">メインカラー</span>
-                    <span class="custom-color-picker-input-row">
-                      <input type="color" id="bike-custom-primary" value="${escapeHtml(selectedThemePrimary)}" />
-                      <code id="bike-custom-primary-hex">${escapeHtml(selectedThemePrimary.toUpperCase())}</code>
-                    </span>
-                  </label>
-                  <label class="custom-color-picker-card" for="bike-custom-accent">
-                    <span class="custom-color-picker-title">アクセントカラー</span>
-                    <span class="custom-color-picker-input-row">
-                      <input type="color" id="bike-custom-accent" value="${escapeHtml(selectedThemeAccent)}" />
-                      <code id="bike-custom-accent-hex">${escapeHtml(selectedThemeAccent.toUpperCase())}</code>
-                    </span>
-                  </label>
-                </div>
-
-                <div class="field">
-                  <label>塗装質感</label>
-                  <div class="custom-finish-chip-row" id="bike-custom-finish-row" role="radiogroup" aria-label="塗装質感">
-                    ${customFinishOptionsHtml}
-                  </div>
-                  <span class="field-hint" id="bike-custom-finish-desc">${escapeHtml(THEME_FINISH_META[selectedThemeFinish]?.desc || '')}</span>
-                </div>
+              <div class="theme-categories-stack">
+                ${themeCategoriesHtml}
               </div>
-            </details>
-          </div>
+
+              <details class="custom-theme-details" id="bike-custom-theme-details" ${isInitiallyCustomTheme ? 'open' : ''}>
+                <summary class="details-summary-row">
+                  <span>カスタムカラーを作成</span>
+                  <span class="details-set-badge ${isInitiallyCustomTheme ? '' : 'is-subtle'}" id="bike-custom-theme-badge">${isInitiallyCustomTheme ? 'カスタム中' : '自由配色'}</span>
+                </summary>
+                <div class="custom-theme-body">
+                  <div class="custom-color-pickers-row">
+                    <label class="custom-color-picker-card" for="bike-custom-primary">
+                      <span class="custom-color-picker-title">メインカラー</span>
+                      <span class="custom-color-picker-input-row">
+                        <input type="color" id="bike-custom-primary" value="${escapeHtml(selectedThemePrimary)}" />
+                        <code id="bike-custom-primary-hex">${escapeHtml(selectedThemePrimary.toUpperCase())}</code>
+                      </span>
+                    </label>
+                    <label class="custom-color-picker-card" for="bike-custom-accent">
+                      <span class="custom-color-picker-title">アクセントカラー</span>
+                      <span class="custom-color-picker-input-row">
+                        <input type="color" id="bike-custom-accent" value="${escapeHtml(selectedThemeAccent)}" />
+                        <code id="bike-custom-accent-hex">${escapeHtml(selectedThemeAccent.toUpperCase())}</code>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div class="field">
+                    <label>塗装質感</label>
+                    <div class="custom-finish-chip-row" id="bike-custom-finish-row" role="radiogroup" aria-label="塗装質感">
+                      ${customFinishOptionsHtml}
+                    </div>
+                    <span class="field-hint" id="bike-custom-finish-desc">${escapeHtml(THEME_FINISH_META[selectedThemeFinish]?.desc || '')}</span>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </details>
 
           <div class="form-error" id="bike-form-error" hidden></div>
 
@@ -1546,6 +1543,7 @@ export class ModalManager {
         });
 
         const themeLivePreviewEl = root.querySelector('#bike-theme-live-preview');
+        const themeSummaryChipEl = root.querySelector('#bike-theme-summary-chip');
         const customPrimaryInput = root.querySelector('#bike-custom-primary');
         const customAccentInput = root.querySelector('#bike-custom-accent');
         const customPrimaryHexEl = root.querySelector('#bike-custom-primary-hex');
@@ -1574,6 +1572,10 @@ export class ModalManager {
               ? resolved.name
               : `${resolved.name}・${finishLabel}`;
           }
+          if (themeSummaryChipEl) {
+            themeSummaryChipEl.style.background = cssVars['--v-btn-bg'];
+            themeSummaryChipEl.style.border = cssVars['--v-btn-border'];
+          }
           if (customThemeBadgeEl) {
             customThemeBadgeEl.textContent = resolved.isCustom ? 'カスタム中' : '自由配色';
             customThemeBadgeEl.classList.toggle('is-subtle', !resolved.isCustom);
@@ -1591,9 +1593,7 @@ export class ModalManager {
           });
           root.querySelectorAll('[data-custom-finish]').forEach((b) => {
             const f = b.getAttribute('data-custom-finish');
-            const matched =
-              f === selectedThemeFinish || (selectedThemeFinish === 'mirror' && f === 'twotone');
-            b.classList.toggle('is-active', matched);
+            b.classList.toggle('is-active', f === selectedThemeFinish);
           });
 
           if (themeLivePreviewEl) {
