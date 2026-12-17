@@ -3,6 +3,9 @@ import {
   BIKE_THEME_COLORS,
   COOLING_TYPES,
   CUSTOM_THEME_FINISH_OPTIONS,
+  SHOWCASE_FEATURE_PRESETS,
+  SHOWCASE_PART_CATEGORIES,
+  SHOWCASE_PART_CATEGORY_MAP,
   THEME_FINISH_META,
   THEME_PRESET_CATEGORIES,
   buildInlinePillStyleAttr,
@@ -13,10 +16,11 @@ import {
   getPresetById,
   getThemeColorMeta,
   getTrackerMatchingCategories,
+  normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=72';
+} from '../utils/bikeKnowledge.js?v=73';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -41,7 +45,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=72';
+} from '../utils/fuelCalculator.js?v=73';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6610,6 +6614,334 @@ export class ModalManager {
             errEl.hidden = false;
             submitBtn.disabled = false;
             submitBtn.textContent = 'この旅に参加する';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * 「愛車」ショーケース編集モーダル
+   * - スペック・特殊機構タグ・納車日・カスタムパーツ・ピン留め写真（最大6枚）・こだわりメモを一括編集
+   * - 写真選択グリッドは長押し（450ms）拡大プレビューに対応
+   */
+  openBikeShowcaseModal({ bike, candidatePhotos = [], onSave }) {
+    const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
+    const isRental = bike?.ownership_type === 'rental';
+    const selectedFeatures = new Set(profile.specs.features || []);
+    let parts = (profile.custom_parts || []).map((p) => ({ ...p }));
+    let pinnedIds = [...(profile.showcase_photo_ids || [])].slice(0, 6);
+    const initialDisp = profile.specs.displacement_cc ?? bike?.displacement_cc ?? '';
+    const initialDelivery = profile.delivery_date || (!isRental ? bike?.owned_start_date || '' : '');
+    let isSubmitting = false;
+
+    const allPhotos = Array.isArray(candidatePhotos) ? candidatePhotos : [];
+
+    const partCategoryOptionsHtml = SHOWCASE_PART_CATEGORIES.map(
+      (cat) => `<option value="${cat.id}">${escapeHtml(cat.label)}</option>`
+    ).join('');
+
+    this._openShell({
+      title: '愛車ショーケースを編集',
+      subtitle: `${bike?.name || '車両'}（未入力の項目は表示されません）`,
+      bodyHtml: `
+        <form id="showcase-edit-form" class="form-stack">
+          <div class="form-section-box">
+            <div class="form-section-title">スペック & 特殊機構</div>
+            <div class="field-row">
+              <div class="field">
+                <label for="sc-disp">排気量 (cc)</label>
+                <input id="sc-disp" name="displacement_cc" type="number" inputmode="decimal" min="0" step="1" placeholder="例: 399" value="${escapeHtml(String(initialDisp))}" />
+              </div>
+              <div class="field">
+                <label for="sc-weight">車両重量 (kg)</label>
+                <input id="sc-weight" name="weight_kg" type="number" inputmode="decimal" min="0" step="0.1" placeholder="例: 167" value="${escapeHtml(String(profile.specs.weight_kg ?? ''))}" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="sc-power-ps">最高出力 (PS)</label>
+                <input id="sc-power-ps" name="max_power_ps" type="number" inputmode="decimal" min="0" step="0.1" placeholder="例: 48" value="${escapeHtml(String(profile.specs.max_power_ps ?? ''))}" />
+              </div>
+              <div class="field">
+                <label for="sc-power-rpm">発生回転数 (rpm)</label>
+                <input id="sc-power-rpm" name="max_power_rpm" type="number" inputmode="numeric" min="0" step="100" placeholder="例: 10000" value="${escapeHtml(String(profile.specs.max_power_rpm ?? ''))}" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="sc-torque-nm">最大トルク (N・m)</label>
+                <input id="sc-torque-nm" name="max_torque_nm" type="number" inputmode="decimal" min="0" step="0.1" placeholder="例: 37" value="${escapeHtml(String(profile.specs.max_torque_nm ?? ''))}" />
+              </div>
+              <div class="field">
+                <label for="sc-torque-rpm">発生回転数 (rpm)</label>
+                <input id="sc-torque-rpm" name="max_torque_rpm" type="number" inputmode="numeric" min="0" step="100" placeholder="例: 8000" value="${escapeHtml(String(profile.specs.max_torque_rpm ?? ''))}" />
+              </div>
+            </div>
+            <div class="showcase-pwr-preview" id="sc-pwr-preview" hidden></div>
+
+            <div class="field">
+              <label>特殊機構・特徴タグ</label>
+              <div class="quick-chip-row is-compact" id="sc-feature-chips"></div>
+              <div class="showcase-inline-add-row">
+                <input type="text" id="sc-feature-custom-input" maxlength="24" placeholder="自由タグを追加（例: カーボンカウル）" />
+                <button type="button" class="btn btn-outline btn-sm" id="sc-feature-add-btn">＋ 追加</button>
+              </div>
+            </div>
+          </div>
+
+          ${
+            !isRental
+              ? `
+            <div class="form-section-box">
+              <div class="form-section-title">納車日（相棒ヒストリー用）</div>
+              <div class="field">
+                <label for="sc-delivery-date">納車日</label>
+                <input id="sc-delivery-date" name="delivery_date" type="date" value="${escapeHtml(initialDelivery)}" />
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="form-section-box">
+            <div class="form-section-title">カスタム・装着パーツ</div>
+            <div class="showcase-parts-edit-list" id="sc-parts-list"></div>
+            <div class="showcase-part-add-box">
+              <div class="field-row">
+                <div class="field">
+                  <label for="sc-part-cat">カテゴリ</label>
+                  <select id="sc-part-cat">${partCategoryOptionsHtml}</select>
+                </div>
+                <div class="field">
+                  <label for="sc-part-date">装着日</label>
+                  <input id="sc-part-date" type="date" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="sc-part-name">パーツ名</label>
+                <input id="sc-part-name" type="text" maxlength="60" placeholder="例: ヨシムラ R-11 スリップオン" />
+              </div>
+              <div class="showcase-inline-add-row">
+                <input id="sc-part-memo" type="text" maxlength="120" placeholder="ひとことメモ（任意）" />
+                <button type="button" class="btn btn-outline btn-sm" id="sc-part-add-btn">＋ パーツ追加</button>
+              </div>
+            </div>
+          </div>
+
+          ${
+            allPhotos.length > 0
+              ? `
+            <div class="form-section-box">
+              <div class="showcase-photo-picker-head">
+                <span class="form-section-title">ベストショット選択（最大6枚）</span>
+                <span class="field-hint" id="sc-photo-count">${pinnedIds.length} / 6 選択中</span>
+              </div>
+              <p class="field-hint" style="margin:0;">タップでピン留め切替・長押しで拡大プレビュー</p>
+              <div class="showcase-photo-picker-grid" id="sc-photo-grid"></div>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="form-section-box">
+            <div class="form-section-title">こだわりメモ</div>
+            <div class="field">
+              <textarea id="sc-notes" name="notes" rows="3" maxlength="600" placeholder="この車両を選んだ理由や、お気に入りポイントなど">${escapeHtml(profile.notes || '')}</textarea>
+            </div>
+          </div>
+
+          <div class="form-error" id="sc-form-error" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-grow" id="sc-submit-btn">ショーケースを保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#showcase-edit-form');
+        const weightInput = root.querySelector('#sc-weight');
+        const powerInput = root.querySelector('#sc-power-ps');
+        const pwrEl = root.querySelector('#sc-pwr-preview');
+        const featureChipsEl = root.querySelector('#sc-feature-chips');
+        const customFeatureInput = root.querySelector('#sc-feature-custom-input');
+        const customFeatureBtn = root.querySelector('#sc-feature-add-btn');
+        const partsListEl = root.querySelector('#sc-parts-list');
+        const partCatSel = root.querySelector('#sc-part-cat');
+        const partDateInput = root.querySelector('#sc-part-date');
+        const partNameInput = root.querySelector('#sc-part-name');
+        const partMemoInput = root.querySelector('#sc-part-memo');
+        const partAddBtn = root.querySelector('#sc-part-add-btn');
+        const photoGridEl = root.querySelector('#sc-photo-grid');
+        const photoCountEl = root.querySelector('#sc-photo-count');
+        const errEl = root.querySelector('#sc-form-error');
+        const submitBtn = root.querySelector('#sc-submit-btn');
+
+        const updatePwrPreview = () => {
+          const w = Number(weightInput?.value);
+          const p = Number(powerInput?.value);
+          if (Number.isFinite(w) && w > 0 && Number.isFinite(p) && p > 0) {
+            const pwr = (w / p).toFixed(2);
+            pwrEl.innerHTML = `パワーウェイトレシオ自動算出：<strong>${pwr} kg/PS</strong>`;
+            pwrEl.hidden = false;
+          } else {
+            pwrEl.hidden = true;
+          }
+        };
+
+        const renderFeatures = () => {
+          const merged = [...new Set([...SHOWCASE_FEATURE_PRESETS, ...selectedFeatures])];
+          featureChipsEl.innerHTML = merged
+            .map((tag) => {
+              const isOn = selectedFeatures.has(tag);
+              return `<button type="button" class="quick-chip ${isOn ? 'is-active' : ''}" data-sc-feat="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`;
+            })
+            .join('');
+          featureChipsEl.querySelectorAll('[data-sc-feat]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const tag = btn.getAttribute('data-sc-feat');
+              if (selectedFeatures.has(tag)) selectedFeatures.delete(tag);
+              else if (selectedFeatures.size < 16) selectedFeatures.add(tag);
+              renderFeatures();
+            });
+          });
+        };
+
+        const renderParts = () => {
+          if (parts.length === 0) {
+            partsListEl.innerHTML = `<p class="field-hint" style="margin:0;">まだパーツは登録されていません。</p>`;
+            return;
+          }
+          partsListEl.innerHTML = parts
+            .map((p) => {
+              const catLabel = SHOWCASE_PART_CATEGORY_MAP[p.category]?.label || 'その他';
+              return `
+                <div class="showcase-part-edit-row">
+                  <div class="showcase-part-edit-main">
+                    <span class="showcase-part-cat-badge">${escapeHtml(catLabel)}</span>
+                    <strong>${escapeHtml(p.name)}</strong>
+                    ${p.installed_date ? `<small>${escapeHtml(p.installed_date.replace(/-/g, '/'))}</small>` : ''}
+                    ${p.memo ? `<p>${escapeHtml(p.memo)}</p>` : ''}
+                  </div>
+                  <button type="button" class="trip-split-member-del" data-sc-del-part="${escapeHtml(p.id)}" aria-label="パーツを削除">×</button>
+                </div>
+              `;
+            })
+            .join('');
+          partsListEl.querySelectorAll('[data-sc-del-part]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const pid = btn.getAttribute('data-sc-del-part');
+              parts = parts.filter((item) => String(item.id) !== String(pid));
+              renderParts();
+            });
+          });
+        };
+
+        const renderPhotoPicker = () => {
+          if (!photoGridEl) return;
+          if (photoCountEl) photoCountEl.textContent = `${pinnedIds.length} / 6 選択中`;
+          photoGridEl.innerHTML = allPhotos
+            .map((ph) => {
+              const idx = pinnedIds.indexOf(ph.id);
+              const isPinned = idx !== -1;
+              return `
+                <button type="button" class="showcase-photo-pick-tile ${isPinned ? 'is-active' : ''}" data-sc-pick-photo="${escapeHtml(ph.id)}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || '')}">
+                  <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || '車両写真')}" loading="lazy" />
+                  ${isPinned ? `<span class="showcase-photo-pick-order">${idx + 1}</span>` : ''}
+                </button>
+              `;
+            })
+            .join('');
+          photoGridEl.querySelectorAll('[data-sc-pick-photo]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = btn.getAttribute('data-sc-pick-photo');
+              if (!id) return;
+              if (pinnedIds.includes(id)) {
+                pinnedIds = pinnedIds.filter((v) => v !== id);
+              } else if (pinnedIds.length < 6) {
+                pinnedIds.push(id);
+              }
+              renderPhotoPicker();
+            });
+          });
+        };
+
+        customFeatureBtn?.addEventListener('click', () => {
+          const val = String(customFeatureInput?.value || '').trim().slice(0, 24);
+          if (!val) return;
+          if (selectedFeatures.size < 16) selectedFeatures.add(val);
+          customFeatureInput.value = '';
+          renderFeatures();
+        });
+
+        partAddBtn?.addEventListener('click', () => {
+          const name = String(partNameInput?.value || '').trim().slice(0, 60);
+          if (!name) return;
+          parts.push({
+            id: `part-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            category: partCatSel?.value || 'other',
+            name,
+            installed_date: String(partDateInput?.value || '').trim(),
+            memo: String(partMemoInput?.value || '').trim().slice(0, 120),
+          });
+          partNameInput.value = '';
+          partMemoInput.value = '';
+          partDateInput.value = '';
+          renderParts();
+        });
+
+        weightInput?.addEventListener('input', updatePwrPreview);
+        powerInput?.addEventListener('input', updatePwrPreview);
+        updatePwrPreview();
+        renderFeatures();
+        renderParts();
+        renderPhotoPicker();
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (isSubmitting) return;
+          errEl.hidden = true;
+          const fd = new FormData(form);
+          const toNumOrNull = (raw) => {
+            const s = String(raw ?? '').trim();
+            if (!s) return null;
+            const n = Number(s);
+            return Number.isFinite(n) && n > 0 ? n : null;
+          };
+          const dispVal = toNumOrNull(fd.get('displacement_cc'));
+          const deliveryVal = !isRental ? String(fd.get('delivery_date') || '').trim() : '';
+          const nextProfile = normalizeShowcaseProfile({
+            specs: {
+              displacement_cc: dispVal,
+              max_power_ps: toNumOrNull(fd.get('max_power_ps')),
+              max_power_rpm: toNumOrNull(fd.get('max_power_rpm')),
+              max_torque_nm: toNumOrNull(fd.get('max_torque_nm')),
+              max_torque_rpm: toNumOrNull(fd.get('max_torque_rpm')),
+              weight_kg: toNumOrNull(fd.get('weight_kg')),
+              features: Array.from(selectedFeatures),
+            },
+            delivery_date: deliveryVal,
+            custom_parts: parts,
+            showcase_photo_ids: pinnedIds,
+            notes: String(fd.get('notes') || '').trim(),
+          });
+
+          isSubmitting = true;
+          submitBtn.disabled = true;
+          submitBtn.textContent = '保存中...';
+          try {
+            await onSave({
+              showcase_profile: nextProfile,
+              displacement_cc: dispVal,
+              ...(!isRental ? { owned_start_date: deliveryVal } : {}),
+            });
+            this.close();
+          } catch (err) {
+            isSubmitting = false;
+            errEl.textContent = err.message || '保存に失敗しました。';
+            errEl.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'ショーケースを保存';
           }
         });
       },

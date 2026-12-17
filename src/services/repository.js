@@ -1,10 +1,11 @@
 import { APP_CONFIG } from '../../config.js';
 import {
   getThemeColorMeta,
+  normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=72';
+} from '../utils/bikeKnowledge.js?v=73';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -148,7 +149,26 @@ function createInitialDemoData() {
         ownership_type: 'owned',
         license_plate: 'NMB-1580',
         show_license_plate: true,
+        owned_start_date: '2024-06-15',
         rental_info: {},
+        showcase_profile: {
+          specs: {
+            max_power_ps: 15.6,
+            max_power_rpm: 8000,
+            max_torque_nm: 15.0,
+            max_torque_rpm: 6000,
+            weight_kg: 135,
+            features: ['ABS', 'トラコン', 'フルLED', '倒立フォーク'],
+          },
+          delivery_date: '2024-06-15',
+          custom_parts: [
+            { id: 'demo-part-1', category: 'electric', name: '前後ドラレコ（GPS付き）', installed_date: '2024-07-02', memo: '夜間もナンバーくっきり' },
+            { id: 'demo-part-2', category: 'exterior', name: 'スマホマウント（振動ダンパー付）', installed_date: '2024-06-20', memo: 'ナビ視認性アップ' },
+            { id: 'demo-part-3', category: 'chassis', name: 'Michelin City Grip 2 前後', installed_date: '2025-01-12', memo: '雨天グリップ安心感抜群' },
+          ],
+          showcase_photo_ids: [],
+          notes: '街乗りの軽快さと峠での安定したコーナリングを両立する相棒。水冷158ccのトルク感が心地よい。',
+        },
         displacement_cc: 158,
         initial_odometer: 10900,
         currency: 'NTD',
@@ -1040,6 +1060,9 @@ function normalizeRentalInfo(raw) {
       theme_finish: normalizeThemeFinish(src.__theme_v2.theme_finish, 'gloss'),
     };
   }
+  if (src.__showcase && typeof src.__showcase === 'object') {
+    out.__showcase = normalizeShowcaseProfile(src.__showcase);
+  }
   return out;
 }
 
@@ -1071,12 +1094,38 @@ function hydrateBikeOwnershipDates(bike) {
           theme_finish: normalizeThemeFinish(fallbackTheme.theme_finish, 'gloss'),
         }
       : {};
+  const nativeShowcase =
+    bike.showcase_profile && typeof bike.showcase_profile === 'object'
+      ? bike.showcase_profile
+      : null;
+  const fallbackShowcase =
+    r.__showcase && typeof r.__showcase === 'object' ? r.__showcase : null;
+  const mergedShowcase = normalizeShowcaseProfile(
+    nativeShowcase && Object.keys(nativeShowcase).length > 0
+      ? nativeShowcase
+      : fallbackShowcase || {}
+  );
+  const hydratedOwnedStart = cleanDate(bike.owned_start_date) || cleanDate(r.owned_start_date) || mergedShowcase.delivery_date;
+  if (!mergedShowcase.delivery_date && hydratedOwnedStart && bike.ownership_type !== 'rental') {
+    mergedShowcase.delivery_date = hydratedOwnedStart;
+  }
+
   return {
     ...bike,
     ...hydratedTheme,
-    owned_start_date: cleanDate(bike.owned_start_date) || cleanDate(r.owned_start_date),
+    showcase_profile: mergedShowcase,
+    owned_start_date: hydratedOwnedStart,
     owned_end_date: cleanDate(bike.owned_end_date) || cleanDate(r.owned_end_date),
   };
+}
+
+function isMissingShowcaseColumnError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /showcase_profile/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache|Could not find/i.test(msg))
+  );
 }
 
 function isMissingThemeColumnsError(error) {
@@ -2059,12 +2108,29 @@ export class MotoRepository {
     if ('oil_viscosity' in partial) patch.oil_viscosity = String(partial.oil_viscosity || '').trim();
     if ('oil_filter_code' in partial) patch.oil_filter_code = String(partial.oil_filter_code || '').trim();
     if ('wiper_size' in partial) patch.wiper_size = String(partial.wiper_size || '').trim();
+    if ('displacement_cc' in partial) {
+      patch.displacement_cc =
+        partial.displacement_cc !== '' && partial.displacement_cc != null && Number.isFinite(Number(partial.displacement_cc))
+          ? Number(partial.displacement_cc)
+          : null;
+    }
+    if ('owned_start_date' in partial) {
+      const sd = String(partial.owned_start_date || '').trim();
+      patch.owned_start_date = /^\d{4}-\d{2}-\d{2}$/.test(sd) ? sd : '';
+    }
+    if ('showcase_profile' in partial) {
+      patch.showcase_profile = normalizeShowcaseProfile(partial.showcase_profile);
+    }
 
     if (!this.isSupabase()) {
       const db = readDemoDb();
       const idx = db.bikes.findIndex((b) => b.id === id);
       if (idx === -1) throw new Error('車両が見つかりません');
-      db.bikes[idx] = { ...db.bikes[idx], ...patch, updated_at: new Date().toISOString() };
+      db.bikes[idx] = hydrateBikeOwnershipDates({
+        ...db.bikes[idx],
+        ...patch,
+        updated_at: new Date().toISOString(),
+      });
       writeDemoDb(db);
       this._notifyDemoBroadcast('bikes');
       return db.bikes[idx];
@@ -2083,13 +2149,33 @@ export class MotoRepository {
       return queueFallback();
     }
 
+    const attemptUpdate = async (writePatch) =>
+      client.from('bikes').update(writePatch).eq('id', id).select().single();
+
     try {
-      const { data, error } = await client
-        .from('bikes')
-        .update(patch)
-        .eq('id', id)
-        .select()
-        .single();
+      let { data, error } = await attemptUpdate(patch);
+      // showcase_profile / owned_start_date カラム未実行環境でも既存 rental_info JSONB へ安全フォールバック
+      if (
+        error &&
+        (isMissingShowcaseColumnError(error) || isMissingOwnedDateColumnError(error))
+      ) {
+        const curRes = await client.from('bikes').select('rental_info').eq('id', id).maybeSingle();
+        const mergedRental = normalizeRentalInfo(curRes?.data?.rental_info || {});
+        const fallbackPatch = { ...patch };
+        if ('showcase_profile' in fallbackPatch) {
+          mergedRental.__showcase = fallbackPatch.showcase_profile;
+          delete fallbackPatch.showcase_profile;
+        }
+        if (isMissingOwnedDateColumnError(error) && 'owned_start_date' in fallbackPatch) {
+          if (fallbackPatch.owned_start_date) mergedRental.owned_start_date = fallbackPatch.owned_start_date;
+          else delete mergedRental.owned_start_date;
+          delete fallbackPatch.owned_start_date;
+        }
+        fallbackPatch.rental_info = mergedRental;
+        const retryRes = await attemptUpdate(fallbackPatch);
+        data = retryRes.data;
+        error = retryRes.error;
+      }
       if (error) {
         if (!fromQueue && isLikelyNetworkError(error)) {
           return queueFallback();

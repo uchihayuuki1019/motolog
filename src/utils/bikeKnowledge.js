@@ -2117,3 +2117,106 @@ export function getTrackerMatchingCategories(name = '') {
 
   return Array.from(cats);
 }
+
+/**
+ * 愛車ショーケース用：特殊機構・特徴タグプリセットおよびカスタムパーツカテゴリ定義
+ */
+export const SHOWCASE_FEATURE_PRESETS = [
+  'スーパーチャージャー',
+  'VVA',
+  'クロスプレーン',
+  'VTEC',
+  '倒立フォーク',
+  'クイックシフター',
+  'ABS',
+  'トラコン',
+  'スリッパークラッチ',
+  '電制スロットル',
+  'フルLED',
+  'スマートキー',
+  'クルーズコントロール',
+  'ターボ',
+  'ハイブリッド',
+];
+
+export const SHOWCASE_PART_CATEGORIES = [
+  { id: 'exhaust', label: '吸排気' },
+  { id: 'chassis', label: '足回り・タイヤ' },
+  { id: 'electric', label: '電装・カメラ' },
+  { id: 'exterior', label: '外装・快適装備' },
+  { id: 'other', label: 'その他' },
+];
+
+export const SHOWCASE_PART_CATEGORY_MAP = Object.fromEntries(
+  SHOWCASE_PART_CATEGORIES.map((c) => [c.id, c])
+);
+
+export function normalizeShowcaseProfile(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const specsSrc = src.specs && typeof src.specs === 'object' ? src.specs : {};
+  const cleanNum = (v) => {
+    if (v === '' || v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+
+  const features = Array.isArray(specsSrc.features)
+    ? [...new Set(specsSrc.features.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 16)
+    : [];
+
+  const customParts = [];
+  if (Array.isArray(src.custom_parts)) {
+    for (const p of src.custom_parts) {
+      if (!p || typeof p !== 'object') continue;
+      const name = String(p.name || '').trim().slice(0, 60);
+      if (!name) continue;
+      const cat = SHOWCASE_PART_CATEGORY_MAP[p.category] ? p.category : 'other';
+      customParts.push({
+        id: String(p.id || `part-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+        category: cat,
+        name,
+        installed_date: cleanDate(p.installed_date),
+        memo: String(p.memo || '').trim().slice(0, 120),
+      });
+    }
+  }
+
+  const photoIds = Array.isArray(src.showcase_photo_ids)
+    ? [...new Set(src.showcase_photo_ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 6)
+    : [];
+
+  return {
+    specs: {
+      displacement_cc: cleanNum(specsSrc.displacement_cc),
+      max_power_ps: cleanNum(specsSrc.max_power_ps),
+      max_power_rpm: cleanNum(specsSrc.max_power_rpm),
+      max_torque_nm: cleanNum(specsSrc.max_torque_nm),
+      max_torque_rpm: cleanNum(specsSrc.max_torque_rpm),
+      weight_kg: cleanNum(specsSrc.weight_kg),
+      features,
+    },
+    delivery_date: cleanDate(src.delivery_date),
+    custom_parts: customParts,
+    showcase_photo_ids: photoIds,
+    notes: String(src.notes || '').trim().slice(0, 600),
+  };
+}
+
+export function hasShowcaseProfileData(profile) {
+  const p = normalizeShowcaseProfile(profile);
+  const s = p.specs;
+  return Boolean(
+    s.max_power_ps != null ||
+      s.max_torque_nm != null ||
+      s.weight_kg != null ||
+      s.features.length > 0 ||
+      p.delivery_date ||
+      p.custom_parts.length > 0 ||
+      p.showcase_photo_ids.length > 0 ||
+      p.notes
+  );
+}

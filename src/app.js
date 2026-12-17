@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=72';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=72';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=73';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=73';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=72';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=72';
+} from './services/offlineStore.js?v=73';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=73';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,13 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=72';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=72';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=72';
-import { ModalManager } from './ui/modals.js?v=72';
+} from './services/supabaseClient.js?v=73';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=73';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=73';
+import { ModalManager } from './ui/modals.js?v=73';
 import {
+  SHOWCASE_PART_CATEGORIES,
+  SHOWCASE_PART_CATEGORY_MAP,
   SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
   buildManageCardStyleAttr,
@@ -30,8 +32,10 @@ import {
   getCoolingMeta,
   getThemeColorMeta,
   getVehicleSummaryChartColor,
+  hasShowcaseProfileData,
+  normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=72';
+} from './utils/bikeKnowledge.js?v=73';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -52,7 +56,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=72';
+} from './utils/currency.js?v=73';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -66,13 +70,22 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=72';
-import { compressImageFile } from './utils/imageCompressor.js?v=72';
+} from './utils/fuelCalculator.js?v=73';
+import { compressImageFile } from './utils/imageCompressor.js?v=73';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
 const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
 const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
+const GARAGE_DEFAULT_TAB_KEY = 'motolog_garage_default_tab_v1';
+
+function loadGarageDefaultTab() {
+  try {
+    return localStorage.getItem(GARAGE_DEFAULT_TAB_KEY) === 'fuel' ? 'fuel' : 'showcase';
+  } catch {
+    return 'showcase';
+  }
+}
 
 function loadVehiclePillStyle() {
   try {
@@ -123,7 +136,9 @@ const state = {
 
   activeNav: 'garage', // 'garage' | 'summary' | 'trips' | 'bikes' | 'settings'
   activeBikeId: localStorage.getItem(SELECTED_BIKE_KEY) || null,
-  activeBikeTab: 'fuel', // 'fuel' | 'maintenance' | 'rental'
+  garageDefaultTab: loadGarageDefaultTab(), // 'showcase' | 'fuel'
+  activeBikeTab: loadGarageDefaultTab(), // 'showcase' | 'fuel' | 'maintenance' | 'rental'
+  showcasePartsExpandedIds: new Set(),
   garageOwnershipTab: 'owned', // 'owned' | 'rental'
   tripFilterBikeId: 'all', // 'all' | bike.id
   activeTripId: null,
@@ -1475,7 +1490,7 @@ function renderMainApp() {
     garageTabVehicles.find((b) => b.id === state.activeBikeId) || garageTabVehicles[0] || null;
   const isRentalActive = activeBikeForFab?.ownership_type === 'rental';
   const effectiveBikeTab =
-    isRentalActive && state.activeBikeTab !== 'fuel'
+    isRentalActive && state.activeBikeTab === 'maintenance'
       ? 'rental'
       : !isRentalActive && state.activeBikeTab === 'rental'
         ? 'maintenance'
@@ -1485,7 +1500,10 @@ function renderMainApp() {
   let fabLabel = '';
   if (state.activeNav === 'garage' && Boolean(activeBikeForFab) && effectiveBikeTab !== 'rental') {
     showFab = true;
-    fabLabel = effectiveBikeTab === 'fuel' ? '＋ 給油を記録' : '＋ 整備を記録';
+    fabLabel =
+      effectiveBikeTab === 'showcase' || effectiveBikeTab === 'fuel'
+        ? '＋ 給油を記録'
+        : '＋ 整備を記録';
   } else if (state.activeNav === 'trips' && !state.tripTableMissing) {
     const viewingTrip = state.activeTripId
       ? state.tripLogs.find((t) => t.id === state.activeTripId)
@@ -1755,7 +1773,7 @@ function buildGarageViewHtml() {
   const rentalMemoryHtml = isRental ? buildRentalMemoryHeroHtml(stats) : '';
 
   const effectiveTab =
-    isRental && state.activeBikeTab !== 'fuel'
+    isRental && state.activeBikeTab === 'maintenance'
       ? 'rental'
       : !isRental && state.activeBikeTab === 'rental'
         ? 'maintenance'
@@ -1782,11 +1800,13 @@ function buildGarageViewHtml() {
     .join(' • ');
 
   const tabBodyHtml =
-    effectiveTab === 'fuel'
-      ? buildFuelTabHtml(activeBike, stats)
-      : effectiveTab === 'rental'
-        ? buildRentalTabHtml(activeBike, stats)
-        : buildMaintenanceTabHtml(activeBike, stats);
+    effectiveTab === 'showcase'
+      ? buildShowcaseTabHtml(activeBike, stats)
+      : effectiveTab === 'fuel'
+        ? buildFuelTabHtml(activeBike, stats)
+        : effectiveTab === 'rental'
+          ? buildRentalTabHtml(activeBike, stats)
+          : buildMaintenanceTabHtml(activeBike, stats);
 
   const urgentDeadlineHtml =
     !isRental && stats.urgentDeadlines.length > 0
@@ -1874,12 +1894,12 @@ function buildGarageViewHtml() {
   const secondTabHtml = isRental
     ? `
       <button type="button" class="sub-tab-btn ${effectiveTab === 'rental' ? 'is-active' : ''}" data-bike-tab="rental" role="tab" aria-selected="${effectiveTab === 'rental'}">
-        <span class="sub-tab-label">${renderUiIcon('key', 'sub-tab-icon')}<span>レンタル情報</span></span>
+        <span class="sub-tab-label"><span>レンタル</span></span>
       </button>
     `
     : `
       <button type="button" class="sub-tab-btn ${effectiveTab === 'maintenance' ? 'is-active' : ''}" data-bike-tab="maintenance" role="tab" aria-selected="${effectiveTab === 'maintenance'}">
-        <span class="sub-tab-label">${renderUiIcon('wrench', 'sub-tab-icon')}<span>メンテナンス</span></span>
+        <span class="sub-tab-label"><span>メンテナンス</span></span>
         <span class="tab-count">${stats.maintLogsDesc.length}</span>
       </button>
     `;
@@ -1894,15 +1914,412 @@ function buildGarageViewHtml() {
     ${heroSectionHtml}
     ${urgentDeadlineHtml}
 
-    <div class="sub-tabs" role="tablist" aria-label="記録種別タブ">
+    <div class="sub-tabs is-3col" role="tablist" aria-label="記録種別タブ">
+      <button type="button" class="sub-tab-btn ${effectiveTab === 'showcase' ? 'is-active' : ''}" data-bike-tab="showcase" role="tab" aria-selected="${effectiveTab === 'showcase'}">
+        <span class="sub-tab-label"><span>愛車</span></span>
+      </button>
       <button type="button" class="sub-tab-btn ${effectiveTab === 'fuel' ? 'is-active' : ''}" data-bike-tab="fuel" role="tab" aria-selected="${effectiveTab === 'fuel'}">
-        <span class="sub-tab-label">${renderUiIcon('fuel', 'sub-tab-icon')}<span>燃費記録</span></span>
+        <span class="sub-tab-label"><span>燃費記録</span></span>
         <span class="tab-count">${stats.fuelLogsDesc.length}</span>
       </button>
       ${secondTabHtml}
     </div>
 
     ${tabBodyHtml}
+  `;
+}
+
+/**
+ * 指定車両に紐づく全写真（旅スポット・旅カバー・整備記録写真）を収集する
+ * - 相棒ヒストリーの「思い出の写真数」・ベストショット表示・編集モーダル候補で共通利用
+ */
+function collectBikeShowcasePhotos(bike) {
+  if (!bike) return [];
+  const photos = [];
+  const seen = new Set();
+  const pushPhoto = (id, url, caption = '') => {
+    const cleanId = String(id || '').trim();
+    const cleanUrl = String(url || '').trim();
+    if (!cleanId || !cleanUrl || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    photos.push({ id: cleanId, url: cleanUrl, caption });
+  };
+
+  // 1. この車両の旅写真（スポット写真＋カバー写真）
+  const bikeTrips = state.tripLogs.filter((t) => t.bike_id === bike.id);
+  for (const trip of bikeTrips) {
+    const { spots, coverMeta } = splitTripSpotsAndExpenses(trip);
+    if (coverMeta?.photo_path) {
+      pushPhoto(
+        coverMeta.photo_path,
+        getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path),
+        trip.title || '旅のカバー写真'
+      );
+    }
+    for (const sp of spots) {
+      for (const p of getSpotPhotoPaths(sp)) {
+        pushPhoto(p, getResolvedPhotoUrl(p), sp.place_name || trip.title || '旅の写真');
+      }
+    }
+  }
+
+  // 2. この車両のメンテナンス写真
+  const bikeMaints = state.maintenanceLogs.filter((m) => m.bike_id === bike.id);
+  for (const m of bikeMaints) {
+    const paths = Array.isArray(m.photo_urls) ? m.photo_urls : [];
+    for (const p of paths) {
+      pushPhoto(p, getResolvedPhotoUrl(p), m.details || '整備写真');
+    }
+  }
+
+  return photos;
+}
+
+/**
+ * 記録画面「愛車」ショーケースタブのHTMLを生成
+ * - 未入力の項目・空セクションは表示せず、登録済み枠だけを綺麗に詰めて表示
+ */
+function buildShowcaseTabHtml(bike, stats) {
+  const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
+  const isRental = stats.isRental;
+  const specs = profile.specs;
+  const dispCc = specs.displacement_cc ?? (bike?.displacement_cc ? Number(bike.displacement_cc) : null);
+  const hasPower = specs.max_power_ps != null && specs.max_power_ps > 0;
+  const hasTorque = specs.max_torque_nm != null && specs.max_torque_nm > 0;
+  const hasWeight = specs.weight_kg != null && specs.weight_kg > 0;
+  const pwrVal = hasPower && hasWeight ? specs.weight_kg / specs.max_power_ps : null;
+
+  const bikeTrips = state.tripLogs
+    .filter((t) => t.bike_id === bike.id)
+    .sort((a, b) => String(b.start_date || '').localeCompare(String(a.start_date || '')));
+  const candidatePhotos = collectBikeShowcasePhotos(bike);
+  const photoById = new Map(candidatePhotos.map((p) => [p.id, p]));
+  const pinnedPhotos = (profile.showcase_photo_ids || [])
+    .map((id) => photoById.get(id))
+    .filter(Boolean)
+    .slice(0, 6);
+
+  // 相棒ヒストリー自動集計
+  const historyDistance = isRental
+    ? Math.max(0, Number(stats.rentalSummary?.distance) || 0)
+    : Math.max(
+        0,
+        Number(stats.totalDistance) ||
+          Math.max(0, (Number(stats.latestOdometer) || 0) - (Number(bike.initial_odometer) || 0))
+      );
+  const bestFuelVal = (() => {
+    let best = null;
+    for (const log of stats.fuelLogsDesc || []) {
+      if (log.calcStatus === 'calculated' && Number(log.kmPerLiter) > 0) {
+        if (best == null || log.kmPerLiter > best) best = log.kmPerLiter;
+      }
+    }
+    if (best == null && stats.avgKmPerLiter != null && stats.avgKmPerLiter > 0) {
+      best = stats.avgKmPerLiter;
+    }
+    return best;
+  })();
+
+  const deliveryDate = !isRental ? profile.delivery_date || bike.owned_start_date || '' : '';
+  const ownedEndDate = !isRental ? bike.owned_end_date || '' : '';
+  let partnerBadgeHtml = '';
+  if (!isRental && /^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) {
+    const [sy, sm, sd] = deliveryDate.split('-').map(Number);
+    const startUtc = Date.UTC(sy, sm - 1, sd);
+    let endUtc = Date.now();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ownedEndDate)) {
+      const [ey, em, ed] = ownedEndDate.split('-').map(Number);
+      endUtc = Date.UTC(ey, em - 1, ed);
+    } else {
+      const now = new Date();
+      endUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+    const days = Math.max(0, Math.floor((endUtc - startUtc) / 86400000));
+    const dateLabel = deliveryDate.replace(/-/g, '/');
+    partnerBadgeHtml = ownedEndDate
+      ? `<span class="showcase-days-badge">所有期間 <strong>${formatNumber(days)}日</strong> <small>(${escapeHtml(dateLabel)}〜${escapeHtml(ownedEndDate.replace(/-/g, '/'))})</small></span>`
+      : `<span class="showcase-days-badge">納車から <strong>${formatNumber(days)}日</strong> <small>(${escapeHtml(dateLabel)}〜)</small></span>`;
+  } else if (isRental && bike.rental_info?.start_date) {
+    const rStart = String(bike.rental_info.start_date).replace(/-/g, '/');
+    const rEnd = bike.rental_info.end_date ? String(bike.rental_info.end_date).replace(/-/g, '/') : '';
+    partnerBadgeHtml = `<span class="showcase-days-badge">乗車期間 <strong>${escapeHtml(rStart)}${rEnd && rEnd !== rStart ? ` 〜 ${escapeHtml(rEnd)}` : ''}</strong></span>`;
+  }
+
+  const hasProfileEntry = hasShowcaseProfileData(profile);
+  const showSpecsCard =
+    hasPower || hasTorque || hasWeight || specs.features.length > 0 || (hasProfileEntry && dispCc != null);
+  const showHistoryCard =
+    Boolean(partnerBadgeHtml) ||
+    historyDistance > 0 ||
+    bikeTrips.length > 0 ||
+    bestFuelVal != null ||
+    candidatePhotos.length > 0;
+  const showPartsCard = profile.custom_parts.length > 0;
+  const showBestShotsCard = pinnedPhotos.length > 0;
+  const showTripsCard = bikeTrips.length > 0;
+  const showNotesCard = Boolean(profile.notes);
+
+  // ① スペック & 機構カード
+  const specsGridItems = [];
+  if (dispCc != null) {
+    specsGridItems.push({ label: '排気量', value: `${formatNumber(dispCc)}`, unit: 'cc', sub: '' });
+  }
+  if (hasPower) {
+    specsGridItems.push({
+      label: '最高出力',
+      value: `${formatNumber(specs.max_power_ps, Number.isInteger(specs.max_power_ps) ? 0 : 1)}`,
+      unit: 'PS',
+      sub: specs.max_power_rpm ? `/ ${formatNumber(specs.max_power_rpm)} rpm` : '',
+    });
+  }
+  if (hasTorque) {
+    specsGridItems.push({
+      label: '最大トルク',
+      value: `${formatNumber(specs.max_torque_nm, Number.isInteger(specs.max_torque_nm) ? 0 : 1)}`,
+      unit: 'N・m',
+      sub: specs.max_torque_rpm ? `/ ${formatNumber(specs.max_torque_rpm)} rpm` : '',
+    });
+  }
+  if (hasWeight) {
+    specsGridItems.push({
+      label: '車両重量',
+      value: `${formatNumber(specs.weight_kg, Number.isInteger(specs.weight_kg) ? 0 : 1)}`,
+      unit: 'kg',
+      sub: '',
+    });
+  }
+
+  const specsCardHtml = showSpecsCard
+    ? `
+      <section class="card showcase-card showcase-specs-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">スペック & 機構</h4>
+          ${
+            pwrVal != null
+              ? `<span class="showcase-pwr-badge">PWR <strong>${formatNumber(pwrVal, 2)}</strong> <small>kg/PS</small></span>`
+              : ''
+          }
+        </div>
+        ${
+          specsGridItems.length > 0
+            ? `
+          <div class="showcase-specs-grid ${specsGridItems.length === 3 ? 'is-3col' : ''}">
+            ${specsGridItems
+              .map(
+                (it) => `
+                  <div class="showcase-spec-cell">
+                    <span class="showcase-spec-label">${escapeHtml(it.label)}</span>
+                    <div class="showcase-spec-val">${escapeHtml(it.value)} <small>${escapeHtml(it.unit)}</small></div>
+                    ${it.sub ? `<span class="showcase-spec-sub">${escapeHtml(it.sub)}</span>` : ''}
+                  </div>
+                `
+              )
+              .join('')}
+          </div>
+        `
+            : ''
+        }
+        ${
+          specs.features.length > 0
+            ? `
+          <div class="showcase-feature-badges">
+            ${specs.features
+              .map((tag) => `<span class="showcase-feature-tag">${escapeHtml(tag)}</span>`)
+              .join('')}
+          </div>
+        `
+            : ''
+        }
+      </section>
+    `
+    : '';
+
+  // ② 相棒ヒストリーカード
+  const historyCardHtml = showHistoryCard
+    ? `
+      <section class="card showcase-card showcase-history-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">相棒ヒストリー</h4>
+          ${partnerBadgeHtml}
+        </div>
+        <div class="showcase-history-grid">
+          <div class="showcase-history-cell">
+            <span class="showcase-history-label">総走行距離</span>
+            <strong>${formatNumber(historyDistance, 0)} <small>km</small></strong>
+          </div>
+          <div class="showcase-history-cell">
+            <span class="showcase-history-label">旅の回数</span>
+            <strong>${bikeTrips.length} <small>回</small></strong>
+          </div>
+          <div class="showcase-history-cell">
+            <span class="showcase-history-label">ベスト燃費</span>
+            <strong>${bestFuelVal != null ? `${formatNumber(bestFuelVal, 1)} <small>km/L</small>` : '—'}</strong>
+          </div>
+          <div class="showcase-history-cell">
+            <span class="showcase-history-label">思い出写真</span>
+            <strong>${candidatePhotos.length} <small>枚</small></strong>
+          </div>
+        </div>
+      </section>
+    `
+    : '';
+
+  // ③ カスタム・装着パーツリスト（カテゴリ別・5件超え折りたたみ）
+  const partsCardHtml = (() => {
+    if (!showPartsCard) return '';
+    const isExpanded = state.showcasePartsExpandedIds.has(bike.id);
+    const totalCount = profile.custom_parts.length;
+    const displayLimit = isExpanded || totalCount <= 5 ? totalCount : 4;
+    const orderedParts = [];
+    for (const cat of SHOWCASE_PART_CATEGORIES) {
+      for (const part of profile.custom_parts) {
+        if (part.category === cat.id) orderedParts.push(part);
+      }
+    }
+    const visibleParts = orderedParts.slice(0, displayLimit);
+    return `
+      <section class="card showcase-card showcase-parts-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">カスタム・装着パーツ</h4>
+          <span class="field-hint">${totalCount}件</span>
+        </div>
+        <div class="showcase-parts-list">
+          ${visibleParts
+            .map((p) => {
+              const catLabel = SHOWCASE_PART_CATEGORY_MAP[p.category]?.label || 'その他';
+              return `
+                <div class="showcase-part-row">
+                  <div class="showcase-part-top">
+                    <span class="showcase-part-cat-badge">${escapeHtml(catLabel)}</span>
+                    <strong class="showcase-part-name">${escapeHtml(p.name)}</strong>
+                    ${p.installed_date ? `<span class="showcase-part-date">${escapeHtml(p.installed_date.replace(/-/g, '/'))}</span>` : ''}
+                  </div>
+                  ${p.memo ? `<p class="showcase-part-memo">${escapeHtml(p.memo)}</p>` : ''}
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+        ${
+          totalCount > 5
+            ? `
+          <button type="button" class="showcase-expand-btn" data-toggle-showcase-parts="${escapeHtml(bike.id)}">
+            ${isExpanded ? '折りたたむ' : `すべて見る（全 ${totalCount} 件）`}
+          </button>
+        `
+            : ''
+        }
+      </section>
+    `;
+  })();
+
+  // ④ ベストショット（最大6枚・タップで2本指ピンチ専用ライトボックス）
+  const bestShotsCardHtml = showBestShotsCard
+    ? `
+      <section class="card showcase-card showcase-shots-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">ベストショット</h4>
+          <span class="field-hint">${pinnedPhotos.length}枚</span>
+        </div>
+        <div class="showcase-shots-grid is-count-${Math.min(6, pinnedPhotos.length)}">
+          ${pinnedPhotos
+            .map(
+              (ph, idx) => `
+                <button type="button" class="showcase-shot-tile" data-open-showcase-photo="${idx}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || bike.name)}" aria-label="${escapeHtml(ph.caption || 'ベストショット')}を拡大">
+                  <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || bike.name)}" loading="lazy" />
+                </button>
+              `
+            )
+            .join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  // ④-2 行った旅の記録（横スクロールカード・タップで旅詳細へ直接遷移）
+  const tripsTrailCardHtml = showTripsCard
+    ? `
+      <section class="card showcase-card showcase-trips-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">行った旅の記録</h4>
+          <span class="field-hint">${bikeTrips.length}件</span>
+        </div>
+        <div class="showcase-trips-strip">
+          ${bikeTrips
+            .map((tr) => {
+              const trStats = calculateTripStats(tr, bike, state.fuelLogs, state.maintenanceLogs, {
+                exchangeRates: state.settings.exchangeRates,
+              });
+              const trCoverPath =
+                trStats.coverMeta?.photo_path ||
+                (trStats.spots.length > 0 ? getSpotPhotoPaths(trStats.spots[0])[0] || '' : '');
+              const trCoverUrl = trCoverPath
+                ? getKeyCachedPhotoUrl(trCoverPath) || getResolvedPhotoUrl(trCoverPath)
+                : '';
+              const trDate = trStats.startDate ? trStats.startDate.replace(/-/g, '/') : '';
+              return `
+                <button type="button" class="showcase-trip-card" data-jump-trip-from-showcase="${escapeHtml(tr.id)}">
+                  <div class="showcase-trip-thumb ${trCoverUrl ? '' : 'is-empty'}">
+                    ${
+                      trCoverUrl
+                        ? `<img src="${escapeHtml(trCoverUrl)}" alt="${escapeHtml(tr.title)}" loading="lazy" />`
+                        : `<span>🗺️</span>`
+                    }
+                  </div>
+                  <div class="showcase-trip-meta">
+                    <strong class="showcase-trip-title">${escapeHtml(tr.title)}</strong>
+                    <div class="showcase-trip-sub">
+                      ${trDate ? `<span>${escapeHtml(trDate)}</span>` : ''}
+                      ${trStats.tripDistance != null ? `<span>${formatNumber(trStats.tripDistance, 1)} km</span>` : ''}
+                    </div>
+                  </div>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  // ⑤ こだわりメモ
+  const notesCardHtml = showNotesCard
+    ? `
+      <section class="card showcase-card showcase-notes-card">
+        <div class="showcase-card-head">
+          <h4 class="showcase-card-title">こだわりメモ</h4>
+        </div>
+        <p class="showcase-notes-body">${escapeHtml(profile.notes)}</p>
+      </section>
+    `
+    : '';
+
+  const emptyGuideCardHtml = !hasProfileEntry
+    ? `
+      <section class="card showcase-empty-cta">
+        <div class="showcase-empty-cta-text">
+          <strong>愛車のスペックやカスタムを登録する</strong>
+          <p>出力・トルク・車両重量（パワーウェイトレシオ自動計算）や装着パーツ、お気に入り写真をまとめられます。</p>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-open-showcase-edit="${escapeHtml(bike.id)}">＋ 登録する</button>
+      </section>
+    `
+    : '';
+
+  return `
+    <div class="showcase-root">
+      <div class="showcase-toolbar">
+        <span class="showcase-toolbar-title">愛車ショーケース</span>
+        <button type="button" class="care-inline-edit" data-open-showcase-edit="${escapeHtml(bike.id)}">編集</button>
+      </div>
+      ${emptyGuideCardHtml}
+      ${specsCardHtml}
+      ${historyCardHtml}
+      ${partsCardHtml}
+      ${bestShotsCardHtml}
+      ${tripsTrailCardHtml}
+      ${notesCardHtml}
+    </div>
   `;
 }
 
@@ -5610,6 +6027,19 @@ function buildSettingsViewHtml() {
           </div>
           <span class="field-hint">凡例をタップすると選択時の表示とアニメーションを試せます</span>
         </div>
+
+        <div class="field" style="margin-top:12px;">
+          <label>記録画面の初期タブ</label>
+          <div class="pill-style-segment" role="radiogroup" aria-label="記録画面の初期タブ">
+            <button type="button" class="pill-style-seg-btn ${state.garageDefaultTab === 'showcase' ? 'is-active' : ''}" data-garage-default-tab="showcase" role="radio" aria-checked="${state.garageDefaultTab === 'showcase'}">
+              愛車
+            </button>
+            <button type="button" class="pill-style-seg-btn ${state.garageDefaultTab === 'fuel' ? 'is-active' : ''}" data-garage-default-tab="fuel" role="radio" aria-checked="${state.garageDefaultTab === 'fuel'}">
+              燃費記録
+            </button>
+          </div>
+          <span class="field-hint">アプリ起動時に「記録」画面で最初に開くタブを選べます</span>
+        </div>
       </div>
     </details>
   `;
@@ -6017,11 +6447,68 @@ function bindMainEvents() {
       }
       return;
     }
-    if (state.activeBikeTab === 'fuel') {
+    if (state.activeBikeTab === 'showcase' || state.activeBikeTab === 'fuel') {
       openAddFuelModal();
     } else {
       openAddMaintenanceModal();
     }
+  });
+
+  // 愛車ショーケース画面のイベント
+  appRoot.querySelectorAll('[data-open-showcase-edit]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-open-showcase-edit');
+      const targetBike = state.bikes.find((b) => b.id === bikeId);
+      if (targetBike) openBikeShowcaseEditor(targetBike);
+    });
+  });
+  appRoot.querySelectorAll('[data-toggle-showcase-parts]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const bikeId = btn.getAttribute('data-toggle-showcase-parts');
+      if (!bikeId) return;
+      if (state.showcasePartsExpandedIds.has(bikeId)) {
+        state.showcasePartsExpandedIds.delete(bikeId);
+      } else {
+        state.showcasePartsExpandedIds.add(bikeId);
+      }
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-open-showcase-photo]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ctx = getActiveBikeContext();
+      if (!ctx?.bike) return;
+      const profile = normalizeShowcaseProfile(ctx.bike.showcase_profile || {});
+      const allPhotos = collectBikeShowcasePhotos(ctx.bike);
+      const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+      const pinned = (profile.showcase_photo_ids || [])
+        .map((id) => photoById.get(id))
+        .filter(Boolean)
+        .slice(0, 6);
+      if (!pinned.length) return;
+      const idx = Math.max(0, Math.min(pinned.length - 1, Number(btn.getAttribute('data-open-showcase-photo')) || 0));
+      lightbox.open(
+        pinned.map((p) => p.url),
+        idx,
+        pinned[idx]?.caption || ctx.bike.name || ''
+      );
+    });
+  });
+  appRoot.querySelectorAll('[data-jump-trip-from-showcase]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const tripId = btn.getAttribute('data-jump-trip-from-showcase');
+      if (!tripId) return;
+      state.activeNav = 'trips';
+      state.activeTripId = tripId;
+      state.activeTripDetailTab = 'memories';
+      state.activeTripAlbumView = false;
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      render();
+    });
   });
 
   // 旅・お出かけ画面のイベント
@@ -6912,6 +7399,23 @@ function bindMainEvents() {
       } catch {
         // ignore storage quota errors
       }
+      render();
+    });
+  });
+
+  // 設定画面：記録画面の初期タブ切替（愛車 / 燃費記録）
+  appRoot.querySelectorAll('[data-garage-default-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.getAttribute('data-garage-default-tab') === 'fuel' ? 'fuel' : 'showcase';
+      if (state.garageDefaultTab === nextTab) return;
+      state.garageDefaultTab = nextTab;
+      state.activeBikeTab = nextTab;
+      try {
+        localStorage.setItem(GARAGE_DEFAULT_TAB_KEY, nextTab);
+      } catch {
+        // ignore
+      }
+      showToast(`記録画面の初期タブを「${nextTab === 'fuel' ? '燃費記録' : '愛車'}」に変更しました`, 'success');
       render();
     });
   });
@@ -8743,6 +9247,21 @@ async function applyBikeCarePatch(bikeId, partial) {
   if (idx >= 0) state.bikes[idx] = { ...state.bikes[idx], ...updated };
   persistCurrentStateToIndexedDb();
   return idx >= 0 ? state.bikes[idx] : updated;
+}
+
+function openBikeShowcaseEditor(bike) {
+  if (!bike) return;
+  const candidatePhotos = collectBikeShowcasePhotos(bike);
+  modals.openBikeShowcaseModal({
+    bike,
+    candidatePhotos,
+    onSave: async (patch) => {
+      const updated = await applyBikeCarePatch(bike.id, patch);
+      const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済）' : '';
+      showToast(`「${bike.name}」の愛車ショーケースを保存しました${offlineSuffix}`, 'success');
+      render();
+    },
+  });
 }
 
 async function applyMaintenanceTrackerSync(bike, odometer, trackerSync) {
