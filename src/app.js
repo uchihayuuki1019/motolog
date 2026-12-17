@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=74';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=74';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=75';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=75';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=74';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=74';
+} from './services/offlineStore.js?v=75';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=75';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=74';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=74';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=74';
-import { ModalManager } from './ui/modals.js?v=74';
+} from './services/supabaseClient.js?v=75';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=75';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=75';
+import { ModalManager } from './ui/modals.js?v=75';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -33,9 +33,10 @@ import {
   getThemeColorMeta,
   getVehicleSummaryChartColor,
   hasShowcaseProfileData,
+  isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=74';
+} from './utils/bikeKnowledge.js?v=75';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -56,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=74';
+} from './utils/currency.js?v=75';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -70,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=74';
-import { compressImageFile } from './utils/imageCompressor.js?v=74';
+} from './utils/fuelCalculator.js?v=75';
+import { compressImageFile } from './utils/imageCompressor.js?v=75';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2047,7 +2048,13 @@ function buildShowcaseTabHtml(bike, stats) {
 
   const hasProfileEntry = hasShowcaseProfileData(profile);
   const showSpecsCard =
-    hasPower || hasTorque || hasWeight || specs.features.length > 0 || (hasProfileEntry && dispCc != null);
+    Boolean(specs.engine_type) ||
+    Boolean(specs.drivetrain) ||
+    hasPower ||
+    hasTorque ||
+    hasWeight ||
+    specs.features.length > 0 ||
+    (hasProfileEntry && dispCc != null);
   const showHistoryCard =
     Boolean(partnerBadgeHtml) ||
     historyDistance > 0 ||
@@ -2089,47 +2096,79 @@ function buildShowcaseTabHtml(bike, stats) {
     });
   }
 
+  const signatureFeatures = specs.features.filter((tag) => isSignatureFeatureTag(tag));
+  const standardFeatures = specs.features.filter((tag) => !isSignatureFeatureTag(tag));
+  const headerLeftMain = specs.engine_type
+    ? specs.engine_type
+    : dispCc != null
+      ? `${formatNumber(dispCc)}cc クラス`
+      : 'SPECIFICATION';
+  const signatureIconSvg = `<svg class="showcase-sig-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.8 1.5L3.2 9h4.2l-.6 5.5L12.8 7H8.6l.2-5.5z" fill="currentColor"/></svg>`;
+
   const specsCardHtml = showSpecsCard
     ? `
-      <section class="card showcase-card showcase-specs-card">
-        <div class="showcase-card-head">
-          <h4 class="showcase-card-title">スペック & 機構</h4>
+      <section class="card showcase-card showcase-specs-card is-showroom">
+        <div class="showcase-specs-header-band">
+          <div class="showcase-specs-header-left">
+            <span class="showcase-specs-engine-title">${escapeHtml(headerLeftMain)}</span>
+            ${specs.drivetrain ? `<span class="showcase-specs-drivetrain">${escapeHtml(specs.drivetrain)}</span>` : ''}
+          </div>
           ${
             pwrVal != null
-              ? `<span class="showcase-pwr-badge">PWR <strong>${formatNumber(pwrVal, 2)}</strong> <small>kg/PS</small></span>`
+              ? `<span class="showcase-pwr-plate">PWR <strong>${formatNumber(pwrVal, 2)}</strong> <small>kg/PS</small></span>`
               : ''
           }
         </div>
-        ${
-          specsGridItems.length > 0
-            ? `
-          <div class="showcase-specs-grid ${specsGridItems.length === 3 ? 'is-3col' : ''}">
-            ${specsGridItems
-              .map(
-                (it) => `
-                  <div class="showcase-spec-cell">
-                    <span class="showcase-spec-label">${escapeHtml(it.label)}</span>
-                    <div class="showcase-spec-val">${escapeHtml(it.value)} <small>${escapeHtml(it.unit)}</small></div>
-                    ${it.sub ? `<span class="showcase-spec-sub">${escapeHtml(it.sub)}</span>` : ''}
-                  </div>
-                `
-              )
-              .join('')}
-          </div>
-        `
-            : ''
-        }
-        ${
-          specs.features.length > 0
-            ? `
-          <div class="showcase-feature-badges">
-            ${specs.features
-              .map((tag) => `<span class="showcase-feature-tag">${escapeHtml(tag)}</span>`)
-              .join('')}
-          </div>
-        `
-            : ''
-        }
+        <div class="showcase-specs-body">
+          ${
+            signatureFeatures.length > 0
+              ? `
+            <div class="showcase-signature-strip">
+              ${signatureFeatures
+                .map(
+                  (tag) => `
+                    <span class="showcase-signature-plate">
+                      ${signatureIconSvg}
+                      <span class="showcase-signature-text">${escapeHtml(tag)}</span>
+                    </span>
+                  `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+          ${
+            specsGridItems.length > 0
+              ? `
+            <div class="showcase-specs-hairline-grid is-count-${specsGridItems.length}">
+              ${specsGridItems
+                .map(
+                  (it) => `
+                    <div class="showcase-spec-hairline-cell">
+                      <span class="showcase-spec-label">${escapeHtml(it.label)}</span>
+                      <div class="showcase-spec-val">${escapeHtml(it.value)} <small>${escapeHtml(it.unit)}</small></div>
+                      ${it.sub ? `<span class="showcase-spec-sub">${escapeHtml(it.sub)}</span>` : ''}
+                    </div>
+                  `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+          ${
+            standardFeatures.length > 0
+              ? `
+            <div class="showcase-standard-features">
+              ${standardFeatures
+                .map((tag) => `<span class="showcase-standard-tag">${escapeHtml(tag)}</span>`)
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </div>
       </section>
     `
     : '';

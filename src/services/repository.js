@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=74';
+} from '../utils/bikeKnowledge.js?v=75';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -153,6 +153,8 @@ function createInitialDemoData() {
         rental_info: {},
         showcase_profile: {
           specs: {
+            engine_type: '単気筒',
+            drivetrain: 'CVT / AT',
             max_power_ps: 15.6,
             max_power_rpm: 8000,
             max_torque_nm: 15.0,

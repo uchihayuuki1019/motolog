@@ -3,6 +3,8 @@ import {
   BIKE_THEME_COLORS,
   COOLING_TYPES,
   CUSTOM_THEME_FINISH_OPTIONS,
+  SHOWCASE_DRIVETRAIN_PRESETS,
+  SHOWCASE_ENGINE_PRESETS,
   SHOWCASE_FEATURE_PRESETS,
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -20,7 +22,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=74';
+} from '../utils/bikeKnowledge.js?v=75';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -45,7 +47,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=74';
+} from '../utils/fuelCalculator.js?v=75';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6648,6 +6650,16 @@ export class ModalManager {
         <form id="showcase-edit-form" class="form-stack">
           <div class="form-section-box">
             <div class="form-section-title">スペック & 特殊機構</div>
+            <div class="field">
+              <label for="sc-engine-type">気筒数・エンジン形式</label>
+              <input id="sc-engine-type" name="engine_type" type="text" maxlength="30" placeholder="例: 並列4気筒 / 単気筒 / V型2気筒" value="${escapeHtml(profile.specs.engine_type || '')}" />
+              <div class="quick-chip-row is-compact" id="sc-engine-chips"></div>
+            </div>
+            <div class="field">
+              <label for="sc-drivetrain">駆動・ミッション（任意）</label>
+              <input id="sc-drivetrain" name="drivetrain" type="text" maxlength="30" placeholder="例: 6速MT / CVT / シャフト駆動" value="${escapeHtml(profile.specs.drivetrain || '')}" />
+              <div class="quick-chip-row is-compact" id="sc-drivetrain-chips"></div>
+            </div>
             <div class="field-row">
               <div class="field">
                 <label for="sc-disp">排気量 (cc)</label>
@@ -6760,6 +6772,10 @@ export class ModalManager {
       `,
       onMount: (root) => {
         const form = root.querySelector('#showcase-edit-form');
+        const engineInput = root.querySelector('#sc-engine-type');
+        const engineChipsEl = root.querySelector('#sc-engine-chips');
+        const drivetrainInput = root.querySelector('#sc-drivetrain');
+        const drivetrainChipsEl = root.querySelector('#sc-drivetrain-chips');
         const weightInput = root.querySelector('#sc-weight');
         const powerInput = root.querySelector('#sc-power-ps');
         const pwrEl = root.querySelector('#sc-pwr-preview');
@@ -6890,6 +6906,33 @@ export class ModalManager {
           renderParts();
         });
 
+        const renderPresetPicker = (inputEl, boxEl, presets) => {
+          if (!inputEl || !boxEl) return;
+          const cur = inputEl.value.trim();
+          boxEl.innerHTML = presets
+            .map(
+              (val) =>
+                `<button type="button" class="quick-chip showcase-feat-chip ${cur === val ? 'is-active' : ''}" data-sc-preset-val="${escapeHtml(val)}">${cur === val ? '<span class="showcase-feat-check" aria-hidden="true">✓</span>' : ''}${escapeHtml(val)}</button>`
+            )
+            .join('');
+          boxEl.querySelectorAll('[data-sc-preset-val]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const v = btn.getAttribute('data-sc-preset-val');
+              inputEl.value = inputEl.value.trim() === v ? '' : v;
+              renderPresetPicker(inputEl, boxEl, presets);
+            });
+          });
+        };
+
+        engineInput?.addEventListener('input', () =>
+          renderPresetPicker(engineInput, engineChipsEl, SHOWCASE_ENGINE_PRESETS)
+        );
+        drivetrainInput?.addEventListener('input', () =>
+          renderPresetPicker(drivetrainInput, drivetrainChipsEl, SHOWCASE_DRIVETRAIN_PRESETS)
+        );
+        renderPresetPicker(engineInput, engineChipsEl, SHOWCASE_ENGINE_PRESETS);
+        renderPresetPicker(drivetrainInput, drivetrainChipsEl, SHOWCASE_DRIVETRAIN_PRESETS);
+
         weightInput?.addEventListener('input', updatePwrPreview);
         powerInput?.addEventListener('input', updatePwrPreview);
         updatePwrPreview();
@@ -6912,6 +6955,8 @@ export class ModalManager {
           const deliveryVal = !isRental ? String(fd.get('delivery_date') || '').trim() : '';
           const nextProfile = normalizeShowcaseProfile({
             specs: {
+              engine_type: String(fd.get('engine_type') || '').trim(),
+              drivetrain: String(fd.get('drivetrain') || '').trim(),
               displacement_cc: dispVal,
               max_power_ps: toNumOrNull(fd.get('max_power_ps')),
               max_power_rpm: toNumOrNull(fd.get('max_power_rpm')),

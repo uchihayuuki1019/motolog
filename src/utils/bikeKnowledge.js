@@ -493,6 +493,87 @@ function getChroma(hex) {
   return Math.max(r, g, b) - Math.min(r, g, b);
 }
 
+function getRelativeLuminance(hex) {
+  const { r, g, b } = parseHexToRgb(hex);
+  const toLinear = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function getContrastOnWhite(hex) {
+  return 1.05 / (getRelativeLuminance(hex) + 0.05);
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return { h, s, l };
+}
+
+function hslToHex(h, s, l) {
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return rgbToHex(v, v, v);
+  }
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return rgbToHex(
+    hue2rgb(p, q, h + 1 / 3) * 255,
+    hue2rgb(p, q, h) * 255,
+    hue2rgb(p, q, h - 1 / 3) * 255
+  );
+}
+
+/**
+ * 白〜淡い背景上で使用する専用テキスト／細線色（--theme-ink-on-light）を算出
+ * - 色相(H)を保ったまま WCAG コントラスト比 4.8:1 以上（4.5:1 基準＋余裕）になるまで明度を引き締める
+ * - パールホワイト・シルバー等の無彩色明色はスレートグレー(#475569)へ自動補正
+ */
+export function computeInkOnLight(hex) {
+  const norm = normalizeThemeHex(hex, '#334155');
+  if (getChroma(norm) < 20 && getYiq(norm) >= 135) {
+    return '#475569';
+  }
+  if (getContrastOnWhite(norm) >= 4.8) {
+    return norm;
+  }
+  const { r, g, b } = parseHexToRgb(norm);
+  const { h, s, l } = rgbToHsl(r, g, b);
+  let curL = l;
+  let curS = Math.min(0.88, Math.max(s, 0.35));
+  let candidate = norm;
+  for (let i = 0; i < 36; i += 1) {
+    curL = Math.max(0.12, curL - 0.02);
+    candidate = hslToHex(h, curS, curL);
+    if (getContrastOnWhite(candidate) >= 4.8) {
+      return candidate;
+    }
+  }
+  return '#1e293b';
+}
+
 // 車両未設定の旅ログ等に適用するデフォルトのスレートブルーテーマ
 export const SLATE_BLUE_DEFAULT_THEME = {
   theme_preset: null,
@@ -1112,9 +1193,9 @@ export function computeVehicleThemeTokens(bikeOrInput) {
         barBgActive = `linear-gradient(115deg, #94a3b8 0%, #e2e8f0 37.5%, ${deepAccent} 38.5%, ${brightAccent} 74%, ${topSheenAccent} 100%)`;
         barGlow = hexAlpha(brightAccent, 0.58);
       } else if (resolved.preset === 'kawasaki_lime') {
-        barBg = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #2a821e 36.5%, #66cc2a 100%)';
-        barBgActive = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #2a821e 36.5%, #66cc2a 100%)';
-        barGlow = 'rgba(102, 204, 42, 0.46)';
+        barBg = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #1e6b18 36.5%, #3d9916 100%)';
+        barBgActive = 'linear-gradient(115deg, #121a14 0%, #1e2a20 35.5%, #1e6b18 36.5%, #3d9916 100%)';
+        barGlow = 'rgba(86, 189, 34, 0.42)';
       } else {
         const leftMid = mixHex(primary, '#64748b', 0.28);
         barBg = `linear-gradient(115deg, ${primary} 0%, ${leftMid} 34.5%, ${accent} 35.5%, ${activeAccent} 100%)`;
@@ -1330,12 +1411,25 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     getYiq(uiAccent) >= 165 ? mixHex(uiAccent, '#0f172a', 0.34) : uiAccent;
   const summaryTabText = getYiq(summaryTabBg) >= 165 ? '#0f172a' : '#ffffff';
 
+  // 白〜淡い背景上で使う専用高コントラスト色（WCAG 4.5:1 以上保証）
+  const inkOnLightBase =
+    resolved.preset === 'kawasaki_lime'
+      ? '#1e6b18'
+      : computeInkOnLight(uiAccent || cardAccent || primary);
+  const inkOnLight = computeInkOnLight(inkOnLightBase);
+  const inkOnLightSoft = hexAlpha(inkOnLight, 0.09);
+  const inkOnLightBorder = hexAlpha(inkOnLight, 0.28);
+
   return {
     resolved,
     isLightHero,
     finish,
     summaryColor,
     cssVars: {
+      // 白背景専用高コントラスト保護トークン（全プリセット・カスタム色共通）
+      '--theme-ink-on-light': inkOnLight,
+      '--theme-ink-on-light-soft': inkOnLightSoft,
+      '--theme-ink-on-light-border': inkOnLightBorder,
       // サマリー累計コストカード専用（全色共通ダーク構造＋テーマライン）
       '--summary-hero-bg': `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`,
       '--summary-hero-line': summaryHeroLine,
@@ -1356,7 +1450,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--v-bar-bg': barBg,
       '--v-bar-bg-active': barBgActive,
       '--v-bar-glow': barGlow,
-      '--v-subtab-bar': subtabBar || uiAccent,
+      '--v-subtab-bar': subtabBar || inkOnLight,
       '--v-pill-border': pillBorder,
       '--v-pill-border-idle': pillBorderIdle,
       '--v-pill-bg': pillBg,
@@ -2119,13 +2213,62 @@ export function getTrackerMatchingCategories(name = '') {
 }
 
 /**
- * 愛車ショーケース用：特殊機構・特徴タグプリセットおよびカスタムパーツカテゴリ定義
+ * 愛車ショーケース用：エンジン形式・駆動方式・特殊機構プリセットおよびカスタムパーツカテゴリ定義
  */
+export const SHOWCASE_ENGINE_PRESETS = [
+  '単気筒',
+  '並列2気筒',
+  'V型2気筒',
+  '並列3気筒',
+  '並列4気筒',
+  'V型4気筒',
+  '水平対向',
+  '直列6気筒',
+  'V型6気筒',
+  'V型8気筒',
+  'ロータリー',
+  'EV・モーター',
+];
+
+export const SHOWCASE_DRIVETRAIN_PRESETS = [
+  '6速MT',
+  '5速MT',
+  'CVT / AT',
+  'DCT / 自動MT',
+  'チェーン駆動',
+  'シャフト駆動',
+  'ベルト駆動',
+  'FR / MR',
+  'FF',
+  '4WD / AWD',
+];
+
+export const SHOWCASE_SIGNATURE_KEYWORDS = [
+  'スーパーチャージャー',
+  'ターボ',
+  'ツインターボ',
+  'VVA',
+  'VTEC',
+  'クロスプレーン',
+  'デスモドロミック',
+  'ロータリー',
+  'ハイブリッド',
+];
+
+export function isSignatureFeatureTag(tag = '') {
+  const normalized = String(tag || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return SHOWCASE_SIGNATURE_KEYWORDS.some((kw) => normalized.includes(kw.toLowerCase()));
+}
+
 export const SHOWCASE_FEATURE_PRESETS = [
   'スーパーチャージャー',
   'VVA',
   'クロスプレーン',
   'VTEC',
+  'ターボ',
+  'デスモドロミック',
+  'ハイブリッド',
   '倒立フォーク',
   'クイックシフター',
   'ABS',
@@ -2135,8 +2278,6 @@ export const SHOWCASE_FEATURE_PRESETS = [
   'フルLED',
   'スマートキー',
   'クルーズコントロール',
-  'ターボ',
-  'ハイブリッド',
 ];
 
 export const SHOWCASE_PART_CATEGORIES = [
@@ -2191,6 +2332,8 @@ export function normalizeShowcaseProfile(raw) {
 
   return {
     specs: {
+      engine_type: String(specsSrc.engine_type || '').trim().slice(0, 30),
+      drivetrain: String(specsSrc.drivetrain || '').trim().slice(0, 30),
       displacement_cc: cleanNum(specsSrc.displacement_cc),
       max_power_ps: cleanNum(specsSrc.max_power_ps),
       max_power_rpm: cleanNum(specsSrc.max_power_rpm),
@@ -2210,7 +2353,9 @@ export function hasShowcaseProfileData(profile) {
   const p = normalizeShowcaseProfile(profile);
   const s = p.specs;
   return Boolean(
-    s.max_power_ps != null ||
+    s.engine_type ||
+      s.drivetrain ||
+      s.max_power_ps != null ||
       s.max_torque_nm != null ||
       s.weight_kg != null ||
       s.features.length > 0 ||
