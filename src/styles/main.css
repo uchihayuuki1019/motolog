@@ -9701,3 +9701,35 @@ input[type="number"] {
   margin-right: 4px;
   font-weight: 900;
 }
+
+.showcase-tag-section {
+  padding-top: 4px;
+}
+
+.showcase-tag-section.is-standard {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.showcase-tag-sec-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* ① 看板機構・エンジン特性：選択中はダークメタル調＋強めの存在感 */
+.quick-chip.showcase-sig-edit-chip.is-active {
+  background: var(--summary-hero-bg, linear-gradient(135deg, #161d26 0%, #242f3d 100%));
+  border-color: var(--summary-hero-accent, var(--theme-ink-on-light, #3b82f6));
+  color: #ffffff;
+  font-weight: 800;
+  box-shadow: 0 3px 9px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* ② 装備・足回り・特徴：選択中はスッキリしたアウトライン系 */
+.quick-chip.showcase-std-edit-chip.is-active {
+  background: var(--theme-ink-on-light-soft, var(--accent-soft, #eff6ff));
+  border-color: var(--theme-ink-on-light, var(--theme-ui-accent, #2563eb));
+  color: var(--theme-ink-on-light, var(--theme-ui-accent, #2563eb));
+  font-weight: 800;
+}

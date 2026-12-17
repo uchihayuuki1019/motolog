@@ -2261,14 +2261,17 @@ export function isSignatureFeatureTag(tag = '') {
   return SHOWCASE_SIGNATURE_KEYWORDS.some((kw) => normalized.includes(kw.toLowerCase()));
 }
 
-export const SHOWCASE_FEATURE_PRESETS = [
+export const SHOWCASE_SIGNATURE_PRESETS = [
   'スーパーチャージャー',
-  'VVA',
-  'クロスプレーン',
-  'VTEC',
   'ターボ',
+  'VVA',
+  'VTEC',
+  'クロスプレーン',
   'デスモドロミック',
   'ハイブリッド',
+];
+
+export const SHOWCASE_STANDARD_PRESETS = [
   '倒立フォーク',
   'クイックシフター',
   'ABS',
@@ -2278,6 +2281,11 @@ export const SHOWCASE_FEATURE_PRESETS = [
   'フルLED',
   'スマートキー',
   'クルーズコントロール',
+];
+
+export const SHOWCASE_FEATURE_PRESETS = [
+  ...SHOWCASE_SIGNATURE_PRESETS,
+  ...SHOWCASE_STANDARD_PRESETS,
 ];
 
 export const SHOWCASE_PART_CATEGORIES = [
@@ -2305,9 +2313,31 @@ export function normalizeShowcaseProfile(raw) {
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
   };
 
-  const features = Array.isArray(specsSrc.features)
-    ? [...new Set(specsSrc.features.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 16)
-    : [];
+  const cleanTagList = (arr, limit = 16) =>
+    Array.isArray(arr)
+      ? [...new Set(arr.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, limit)
+      : [];
+
+  // 新形式（signature_tags / feature_tags）があればユーザー振り分けを優先
+  // 旧形式（features 単一配列のみ）の場合は従来のキーワード判定で自動振り分けマイグレーション
+  const hasExplicitSplit =
+    Array.isArray(specsSrc.signature_tags) || Array.isArray(specsSrc.feature_tags);
+  let signatureTags = [];
+  let featureTags = [];
+
+  if (hasExplicitSplit) {
+    signatureTags = cleanTagList(specsSrc.signature_tags, 12);
+    const sigSet = new Set(signatureTags);
+    featureTags = cleanTagList(specsSrc.feature_tags, 16).filter((t) => !sigSet.has(t));
+  } else {
+    const legacyFeatures = cleanTagList(specsSrc.features, 20);
+    for (const tag of legacyFeatures) {
+      if (isSignatureFeatureTag(tag)) signatureTags.push(tag);
+      else featureTags.push(tag);
+    }
+  }
+
+  const combinedFeatures = [...new Set([...signatureTags, ...featureTags])];
 
   const customParts = [];
   if (Array.isArray(src.custom_parts)) {
@@ -2340,7 +2370,9 @@ export function normalizeShowcaseProfile(raw) {
       max_torque_nm: cleanNum(specsSrc.max_torque_nm),
       max_torque_rpm: cleanNum(specsSrc.max_torque_rpm),
       weight_kg: cleanNum(specsSrc.weight_kg),
-      features,
+      signature_tags: signatureTags,
+      feature_tags: featureTags,
+      features: combinedFeatures,
     },
     delivery_date: cleanDate(src.delivery_date),
     custom_parts: customParts,
@@ -2358,6 +2390,8 @@ export function hasShowcaseProfileData(profile) {
       s.max_power_ps != null ||
       s.max_torque_nm != null ||
       s.weight_kg != null ||
+      s.signature_tags.length > 0 ||
+      s.feature_tags.length > 0 ||
       s.features.length > 0 ||
       p.delivery_date ||
       p.custom_parts.length > 0 ||

@@ -5,9 +5,10 @@ import {
   CUSTOM_THEME_FINISH_OPTIONS,
   SHOWCASE_DRIVETRAIN_PRESETS,
   SHOWCASE_ENGINE_PRESETS,
-  SHOWCASE_FEATURE_PRESETS,
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
+  SHOWCASE_SIGNATURE_PRESETS,
+  SHOWCASE_STANDARD_PRESETS,
   THEME_FINISH_META,
   THEME_PRESET_CATEGORIES,
   buildInlinePillStyleAttr,
@@ -22,7 +23,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=75';
+} from '../utils/bikeKnowledge.js?v=76';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -47,7 +48,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=75';
+} from '../utils/fuelCalculator.js?v=76';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6630,7 +6631,8 @@ export class ModalManager {
   openBikeShowcaseModal({ bike, candidatePhotos = [], onSave }) {
     const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
     const isRental = bike?.ownership_type === 'rental';
-    const selectedFeatures = new Set(profile.specs.features || []);
+    const selectedSignatures = new Set(profile.specs.signature_tags || []);
+    const selectedFeatures = new Set(profile.specs.feature_tags || []);
     let parts = (profile.custom_parts || []).map((p) => ({ ...p }));
     let pinnedIds = [...(profile.showcase_photo_ids || [])].slice(0, 6);
     const initialDisp = profile.specs.displacement_cc ?? bike?.displacement_cc ?? '';
@@ -6692,11 +6694,20 @@ export class ModalManager {
             </div>
             <div class="showcase-pwr-preview" id="sc-pwr-preview" hidden></div>
 
-            <div class="field">
-              <label>特殊機構・特徴タグ</label>
+            <div class="field showcase-tag-section is-signature">
+              <label>看板機構・エンジン特性 <small class="showcase-tag-sec-note">（大きく強調表示）</small></label>
+              <div class="quick-chip-row is-compact" id="sc-signature-chips"></div>
+              <div class="showcase-inline-add-row">
+                <input type="text" id="sc-signature-custom-input" maxlength="24" placeholder="看板機構を追加（例: V.A.C.S / eSP+ / ShiftCam）" />
+                <button type="button" class="btn btn-outline btn-sm" id="sc-signature-add-btn">＋ 追加</button>
+              </div>
+            </div>
+
+            <div class="field showcase-tag-section is-standard">
+              <label>装備・足回り・特徴 <small class="showcase-tag-sec-note">（通常表示）</small></label>
               <div class="quick-chip-row is-compact" id="sc-feature-chips"></div>
               <div class="showcase-inline-add-row">
-                <input type="text" id="sc-feature-custom-input" maxlength="24" placeholder="自由タグを追加（例: カーボンカウル）" />
+                <input type="text" id="sc-feature-custom-input" maxlength="24" placeholder="装備・特徴を追加（例: カーボンカウル / ドラレコ）" />
                 <button type="button" class="btn btn-outline btn-sm" id="sc-feature-add-btn">＋ 追加</button>
               </div>
             </div>
@@ -6779,6 +6790,9 @@ export class ModalManager {
         const weightInput = root.querySelector('#sc-weight');
         const powerInput = root.querySelector('#sc-power-ps');
         const pwrEl = root.querySelector('#sc-pwr-preview');
+        const signatureChipsEl = root.querySelector('#sc-signature-chips');
+        const customSignatureInput = root.querySelector('#sc-signature-custom-input');
+        const customSignatureBtn = root.querySelector('#sc-signature-add-btn');
         const featureChipsEl = root.querySelector('#sc-feature-chips');
         const customFeatureInput = root.querySelector('#sc-feature-custom-input');
         const customFeatureBtn = root.querySelector('#sc-feature-add-btn');
@@ -6805,19 +6819,51 @@ export class ModalManager {
           }
         };
 
+        const renderSignatures = () => {
+          if (!signatureChipsEl) return;
+          const merged = [...new Set([...SHOWCASE_SIGNATURE_PRESETS, ...selectedSignatures])];
+          signatureChipsEl.innerHTML = merged
+            .map((tag) => {
+              const isOn = selectedSignatures.has(tag);
+              return `<button type="button" class="quick-chip showcase-sig-edit-chip ${isOn ? 'is-active' : ''}" data-sc-sig="${escapeHtml(tag)}">${isOn ? '<span class="showcase-feat-check" aria-hidden="true">✓</span>' : ''}${escapeHtml(tag)}</button>`;
+            })
+            .join('');
+          signatureChipsEl.querySelectorAll('[data-sc-sig]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const tag = btn.getAttribute('data-sc-sig');
+              if (selectedSignatures.has(tag)) {
+                selectedSignatures.delete(tag);
+              } else if (selectedSignatures.size < 12) {
+                // 重複登録防止：通常装備側に同じタグがあれば外して看板機構へ昇格
+                selectedFeatures.delete(tag);
+                selectedSignatures.add(tag);
+              }
+              renderSignatures();
+              renderFeatures();
+            });
+          });
+        };
+
         const renderFeatures = () => {
-          const merged = [...new Set([...SHOWCASE_FEATURE_PRESETS, ...selectedFeatures])];
+          if (!featureChipsEl) return;
+          const merged = [...new Set([...SHOWCASE_STANDARD_PRESETS, ...selectedFeatures])];
           featureChipsEl.innerHTML = merged
             .map((tag) => {
               const isOn = selectedFeatures.has(tag);
-              return `<button type="button" class="quick-chip showcase-feat-chip ${isOn ? 'is-active' : ''}" data-sc-feat="${escapeHtml(tag)}">${isOn ? '<span class="showcase-feat-check" aria-hidden="true">✓</span>' : ''}${escapeHtml(tag)}</button>`;
+              return `<button type="button" class="quick-chip showcase-std-edit-chip ${isOn ? 'is-active' : ''}" data-sc-feat="${escapeHtml(tag)}">${isOn ? '<span class="showcase-feat-check" aria-hidden="true">✓</span>' : ''}${escapeHtml(tag)}</button>`;
             })
             .join('');
           featureChipsEl.querySelectorAll('[data-sc-feat]').forEach((btn) => {
             btn.addEventListener('click', () => {
               const tag = btn.getAttribute('data-sc-feat');
-              if (selectedFeatures.has(tag)) selectedFeatures.delete(tag);
-              else if (selectedFeatures.size < 16) selectedFeatures.add(tag);
+              if (selectedFeatures.has(tag)) {
+                selectedFeatures.delete(tag);
+              } else if (selectedFeatures.size < 16) {
+                // 重複登録防止：看板機構側に同じタグがあれば外して通常装備へ移動
+                selectedSignatures.delete(tag);
+                selectedFeatures.add(tag);
+              }
+              renderSignatures();
               renderFeatures();
             });
           });
@@ -6882,11 +6928,27 @@ export class ModalManager {
           });
         };
 
+        customSignatureBtn?.addEventListener('click', () => {
+          const val = String(customSignatureInput?.value || '').trim().slice(0, 24);
+          if (!val) return;
+          if (selectedSignatures.size < 12) {
+            selectedFeatures.delete(val);
+            selectedSignatures.add(val);
+          }
+          customSignatureInput.value = '';
+          renderSignatures();
+          renderFeatures();
+        });
+
         customFeatureBtn?.addEventListener('click', () => {
           const val = String(customFeatureInput?.value || '').trim().slice(0, 24);
           if (!val) return;
-          if (selectedFeatures.size < 16) selectedFeatures.add(val);
+          if (selectedFeatures.size < 16) {
+            selectedSignatures.delete(val);
+            selectedFeatures.add(val);
+          }
           customFeatureInput.value = '';
+          renderSignatures();
           renderFeatures();
         });
 
@@ -6936,6 +6998,7 @@ export class ModalManager {
         weightInput?.addEventListener('input', updatePwrPreview);
         powerInput?.addEventListener('input', updatePwrPreview);
         updatePwrPreview();
+        renderSignatures();
         renderFeatures();
         renderParts();
         renderPhotoPicker();
@@ -6963,7 +7026,9 @@ export class ModalManager {
               max_torque_nm: toNumOrNull(fd.get('max_torque_nm')),
               max_torque_rpm: toNumOrNull(fd.get('max_torque_rpm')),
               weight_kg: toNumOrNull(fd.get('weight_kg')),
-              features: Array.from(selectedFeatures),
+              signature_tags: Array.from(selectedSignatures),
+              feature_tags: Array.from(selectedFeatures),
+              features: [...selectedSignatures, ...selectedFeatures],
             },
             delivery_date: deliveryVal,
             custom_parts: parts,
