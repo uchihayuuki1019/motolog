@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=71';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=71';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=72';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=72';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=71';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=71';
+} from './services/offlineStore.js?v=72';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=72';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=71';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=71';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=71';
-import { ModalManager } from './ui/modals.js?v=71';
+} from './services/supabaseClient.js?v=72';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=72';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=72';
+import { ModalManager } from './ui/modals.js?v=72';
 import {
   SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
@@ -31,7 +31,7 @@ import {
   getThemeColorMeta,
   getVehicleSummaryChartColor,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=71';
+} from './utils/bikeKnowledge.js?v=72';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -52,7 +52,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=71';
+} from './utils/currency.js?v=72';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -66,8 +66,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=71';
-import { compressImageFile } from './utils/imageCompressor.js?v=71';
+} from './utils/fuelCalculator.js?v=72';
+import { compressImageFile } from './utils/imageCompressor.js?v=72';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1494,7 +1494,7 @@ function renderMainApp() {
       if (!state.activeTripAlbumView) {
         showFab = true;
         fabLabel =
-          state.activeTripDetailTab === 'cost' ? '＋ 割り勘をする' : '＋ 写真・スポット';
+          state.activeTripDetailTab === 'cost' ? '＋ 費用を追加' : '＋ 写真・スポット';
       }
     } else if (getGarageBikes().length > 0) {
       showFab = true;
