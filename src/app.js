@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=70';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=70';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=71';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=71';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=70';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=70';
+} from './services/offlineStore.js?v=71';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=71';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=70';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=70';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=70';
-import { ModalManager } from './ui/modals.js?v=70';
+} from './services/supabaseClient.js?v=71';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=71';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=71';
+import { ModalManager } from './ui/modals.js?v=71';
 import {
   SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
@@ -31,7 +31,7 @@ import {
   getThemeColorMeta,
   getVehicleSummaryChartColor,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=70';
+} from './utils/bikeKnowledge.js?v=71';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -52,7 +52,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=70';
+} from './utils/currency.js?v=71';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -66,8 +66,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=70';
-import { compressImageFile } from './utils/imageCompressor.js?v=70';
+} from './utils/fuelCalculator.js?v=71';
+import { compressImageFile } from './utils/imageCompressor.js?v=71';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1494,7 +1494,7 @@ function renderMainApp() {
       if (!state.activeTripAlbumView) {
         showFab = true;
         fabLabel =
-          state.activeTripDetailTab === 'cost' ? '＋ 高速・駐車追加' : '＋ 写真・スポット';
+          state.activeTripDetailTab === 'cost' ? '＋ 割り勘をする' : '＋ 写真・スポット';
       }
     } else if (getGarageBikes().length > 0) {
       showFab = true;
@@ -4594,7 +4594,7 @@ function buildTripDetailViewHtml(trip) {
       return `
         <section class="card trip-split-solo-card">
           <div class="trip-split-solo-head">
-            <h3 class="trip-split-solo-title">割り勘・精算（ワリカ風）</h3>
+            <h3 class="trip-split-solo-title">割り勘・精算</h3>
             <p class="trip-split-solo-desc">旅メンバーを名前だけで追加すると、最小回数の送金で済む精算リストを自動計算します。アプリ未登録の相手も追加できます。</p>
           </div>
           <form class="trip-split-add-form" data-trip-split-add-form>
