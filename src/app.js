@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=66';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=66';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=67';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=67';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=66';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=66';
+} from './services/offlineStore.js?v=67';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=67';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=66';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=66';
-import { PhotoLightbox } from './ui/lightbox.js?v=66';
-import { ModalManager } from './ui/modals.js?v=66';
+} from './services/supabaseClient.js?v=67';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=67';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=67';
+import { ModalManager } from './ui/modals.js?v=67';
 import {
   SLATE_BLUE_DEFAULT_THEME,
   buildInlinePillStyleAttr,
@@ -30,7 +30,7 @@ import {
   getThemeColorMeta,
   getVehicleSummaryChartColor,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=66';
+} from './utils/bikeKnowledge.js?v=67';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -51,7 +51,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=66';
+} from './utils/currency.js?v=67';
 import {
   buildOdoCandidatesForBike,
   calculateBikeStats,
@@ -59,8 +59,8 @@ import {
   calculateTripStats,
   getSpotPhotoPaths,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=66';
-import { compressImageFile } from './utils/imageCompressor.js?v=66';
+} from './utils/fuelCalculator.js?v=67';
+import { compressImageFile } from './utils/imageCompressor.js?v=67';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -8509,6 +8509,7 @@ function installNumberInputGuards() {
 async function bootstrap() {
   applyVehiclePillStyle(state.vehiclePillStyle);
   installNumberInputGuards();
+  bindLongPressPhotoPreview(lightbox);
   registerServiceWorker();
 
   // Supabase メール認証リダイレクト時のエラーパラメータを検知

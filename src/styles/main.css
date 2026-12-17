@@ -5005,7 +5005,7 @@ input[type="number"] {
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 120;
   background: rgba(2, 6, 23, 0.96);
   color: #ffffff;
   flex-direction: column;
@@ -5059,8 +5059,9 @@ input[type="number"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
+  touch-action: none;
   padding: 10px;
 }
 
@@ -5071,6 +5072,7 @@ input[type="number"] {
   max-width: 100%;
   max-height: 100%;
   will-change: transform;
+  touch-action: none;
 }
 
 .lightbox-img-wrap.is-snapping-back {
@@ -5086,13 +5088,22 @@ input[type="number"] {
   max-height: 78dvh;
   object-fit: contain;
   border-radius: 6px;
-  transition: transform 0.2s ease;
-  cursor: zoom-in;
+  transform-origin: center center;
+  will-change: transform;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
 }
 
-.lightbox-img.is-zoomed {
-  transform: scale(1.85);
-  cursor: zoom-out;
+.lightbox-img.is-pinch-animating {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lightbox-overlay.is-zoomed-in .lightbox-nav {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .lightbox-nav {
@@ -7997,4 +8008,49 @@ input[type="number"] {
   color: var(--text-main);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ==========================================================================
+   写真サムネイル長押し拡大プレビュー：コンテキストメニュー・選択抑止
+   ========================================================================== */
+.trip-cover-timeline-thumb,
+.photo-preview-card,
+.spot-photo-preview-card,
+.spot-multi-preview-item,
+.photo-thumb-btn,
+.trip-album-tile,
+.trip-album-full-tile,
+.trip-spot-photo-btn,
+[data-longpress-preview] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.trip-cover-timeline-thumb img,
+.photo-preview-card img,
+.spot-photo-preview-card img,
+.spot-multi-preview-item img,
+.photo-thumb-btn img,
+.trip-album-tile img,
+.trip-album-full-tile img,
+.trip-spot-photo-btn img,
+[data-longpress-preview] img {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.trip-cover-timeline-thumb.is-longpressing,
+.photo-preview-card.is-longpressing,
+.spot-photo-preview-card.is-longpressing,
+.spot-multi-preview-item.is-longpressing,
+.photo-thumb-btn.is-longpressing,
+.trip-album-tile.is-longpressing,
+.trip-album-full-tile.is-longpressing,
+.trip-spot-photo-btn.is-longpressing,
+[data-longpress-preview].is-longpressing {
+  transform: scale(0.96);
+  transition: transform 0.14s ease;
 }

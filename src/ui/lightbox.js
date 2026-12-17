@@ -2,16 +2,23 @@ import { escapeHtml } from '../utils/currency.js';
 
 /**
  * フルスクリーン写真拡大ビューア（ライトボックス）
- * タップ拡大・前後切替・スワイプ対応
+ * 2本指ピンチズーム（1.0x〜4.0x）・拡大時パン移動・前後切替・下スワイプ閉じ対応
+ * ※シングルタップ／ダブルタップによる拡大は廃止
  */
+const MIN_SCALE = 1;
+const MAX_SCALE = 4;
+
 export class PhotoLightbox {
   constructor() {
     this.el = null;
     this.photos = [];
     this.index = 0;
-    this.zoomed = false;
+    this.scale = 1;
+    this.panX = 0;
+    this.panY = 0;
     this.touchStartX = 0;
     this.touchStartY = 0;
+    this._lastGestureEndAt = 0;
     this._onKeyDown = this._handleKeyDown.bind(this);
   }
 
@@ -28,7 +35,9 @@ export class PhotoLightbox {
     this.photos = photos;
     this.index = Math.max(0, Math.min(startIndex, photos.length - 1));
     this.caption = caption;
-    this.zoomed = false;
+    this.scale = 1;
+    this.panX = 0;
+    this.panY = 0;
 
     if (!this.el) {
       this._createEl();
@@ -36,6 +45,7 @@ export class PhotoLightbox {
 
     this._resetSwipeVisuals();
     this._render();
+    this._applyTransform(false);
     this.el.classList.add('is-open');
     this._syncBodyScrollLock();
     document.addEventListener('keydown', this._onKeyDown);
@@ -44,10 +54,10 @@ export class PhotoLightbox {
   close() {
     if (!this.el) return;
     this._resetSwipeVisuals();
+    this._resetZoom(false);
     this.el.classList.remove('is-open');
     this._syncBodyScrollLock();
     document.removeEventListener('keydown', this._onKeyDown);
-    this.zoomed = false;
   }
 
   _resetSwipeVisuals() {
@@ -62,6 +72,48 @@ export class PhotoLightbox {
     }
   }
 
+  _resetZoom(animate = false) {
+    this.scale = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this._applyTransform(animate);
+  }
+
+  _clampPan(scale, panX, panY) {
+    if (!this.el || scale <= 1.001) {
+      return { x: 0, y: 0 };
+    }
+    const stage = this.el.querySelector('.lightbox-stage');
+    const img = this.el.querySelector('.lightbox-img');
+    if (!stage || !img) {
+      return { x: panX, y: panY };
+    }
+    const stageW = stage.clientWidth || window.innerWidth;
+    const stageH = stage.clientHeight || window.innerHeight;
+    const baseW = img.offsetWidth || stageW;
+    const baseH = img.offsetHeight || stageH;
+    const maxX = Math.max(0, (baseW * scale - stageW) / 2);
+    const maxY = Math.max(0, (baseH * scale - stageH) / 2);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, panX)),
+      y: Math.max(-maxY, Math.min(maxY, panY)),
+    };
+  }
+
+  _applyTransform(animate = false) {
+    if (!this.el) return;
+    const img = this.el.querySelector('.lightbox-img');
+    if (!img) return;
+    img.classList.toggle('is-pinch-animating', animate);
+    if (this.scale <= 1.001) {
+      img.style.transform = '';
+      this.el.classList.remove('is-zoomed-in');
+    } else {
+      img.style.transform = `translate3d(${this.panX.toFixed(2)}px, ${this.panY.toFixed(2)}px, 0) scale(${this.scale.toFixed(4)})`;
+      this.el.classList.add('is-zoomed-in');
+    }
+  }
+
   _createEl() {
     const el = document.createElement('div');
     el.className = 'lightbox-overlay';
@@ -72,14 +124,13 @@ export class PhotoLightbox {
       <div class="lightbox-topbar">
         <span class="lightbox-counter">1 / 1</span>
         <div class="lightbox-actions">
-          <button type="button" class="lightbox-btn" data-action="zoom" aria-label="拡大切替">拡大</button>
           <button type="button" class="lightbox-btn lightbox-close" data-action="close" aria-label="閉じる">✕</button>
         </div>
       </div>
       <div class="lightbox-stage">
         <button type="button" class="lightbox-nav prev" data-action="prev" aria-label="前の写真">‹</button>
         <div class="lightbox-img-wrap">
-          <img class="lightbox-img" src="" alt="拡大写真" />
+          <img class="lightbox-img" src="" alt="拡大写真" draggable="false" />
         </div>
         <button type="button" class="lightbox-nav next" data-action="next" aria-label="次の写真">›</button>
       </div>
@@ -93,26 +144,81 @@ export class PhotoLightbox {
         if (action === 'close') this.close();
         if (action === 'prev') this._step(-1);
         if (action === 'next') this._step(1);
-        if (action === 'zoom') this._toggleZoom();
         return;
       }
-      if (e.target === el || e.target.classList.contains('lightbox-stage')) {
+      if (performance.now() - this._lastGestureEndAt < 260) {
+        return;
+      }
+      if (
+        e.target === el ||
+        e.target.classList.contains('lightbox-stage') ||
+        e.target.classList.contains('lightbox-img-wrap')
+      ) {
         this.close();
       }
     });
 
     const img = el.querySelector('.lightbox-img');
+    // シングルタップ・ダブルタップによるズーム切替は完全無効（背景閉じ誤爆のみ抑止）
     img.addEventListener('click', (e) => {
       e.stopPropagation();
-      this._toggleZoom();
+    });
+    img.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    img.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
     });
 
     const stage = el.querySelector('.lightbox-stage');
     const imgWrap = el.querySelector('.lightbox-img-wrap');
-    let gesture = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical'
+    let gesture = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical' | 'pinch' | 'pan'
     let dragOriginY = 0;
     let currentDy = 0;
     let samples = [];
+
+    // ピンチ・パン用状態
+    let pinchStartDist = 1;
+    let pinchStartScale = 1;
+    let pinchStartPanX = 0;
+    let pinchStartPanY = 0;
+    let pinchStartMidX = 0;
+    let pinchStartMidY = 0;
+    let panOriginX = 0;
+    let panOriginY = 0;
+    let panStartX = 0;
+    let panStartY = 0;
+
+    const getStageCenter = () => {
+      const rect = stage.getBoundingClientRect();
+      return {
+        cx: rect.left + rect.width / 2,
+        cy: rect.top + rect.height / 2,
+      };
+    };
+
+    const startPinch = (t1, t2) => {
+      if (gesture === 'vertical') {
+        this._resetSwipeVisuals();
+      }
+      const { cx, cy } = getStageCenter();
+      pinchStartDist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      pinchStartScale = this.scale;
+      pinchStartPanX = this.panX;
+      pinchStartPanY = this.panY;
+      pinchStartMidX = (t1.clientX + t2.clientX) / 2 - cx;
+      pinchStartMidY = (t1.clientY + t2.clientY) / 2 - cy;
+      gesture = 'pinch';
+    };
+
+    const startPan = (clientX, clientY) => {
+      panOriginX = clientX;
+      panOriginY = clientY;
+      panStartX = this.panX;
+      panStartY = this.panY;
+      gesture = 'pan';
+    };
 
     const recordSample = (y) => {
       const now = performance.now();
@@ -138,24 +244,72 @@ export class PhotoLightbox {
     stage.addEventListener(
       'touchstart',
       (e) => {
-        if (this.zoomed || e.touches.length !== 1) {
-          gesture = 'idle';
+        if (e.touches.length === 2) {
+          if (e.cancelable) e.preventDefault();
+          startPinch(e.touches[0], e.touches[1]);
           return;
         }
-        this.touchStartX = e.touches[0].clientX;
-        this.touchStartY = e.touches[0].clientY;
-        gesture = 'pending';
-        currentDy = 0;
-        samples = [];
+        if (e.touches.length === 1) {
+          const touch = e.touches[0];
+          if (this.scale > 1.02) {
+            startPan(touch.clientX, touch.clientY);
+            return;
+          }
+          this.touchStartX = touch.clientX;
+          this.touchStartY = touch.clientY;
+          gesture = 'pending';
+          currentDy = 0;
+          samples = [];
+        } else {
+          gesture = 'idle';
+        }
       },
-      { passive: true }
+      { passive: false }
     );
 
     stage.addEventListener(
       'touchmove',
       (e) => {
-        if (this.zoomed || e.touches.length !== 1) return;
+        if (e.touches.length === 2) {
+          if (e.cancelable) e.preventDefault();
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          if (gesture !== 'pinch') {
+            startPinch(t1, t2);
+            return;
+          }
+          const { cx, cy } = getStageCenter();
+          const dist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+          const midX = (t1.clientX + t2.clientX) / 2 - cx;
+          const midY = (t1.clientY + t2.clientY) / 2 - cy;
+          const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, pinchStartScale * (dist / pinchStartDist)));
+          const ratio = nextScale / pinchStartScale;
+          const rawPanX = midX - (pinchStartMidX - pinchStartPanX) * ratio;
+          const rawPanY = midY - (pinchStartMidY - pinchStartPanY) * ratio;
+          const clamped = this._clampPan(nextScale, rawPanX, rawPanY);
+          this.scale = nextScale;
+          this.panX = clamped.x;
+          this.panY = clamped.y;
+          this._applyTransform(false);
+          return;
+        }
+
+        if (e.touches.length !== 1) return;
         const touch = e.touches[0];
+
+        if (gesture === 'pan' && this.scale > 1.02) {
+          if (e.cancelable) e.preventDefault();
+          const rawPanX = panStartX + (touch.clientX - panOriginX);
+          const rawPanY = panStartY + (touch.clientY - panOriginY);
+          const clamped = this._clampPan(this.scale, rawPanX, rawPanY);
+          this.panX = clamped.x;
+          this.panY = clamped.y;
+          this._applyTransform(false);
+          return;
+        }
+
+        if (this.scale > 1.02) return;
+
         const dx = touch.clientX - this.touchStartX;
         const dy = touch.clientY - this.touchStartY;
 
@@ -188,7 +342,42 @@ export class PhotoLightbox {
     );
 
     const endLightboxTouch = (e, cancelled = false) => {
-      if (this.zoomed) {
+      if (gesture === 'pinch') {
+        this._lastGestureEndAt = performance.now();
+        if (!cancelled && e.touches.length === 1 && this.scale > 1.02) {
+          // 2本指→1本指へスムーズにパン移動へ移行
+          startPan(e.touches[0].clientX, e.touches[0].clientY);
+          return;
+        }
+        if (this.scale <= 1.03) {
+          this._resetZoom(true);
+        } else {
+          const clamped = this._clampPan(this.scale, this.panX, this.panY);
+          this.panX = clamped.x;
+          this.panY = clamped.y;
+          this._applyTransform(true);
+        }
+        gesture = 'idle';
+        return;
+      }
+
+      if (gesture === 'pan') {
+        this._lastGestureEndAt = performance.now();
+        if (e.touches.length === 0) {
+          if (this.scale <= 1.03) {
+            this._resetZoom(true);
+          } else {
+            const clamped = this._clampPan(this.scale, this.panX, this.panY);
+            this.panX = clamped.x;
+            this.panY = clamped.y;
+            this._applyTransform(true);
+          }
+          gesture = 'idle';
+        }
+        return;
+      }
+
+      if (this.scale > 1.02) {
         gesture = 'idle';
         return;
       }
@@ -200,6 +389,7 @@ export class PhotoLightbox {
         currentDy = 0;
         samples = [];
         el.classList.remove('is-dragging');
+        this._lastGestureEndAt = performance.now();
 
         if (!cancelled && (dy >= 85 || (dy >= 36 && velocity >= 0.45))) {
           imgWrap.classList.add('is-dismissing');
@@ -231,6 +421,57 @@ export class PhotoLightbox {
     stage.addEventListener('touchend', (e) => endLightboxTouch(e, false), { passive: true });
     stage.addEventListener('touchcancel', (e) => endLightboxTouch(e, true), { passive: true });
 
+    // PC トラックパッドの2本指ピンチ（ctrlKey + wheel）および拡大時マウスパン対応
+    stage.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.008);
+        const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, this.scale * factor));
+        if (nextScale <= 1.02) {
+          this._resetZoom(false);
+          return;
+        }
+        const { cx, cy } = getStageCenter();
+        const cursorX = e.clientX - cx;
+        const cursorY = e.clientY - cy;
+        const ratio = nextScale / this.scale;
+        const rawPanX = cursorX - (cursorX - this.panX) * ratio;
+        const rawPanY = cursorY - (cursorY - this.panY) * ratio;
+        const clamped = this._clampPan(nextScale, rawPanX, rawPanY);
+        this.scale = nextScale;
+        this.panX = clamped.x;
+        this.panY = clamped.y;
+        this._applyTransform(false);
+      },
+      { passive: false }
+    );
+
+    let mousePanning = false;
+    stage.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || this.scale <= 1.02) return;
+      if (e.target.closest('[data-action]')) return;
+      e.preventDefault();
+      mousePanning = true;
+      startPan(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!mousePanning || this.scale <= 1.02) return;
+      const rawPanX = panStartX + (e.clientX - panOriginX);
+      const rawPanY = panStartY + (e.clientY - panOriginY);
+      const clamped = this._clampPan(this.scale, rawPanX, rawPanY);
+      this.panX = clamped.x;
+      this.panY = clamped.y;
+      this._applyTransform(false);
+    });
+    window.addEventListener('mouseup', () => {
+      if (!mousePanning) return;
+      mousePanning = false;
+      this._lastGestureEndAt = performance.now();
+      gesture = 'idle';
+    });
+
     document.body.appendChild(el);
     this.el = el;
   }
@@ -238,18 +479,8 @@ export class PhotoLightbox {
   _step(delta) {
     if (this.photos.length <= 1) return;
     this.index = (this.index + delta + this.photos.length) % this.photos.length;
-    this.zoomed = false;
+    this._resetZoom(false);
     this._render();
-  }
-
-  _toggleZoom() {
-    this.zoomed = !this.zoomed;
-    const img = this.el.querySelector('.lightbox-img');
-    const zoomBtn = this.el.querySelector('[data-action="zoom"]');
-    img.classList.toggle('is-zoomed', this.zoomed);
-    if (zoomBtn) {
-      zoomBtn.textContent = this.zoomed ? '標準' : '拡大';
-    }
   }
 
   _render() {
@@ -259,12 +490,10 @@ export class PhotoLightbox {
     const captionEl = this.el.querySelector('.lightbox-caption');
     const prevBtn = this.el.querySelector('.lightbox-nav.prev');
     const nextBtn = this.el.querySelector('.lightbox-nav.next');
-    const zoomBtn = this.el.querySelector('[data-action="zoom"]');
 
     img.src = url;
-    img.classList.toggle('is-zoomed', this.zoomed);
+    this._applyTransform(false);
     counter.textContent = `${this.index + 1} / ${this.photos.length}`;
-    if (zoomBtn) zoomBtn.textContent = this.zoomed ? '標準' : '拡大';
 
     const showNav = this.photos.length > 1;
     prevBtn.style.display = showNav ? 'flex' : 'none';
@@ -279,4 +508,232 @@ export class PhotoLightbox {
     if (e.key === 'ArrowLeft') this._step(-1);
     if (e.key === 'ArrowRight') this._step(1);
   }
+}
+
+/**
+ * アプリ内の写真サムネイル要素に対する「長押し（450ms）拡大プレビュー」を一元バインドする。
+ * - 10px以上の指移動（スクロール）や450ms未満の離しではキャンセルし通常操作を通す
+ * - 発動直後の click / contextmenu をブロックし背後の選択・解除を誤発火させない
+ */
+const LONG_PRESS_DURATION_MS = 450;
+const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
+
+const LONG_PRESS_THUMB_SELECTOR = [
+  '.trip-cover-timeline-thumb',
+  '.photo-preview-card',
+  '.spot-photo-preview-card',
+  '.spot-multi-preview-item',
+  '.photo-thumb-btn',
+  '.trip-album-tile',
+  '.trip-album-full-tile',
+  '.trip-spot-photo-btn',
+  '[data-longpress-preview]',
+].join(', ');
+
+const LONG_PRESS_GROUP_SELECTOR = [
+  '.trip-cover-timeline-strip',
+  '.photo-preview-list',
+  '.spot-multi-preview-grid',
+  '.photo-thumb-grid',
+  '.trip-album-grid',
+  '.trip-album-full-grid',
+  '.trip-spot-photo-grid',
+].join(', ');
+
+let longPressBound = false;
+
+export function bindLongPressPhotoPreview(lightbox) {
+  if (longPressBound || !lightbox) return;
+  longPressBound = true;
+
+  let timerId = null;
+  let activeThumb = null;
+  let activePointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let triggered = false;
+  let suppressClickUntil = 0;
+
+  const extractThumbSrc = (thumb) => {
+    if (!thumb) return '';
+    const dataUrl = thumb.getAttribute('data-photo-url') || thumb.getAttribute('data-longpress-preview');
+    if (dataUrl && dataUrl !== '1' && dataUrl !== 'true') return dataUrl;
+    const img = thumb.tagName === 'IMG' ? thumb : thumb.querySelector('img');
+    return img?.currentSrc || img?.getAttribute('src') || '';
+  };
+
+  const extractThumbCaption = (thumb) => {
+    if (!thumb) return '';
+    const explicit = thumb.getAttribute('data-caption') || thumb.getAttribute('title');
+    if (explicit) return explicit;
+    const img = thumb.tagName === 'IMG' ? thumb : thumb.querySelector('img');
+    return img?.getAttribute('alt') || '';
+  };
+
+  const clearLongPress = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (activeThumb) {
+      activeThumb.classList.remove('is-longpressing');
+    }
+    activeThumb = null;
+    activePointerId = null;
+  };
+
+  const triggerPreview = (thumb) => {
+    const targetSrc = extractThumbSrc(thumb);
+    if (!targetSrc) return;
+
+    let urls = [targetSrc];
+    let startIndex = 0;
+
+    const group = thumb.closest(LONG_PRESS_GROUP_SELECTOR);
+    if (group) {
+      const siblings = [...group.querySelectorAll(LONG_PRESS_THUMB_SELECTOR)];
+      const collected = [];
+      siblings.forEach((el) => {
+        const src = extractThumbSrc(el);
+        if (!src) return;
+        if (el === thumb) startIndex = collected.length;
+        collected.push(src);
+      });
+      if (collected.length) {
+        urls = collected;
+      }
+    }
+
+    triggered = true;
+    suppressClickUntil = Date.now() + 700;
+    clearLongPress();
+
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(12);
+      }
+    } catch {
+      // ignore
+    }
+
+    lightbox.open(urls, startIndex, extractThumbCaption(thumb));
+  };
+
+  const findTargetThumb = (target) => {
+    if (!target || !(target instanceof Element)) return null;
+    if (target.closest('.lightbox-overlay')) return null;
+    if (target.closest('.photo-remove-btn, .cover-remove-btn, input, textarea, select')) return null;
+    const thumb = target.closest(LONG_PRESS_THUMB_SELECTOR);
+    if (!thumb) return null;
+    return extractThumbSrc(thumb) ? thumb : null;
+  };
+
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!e.isPrimary) {
+        clearLongPress();
+        return;
+      }
+      const thumb = findTargetThumb(e.target);
+      if (!thumb) return;
+
+      clearLongPress();
+      triggered = false;
+      activeThumb = thumb;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      thumb.classList.add('is-longpressing');
+
+      timerId = setTimeout(() => {
+        timerId = null;
+        if (!activeThumb) return;
+        triggerPreview(activeThumb);
+      }, LONG_PRESS_DURATION_MS);
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (timerId === null || e.pointerId !== activePointerId) return;
+      const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+      if (dist >= LONG_PRESS_MOVE_THRESHOLD_PX) {
+        clearLongPress();
+      }
+    },
+    { passive: true }
+  );
+
+  // iOS Safari でのスクロール・マルチタッチ開始時に確実に長押しをキャンセル
+  document.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length > 1) {
+        clearLongPress();
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (timerId === null) return;
+      if (e.touches.length !== 1) {
+        clearLongPress();
+        return;
+      }
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) >= LONG_PRESS_MOVE_THRESHOLD_PX) {
+        clearLongPress();
+      }
+    },
+    { passive: true }
+  );
+
+  const finishPointer = () => {
+    clearLongPress();
+  };
+
+  document.addEventListener('pointerup', finishPointer, { passive: true });
+  document.addEventListener('pointercancel', finishPointer, { passive: true });
+  document.addEventListener(
+    'touchend',
+    (e) => {
+      if (triggered && Date.now() < suppressClickUntil) {
+        if (e.cancelable) e.preventDefault();
+        triggered = false;
+      }
+      clearLongPress();
+    },
+    { passive: false }
+  );
+  document.addEventListener('touchcancel', finishPointer, { passive: true });
+  document.addEventListener('scroll', finishPointer, { capture: true, passive: true });
+
+  // 長押しプレビュー発動直後の click（背後サムネイルの選択・解除）をキャプチャ段階で確実にブロック
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        suppressClickUntil = 0;
+        triggered = false;
+      }
+    },
+    true
+  );
+
+  // スマホブラウザ標準の長押しコンテキストメニューを抑止
+  document.addEventListener('contextmenu', (e) => {
+    if (findTargetThumb(e.target)) {
+      e.preventDefault();
+    }
+  });
 }
