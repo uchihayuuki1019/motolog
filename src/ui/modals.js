@@ -16,7 +16,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=67';
+} from '../utils/bikeKnowledge.js?v=68';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -35,7 +35,13 @@ import {
   normalizeCurrencyCode,
   toDateInputValue,
 } from '../utils/currency.js';
-import { isEngineOilMaintenanceLog, splitTripSpotsAndExpenses } from '../utils/fuelCalculator.js?v=67';
+import {
+  TRIP_EXPENSE_CATEGORIES,
+  TRIP_EXPENSE_CATEGORY_MAP,
+  isEngineOilMaintenanceLog,
+  normalizeTripExpenseType,
+  splitTripSpotsAndExpenses,
+} from '../utils/fuelCalculator.js?v=68';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -4802,54 +4808,100 @@ export class ModalManager {
   }
 
   /**
-   * 旅の逐一追加コスト（高速・有料道路 / 駐車場代）登録・編集モーダル
+   * 旅の諸経費（7カテゴリ・異通貨・割り勘対応）登録・編集モーダル
    */
   openTripExpenseModal({
     trip,
     bike,
     expense = null,
     defaultType = 'toll',
+    splitMembers = [],
     onSave,
     onDelete,
   }) {
     const isEdit = Boolean(expense);
-    const curr = CURRENCIES[bike?.currency] || CURRENCIES.JPY;
-    let selectedType = expense?.expense_type === 'parking'
-      ? 'parking'
-      : expense?.expense_type === 'toll'
-        ? 'toll'
-        : defaultType === 'parking'
-          ? 'parking'
-          : 'toll';
+    const baseCurrency = normalizeCurrencyCode(bike?.currency || 'JPY');
+    let selectedCurrency = normalizeCurrencyCode(expense?.currency || baseCurrency);
+    let selectedType = normalizeTripExpenseType(expense?.expense_type || defaultType);
     const todayStr = toDateInputValue(new Date());
     const defaultDate =
       expense?.date ||
       (todayStr >= (trip?.start_date || '') && todayStr <= (trip?.end_date || todayStr)
         ? todayStr
         : trip?.end_date || trip?.start_date || todayStr);
-    let isSubmitting = false;
+    const members = Array.isArray(splitMembers) ? splitMembers : [];
+    const hasSplitMembers = members.length >= 2;
+    const defaultPayerId =
+      hasSplitMembers && members.some((m) => m.id === expense?.paid_by)
+        ? expense.paid_by
+        : members[0]?.id || 'me';
+    const initialTargets =
+      hasSplitMembers && Array.isArray(expense?.split_between) && expense.split_between.length > 0
+        ? new Set(expense.split_between.filter((id) => members.some((m) => m.id === id)))
+        : new Set(members.map((m) => m.id));
+    if (hasSplitMembers && initialTargets.size === 0) {
+      members.forEach((m) => initialTargets.add(m.id));
+    }
 
-    const presetsByType = {
-      toll: ['高速道路（ETC）', '有料道路・スカイライン', 'フェリー・有料橋'],
-      parking: ['コインパーキング', '観光地・道の駅駐車場', 'ホテル・宿泊先駐車場'],
-    };
+    let isSubmitting = false;
+    const curr = CURRENCIES[selectedCurrency] || CURRENCIES.JPY;
+
+    const categoryChipsHtml = TRIP_EXPENSE_CATEGORIES.map(
+      (cat) => `
+        <button type="button" class="trip-cat-chip ${selectedType === cat.id ? 'is-active' : ''}" data-modal-exp-cat="${cat.id}">
+          <span>${cat.icon}</span>
+          <span>${escapeHtml(cat.label)}</span>
+        </button>
+      `
+    ).join('');
+
+    const currencyOptionsHtml = CURRENCY_ORDER.map((code) => {
+      const c = CURRENCIES[code];
+      return `<option value="${code}" ${code === selectedCurrency ? 'selected' : ''}>${c.flag} ${code} (${c.symbol})</option>`;
+    }).join('');
+
+    const splitFieldsHtml = hasSplitMembers
+      ? `
+        <div class="trip-exp-split-box">
+          <div class="field">
+            <label for="trip-exp-payer">支払った人</label>
+            <select id="trip-exp-payer" name="paid_by">
+              ${members
+                .map(
+                  (m) =>
+                    `<option value="${escapeHtml(m.id)}" ${m.id === defaultPayerId ? 'selected' : ''}>${escapeHtml(m.name)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>割り勘対象</label>
+            <div class="trip-split-target-chips" id="trip-exp-targets">
+              ${members
+                .map(
+                  (m) => `
+                    <label class="trip-split-target-chip ${initialTargets.has(m.id) ? 'is-checked' : ''}">
+                      <input type="checkbox" name="split_between" value="${escapeHtml(m.id)}" ${initialTargets.has(m.id) ? 'checked' : ''} />
+                      <span>${escapeHtml(m.name)}</span>
+                    </label>
+                  `
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+      `
+      : '';
 
     this._openShell({
-      title: isEdit ? '高速・駐車場代を編集' : '高速・駐車場代を記録',
-      subtitle: `${trip.title}（旅の走行コストに即時合算されます）`,
+      title: isEdit ? '旅の費用を編集' : '旅の費用を記録',
+      subtitle: `${trip.title}（旅の総コストに即時反映されます）`,
       bodyHtml: `
         <form id="trip-expense-form" class="form-stack">
           <div class="field">
-            <label>費用の種別 <span class="req">*</span></label>
-            <div class="segment-group" role="radiogroup" aria-label="費用の種別">
-              <label class="segment-option">
-                <input type="radio" name="expense_type" value="toll" ${selectedType === 'toll' ? 'checked' : ''} />
-                <span>🛣️ 高速・有料道路</span>
-              </label>
-              <label class="segment-option">
-                <input type="radio" name="expense_type" value="parking" ${selectedType === 'parking' ? 'checked' : ''} />
-                <span>🅿️ 駐車場代</span>
-              </label>
+            <label>カテゴリ <span class="req">*</span></label>
+            <div class="trip-cat-chip-strip" id="trip-exp-cat-strip" role="radiogroup" aria-label="費用カテゴリ">
+              ${categoryChipsHtml}
             </div>
           </div>
 
@@ -4859,23 +4911,32 @@ export class ModalManager {
               <input id="trip-exp-date" name="date" type="date" value="${escapeHtml(defaultDate)}" />
             </div>
             <div class="field">
-              <label for="trip-exp-amount">金額 (${curr.symbol}) <span class="req">*</span></label>
-              <div class="input-prefix-wrap">
-                <span class="input-prefix">${curr.symbol}</span>
-                <input id="trip-exp-amount" name="amount" type="number" inputmode="decimal" required min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
-                  placeholder="例: ${selectedType === 'parking' ? curr.sampleParking : curr.sampleToll}"
-                  value="${expense?.amount ?? ''}" />
-              </div>
+              <label for="trip-exp-currency">通貨</label>
+              <select id="trip-exp-currency" name="currency">
+                ${currencyOptionsHtml}
+              </select>
             </div>
           </div>
 
           <div class="field">
-            <label for="trip-exp-label">区間・場所メモ（任意）</label>
+            <label for="trip-exp-amount">金額 (<span id="trip-exp-curr-sym">${curr.symbol}</span>) <span class="req">*</span></label>
+            <div class="input-prefix-wrap">
+              <span class="input-prefix" id="trip-exp-prefix">${curr.symbol}</span>
+              <input id="trip-exp-amount" name="amount" type="number" inputmode="decimal" required min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+                placeholder="金額を入力"
+                value="${expense?.amount ?? ''}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="trip-exp-label">内容・メモ</label>
             <input id="trip-exp-label" name="label" type="text" maxlength="60"
-              placeholder="${selectedType === 'parking' ? '例: 大観山駐車場 / 駅近パーキング' : '例: 東名高速 海老名〜厚木 / ターンパイク'}"
+              placeholder="例: 東名高速 / ホテル / ご当地ランチ"
               value="${escapeHtml(expense?.label || '')}" />
             <div class="quick-chip-row is-compact" id="trip-exp-presets"></div>
           </div>
+
+          ${splitFieldsHtml}
 
           <div class="form-error" id="trip-exp-error" hidden></div>
 
@@ -4891,16 +4952,18 @@ export class ModalManager {
         const form = root.querySelector('#trip-expense-form');
         const labelInput = root.querySelector('#trip-exp-label');
         const amountInput = root.querySelector('#trip-exp-amount');
+        const currencySelect = root.querySelector('#trip-exp-currency');
+        const currSymEl = root.querySelector('#trip-exp-curr-sym');
+        const prefixEl = root.querySelector('#trip-exp-prefix');
         const presetsBox = root.querySelector('#trip-exp-presets');
+        const catStrip = root.querySelector('#trip-exp-cat-strip');
         const errEl = root.querySelector('#trip-exp-error');
         const submitBtn = root.querySelector('#trip-exp-submit-btn');
 
         const renderPresets = () => {
-          labelInput.placeholder =
-            selectedType === 'parking'
-              ? '例: 大観山駐車場 / コインパーキング'
-              : '例: 東名高速 海老名〜厚木 / ターンパイク';
-          presetsBox.innerHTML = presetsByType[selectedType]
+          const catMeta = TRIP_EXPENSE_CATEGORY_MAP[selectedType] || TRIP_EXPENSE_CATEGORIES[0];
+          labelInput.placeholder = `例: ${catMeta.presets.slice(0, 2).join(' / ')}`;
+          presetsBox.innerHTML = catMeta.presets
             .map(
               (txt) =>
                 `<button type="button" class="quick-chip ${labelInput.value.trim() === txt ? 'is-active' : ''}" data-exp-preset="${escapeHtml(txt)}">${escapeHtml(txt)}</button>`
@@ -4914,12 +4977,30 @@ export class ModalManager {
           });
         };
 
-        form.querySelectorAll('input[name="expense_type"]').forEach((r) => {
-          r.addEventListener('change', () => {
-            selectedType = r.value === 'parking' ? 'parking' : 'toll';
+        catStrip?.querySelectorAll('[data-modal-exp-cat]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedType = normalizeTripExpenseType(btn.getAttribute('data-modal-exp-cat'));
+            catStrip.querySelectorAll('[data-modal-exp-cat]').forEach((b) => {
+              b.classList.toggle('is-active', b.getAttribute('data-modal-exp-cat') === selectedType);
+            });
             renderPresets();
           });
         });
+
+        currencySelect?.addEventListener('change', () => {
+          selectedCurrency = normalizeCurrencyCode(currencySelect.value);
+          const nextCurr = CURRENCIES[selectedCurrency] || CURRENCIES.JPY;
+          if (currSymEl) currSymEl.textContent = nextCurr.symbol;
+          if (prefixEl) prefixEl.textContent = nextCurr.symbol;
+          amountInput.step = nextCurr.decimals > 0 ? '0.01' : '1';
+        });
+
+        root.querySelectorAll('#trip-exp-targets input[type="checkbox"]').forEach((cb) => {
+          cb.addEventListener('change', () => {
+            cb.closest('.trip-split-target-chip')?.classList.toggle('is-checked', cb.checked);
+          });
+        });
+
         labelInput.addEventListener('input', renderPresets);
         renderPresets();
 
@@ -4934,13 +5015,32 @@ export class ModalManager {
             errEl.hidden = false;
             return;
           }
+          const catMeta = TRIP_EXPENSE_CATEGORY_MAP[selectedType] || TRIP_EXPENSE_CATEGORIES[0];
+          const splitBetween = hasSplitMembers
+            ? fd
+                .getAll('split_between')
+                .map((v) => String(v || '').trim())
+                .filter(Boolean)
+            : [];
+          if (hasSplitMembers && splitBetween.length === 0) {
+            errEl.textContent = '割り勘対象のメンバーを1人以上選択してください。';
+            errEl.hidden = false;
+            return;
+          }
           const item = {
             id: expense?.id || '',
             entry_type: 'expense',
             expense_type: selectedType,
             date: String(fd.get('date') || '').trim(),
-            label: String(fd.get('label') || '').trim() || (selectedType === 'parking' ? '駐車場代' : '高速・有料道路'),
+            label: String(fd.get('label') || '').trim() || catMeta.fullLabel,
             amount,
+            currency: selectedCurrency !== baseCurrency ? selectedCurrency : '',
+            ...(hasSplitMembers
+              ? {
+                  paid_by: String(fd.get('paid_by') || defaultPayerId).trim(),
+                  split_between: splitBetween,
+                }
+              : {}),
           };
 
           isSubmitting = true;

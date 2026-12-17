@@ -4,7 +4,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=67';
+} from '../utils/bikeKnowledge.js?v=68';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -771,6 +771,16 @@ function normalizeSyncedTrackers(raw) {
   };
 }
 
+const VALID_TRIP_EXPENSE_TYPES = new Set([
+  'toll',
+  'parking',
+  'ferry',
+  'lodging',
+  'food',
+  'sightseeing',
+  'other',
+]);
+
 function normalizeTripSpots(list) {
   let src = list;
   if (typeof src === 'string') {
@@ -786,9 +796,43 @@ function normalizeTripSpots(list) {
   const costOverrideByType = new Map();
   let distanceMeta = null;
   let coverMeta = null;
+  let splitConfig = null;
   for (const item of src) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'cover_meta') {
+    if (item.entry_type === 'split_config') {
+      const seenIds = new Set();
+      const members = [];
+      if (Array.isArray(item.members)) {
+        for (const m of item.members) {
+          if (!m || typeof m !== 'object') continue;
+          const mid = String(m.id || '').trim();
+          const mname = String(m.name || '').trim();
+          if (!mid || !mname || seenIds.has(mid)) continue;
+          seenIds.add(mid);
+          members.push({
+            id: mid,
+            name: mname.slice(0, 24),
+            ...(m.is_self ? { is_self: true } : {}),
+          });
+        }
+      }
+      const cleanIds = (arr) =>
+        Array.isArray(arr)
+          ? [...new Set(arr.map((v) => String(v || '').trim()).filter(Boolean))]
+          : [];
+      splitConfig = {
+        id: String(item.id || 'trip-split-config'),
+        entry_type: 'split_config',
+        members,
+        include_fuel: item.include_fuel !== false,
+        fuel_paid_by: String(item.fuel_paid_by || members[0]?.id || 'me').trim(),
+        fuel_split_between: cleanIds(item.fuel_split_between),
+        include_rental: item.include_rental !== false,
+        rental_paid_by: String(item.rental_paid_by || members[0]?.id || 'me').trim(),
+        rental_split_between: cleanIds(item.rental_split_between),
+        settled_keys: cleanIds(item.settled_keys),
+      };
+    } else if (item.entry_type === 'cover_meta') {
       const photoPath = String(item.photo_path || '').trim();
       if (photoPath) {
         coverMeta = {
@@ -827,7 +871,8 @@ function normalizeTripSpots(list) {
       }
     } else if (item.entry_type === 'expense') {
       const amount = Math.max(0, Number(item.amount) || 0);
-      const expense_type = item.expense_type === 'parking' ? 'parking' : 'toll';
+      const rawType = String(item.expense_type || '').trim();
+      const expense_type = VALID_TRIP_EXPENSE_TYPES.has(rawType) ? rawType : 'toll';
       const dateRaw = String(item.date || '').trim();
       const entry = {
         id: String(item.id || generateId()),
@@ -837,6 +882,14 @@ function normalizeTripSpots(list) {
         label: String(item.label || '').trim(),
         amount,
       };
+      const currencyRaw = String(item.currency || '').trim().toUpperCase();
+      const paidBy = String(item.paid_by || '').trim();
+      const splitBetween = Array.isArray(item.split_between)
+        ? [...new Set(item.split_between.map((v) => String(v || '').trim()).filter(Boolean))]
+        : [];
+      if (currencyRaw) entry.currency = currencyRaw;
+      if (paidBy) entry.paid_by = paidBy;
+      if (splitBetween.length > 0) entry.split_between = splitBetween;
       const authorId = String(item.author_id || '').trim();
       const authorName = String(item.author_name || '').trim();
       const createdAt = String(item.created_at || '').trim();
@@ -922,6 +975,9 @@ function normalizeTripSpots(list) {
   }
   if (coverMeta) {
     result.push(coverMeta);
+  }
+  if (splitConfig) {
+    result.push(splitConfig);
   }
   return result;
 }

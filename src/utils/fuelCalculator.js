@@ -661,13 +661,179 @@ export function getSpotPhotoPaths(spot) {
 }
 
 /**
+ * 旅の諸経費カテゴリ定義（7カテゴリ・2グループ）
+ * - 既存の 'toll' / 'parking' と完全互換を維持
+ */
+export const TRIP_EXPENSE_CATEGORIES = [
+  {
+    id: 'toll',
+    label: '高速',
+    fullLabel: '高速・有料道路',
+    icon: '🛣️',
+    group: 'transport',
+    presets: ['高速道路（ETC）', '有料道路・スカイライン', '有料橋'],
+    quickAmounts: {
+      JPY: [300, 500, 1000, 1500, 3000],
+      NTD: [50, 100, 200, 500],
+      OTHER: [5, 10, 20, 50],
+    },
+  },
+  {
+    id: 'parking',
+    label: '駐車',
+    fullLabel: '駐車場代',
+    icon: '🅿️',
+    group: 'transport',
+    presets: ['コインパーキング', '観光地・道の駅駐車場', '宿泊先駐車場'],
+    quickAmounts: {
+      JPY: [200, 300, 500, 800, 1000],
+      NTD: [30, 50, 100, 200],
+      OTHER: [2, 5, 10, 20],
+    },
+  },
+  {
+    id: 'ferry',
+    label: 'フェリー',
+    fullLabel: 'フェリー・航送',
+    icon: '⛴️',
+    group: 'transport',
+    presets: ['フェリー乗船料', 'バイク・車航送料', '連絡船'],
+    quickAmounts: {
+      JPY: [1000, 2000, 3000, 5000, 10000],
+      NTD: [100, 300, 500, 1000],
+      OTHER: [10, 20, 50, 100],
+    },
+  },
+  {
+    id: 'lodging',
+    label: '宿泊',
+    fullLabel: '宿泊費',
+    icon: '🏨',
+    group: 'stay',
+    presets: ['ホテル・旅館', 'キャンプ場利用料', 'ライダーハウス・民宿'],
+    quickAmounts: {
+      JPY: [5000, 8000, 10000, 15000, 20000],
+      NTD: [1000, 2000, 3000, 5000],
+      OTHER: [50, 100, 150, 250],
+    },
+  },
+  {
+    id: 'food',
+    label: '食事',
+    fullLabel: '食事・カフェ',
+    icon: '🍽️',
+    group: 'stay',
+    presets: ['ランチ・ご当地グルメ', '夕食・居酒屋', 'カフェ・休憩・コンビニ'],
+    quickAmounts: {
+      JPY: [500, 1000, 1500, 2000, 3000],
+      NTD: [100, 200, 300, 500],
+      OTHER: [10, 20, 30, 50],
+    },
+  },
+  {
+    id: 'sightseeing',
+    label: '観光',
+    fullLabel: '観光・入場・温泉',
+    icon: '🎟️',
+    group: 'stay',
+    presets: ['日帰り温泉・入浴料', '入場料・拝観料', 'ロープウェイ・アクティビティ'],
+    quickAmounts: {
+      JPY: [500, 1000, 1500, 2000, 3000],
+      NTD: [100, 200, 300, 500],
+      OTHER: [5, 10, 20, 30],
+    },
+  },
+  {
+    id: 'other',
+    label: 'その他',
+    fullLabel: 'その他・お土産',
+    icon: '🛍️',
+    group: 'stay',
+    presets: ['お土産', 'コインロッカー・洗車', '備品・その他'],
+    quickAmounts: {
+      JPY: [500, 1000, 2000, 3000, 5000],
+      NTD: [100, 200, 500, 1000],
+      OTHER: [5, 10, 20, 50],
+    },
+  },
+];
+
+export const TRIP_EXPENSE_CATEGORY_MAP = Object.fromEntries(
+  TRIP_EXPENSE_CATEGORIES.map((c) => [c.id, c])
+);
+
+export function normalizeTripExpenseType(raw) {
+  const key = String(raw || '').trim();
+  return TRIP_EXPENSE_CATEGORY_MAP[key] ? key : 'toll';
+}
+
+export function getTripExpenseQuickAmounts(categoryId, currency = 'JPY') {
+  const meta = TRIP_EXPENSE_CATEGORY_MAP[normalizeTripExpenseType(categoryId)] || TRIP_EXPENSE_CATEGORIES[0];
+  const code = normalizeCurrencyCode(currency);
+  if (code === 'JPY') return meta.quickAmounts.JPY;
+  if (code === 'NTD') return meta.quickAmounts.NTD;
+  return meta.quickAmounts.OTHER;
+}
+
+export function normalizeSplitConfig(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      id: 'trip-split-config',
+      entry_type: 'split_config',
+      members: [],
+      include_fuel: true,
+      fuel_paid_by: 'me',
+      fuel_split_between: [],
+      include_rental: true,
+      rental_paid_by: 'me',
+      rental_split_between: [],
+      settled_keys: [],
+    };
+  }
+  const seenIds = new Set();
+  const members = [];
+  if (Array.isArray(raw.members)) {
+    for (const m of raw.members) {
+      if (!m || typeof m !== 'object') continue;
+      const id = String(m.id || '').trim();
+      const name = String(m.name || '').trim();
+      if (!id || !name || seenIds.has(id)) continue;
+      seenIds.add(id);
+      members.push({
+        id,
+        name: name.slice(0, 24),
+        ...(m.is_self ? { is_self: true } : {}),
+      });
+    }
+  }
+  const cleanIdList = (arr) =>
+    Array.isArray(arr)
+      ? [...new Set(arr.map((v) => String(v || '').trim()).filter(Boolean))]
+      : [];
+
+  return {
+    id: String(raw.id || 'trip-split-config'),
+    entry_type: 'split_config',
+    members,
+    include_fuel: raw.include_fuel !== false,
+    fuel_paid_by: String(raw.fuel_paid_by || members[0]?.id || 'me').trim(),
+    fuel_split_between: cleanIdList(raw.fuel_split_between),
+    include_rental: raw.include_rental !== false,
+    rental_paid_by: String(raw.rental_paid_by || members[0]?.id || 'me').trim(),
+    rental_split_between: cleanIdList(raw.rental_split_between),
+    settled_keys: cleanIdList(raw.settled_keys),
+  };
+}
+
+/**
  * trip_logs.spots JSONB 配列から以下を綺麗に分離する
  * - spots: 立ち寄りスポット・写真投稿（スポット名なしの写真のみ投稿も許可）
- * - expenses: 逐一記録された高速・駐車場代明細 (entry_type === 'expense')
+ * - expenses: 逐一記録された旅の諸経費明細 (entry_type === 'expense')
  * - linkedFuels: 旅期間外の既存給油ログ連携 (entry_type === 'linked_fuel')
  * - tripOnlyFuels: 給油履歴に反映しない旅専用給油ログ (entry_type === 'trip_fuel')
  * - costOverrides: 上部タップで直接入力された合計金額の優先上書き (entry_type === 'cost_override')
  * - distanceMeta: ODO未記録時に直接入力された総走行距離 (entry_type === 'distance_meta')
+ * - splitConfig: ワリカ風割り勘メンバー・対象・精算済み設定 (entry_type === 'split_config')
  */
 export function splitTripSpotsAndExpenses(trip) {
   let raw = trip?.spots;
@@ -687,10 +853,13 @@ export function splitTripSpotsAndExpenses(trip) {
   const overrideByType = new Map();
   let distanceMeta = null;
   let coverMeta = null;
+  let splitConfig = null;
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'cover_meta') {
+    if (item.entry_type === 'split_config') {
+      splitConfig = normalizeSplitConfig(item);
+    } else if (item.entry_type === 'cover_meta') {
       const p = String(item.photo_path || '').trim();
       if (p) {
         const rawScale = Number(item.scale ?? 1);
@@ -729,8 +898,13 @@ export function splitTripSpotsAndExpenses(trip) {
         });
       }
     } else if (item.entry_type === 'expense') {
-      const expType = item.expense_type === 'parking' ? 'parking' : 'toll';
+      const expType = normalizeTripExpenseType(item.expense_type);
       const amount = Math.max(0, Number(item.amount) || 0);
+      const currencyRaw = String(item.currency || '').trim();
+      const paidBy = String(item.paid_by || '').trim();
+      const splitBetween = Array.isArray(item.split_between)
+        ? [...new Set(item.split_between.map((v) => String(v || '').trim()).filter(Boolean))]
+        : [];
       expenses.push({
         id: String(item.id || ''),
         entry_type: 'expense',
@@ -738,6 +912,9 @@ export function splitTripSpotsAndExpenses(trip) {
         date: String(item.date || trip?.start_date || '').trim(),
         label: String(item.label || '').trim(),
         amount,
+        currency: currencyRaw ? normalizeCurrencyCode(currencyRaw) : '',
+        paid_by: paidBy,
+        split_between: splitBetween,
         author_id: String(item.author_id || '').trim(),
         author_name: String(item.author_name || '').trim(),
         created_at: String(item.created_at || '').trim(),
@@ -791,6 +968,14 @@ export function splitTripSpotsAndExpenses(trip) {
     }
   }
 
+  // trip.split_config カラム側に値があり spots に無い場合のフォールバック
+  if (!splitConfig && trip?.split_config && typeof trip.split_config === 'object') {
+    const fromCol = normalizeSplitConfig(trip.split_config);
+    if (fromCol.members.length > 0 || fromCol.settled_keys.length > 0) {
+      splitConfig = fromCol;
+    }
+  }
+
   const costOverrides = Array.from(overrideByType.values());
   const costOverrideMap = {
     fuel: overrideByType.has('fuel') ? overrideByType.get('fuel').amount : null,
@@ -810,15 +995,24 @@ export function splitTripSpotsAndExpenses(trip) {
     distanceMeta,
     manualDistance: distanceMeta ? distanceMeta.distance_km : null,
     coverMeta,
+    splitConfig,
   };
 }
 
 /**
- * 旅・ツーリングログの統計（総走行距離・期間中＋期間外連携＋旅専用給油・旅の平均燃費・総走行コスト）を算出
+ * 旅・ツーリングログの統計（総走行距離・期間中＋期間外連携＋旅専用給油・旅の平均燃費・7カテゴリ総走行コスト・異通貨換算）を算出
  */
-export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceLogs = []) {
+export function calculateTripStats(
+  trip,
+  bike,
+  allFuelLogs = [],
+  allMaintenanceLogs = [],
+  options = {}
+) {
   const startDate = String(trip?.start_date || '').trim();
   const endDate = String(trip?.end_date || startDate).trim();
+  const baseCurrency = normalizeCurrencyCode(bike?.currency || 'JPY');
+  const rates = normalizeExchangeRates(options?.exchangeRates || {});
 
   // 日数算出
   let days = null;
@@ -840,6 +1034,7 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     distanceMeta,
     manualDistance,
     coverMeta,
+    splitConfig,
   } = splitTripSpotsAndExpenses(trip);
 
   // 出発・帰宅 ODO からの総走行距離（ODO未入力時は直接入力の走行距離を採用）
@@ -952,11 +1147,28 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     avgKmPerLiterSource = 'odo_estimate';
   }
 
+  // 異通貨混在時は既存 exchangeRates で車両の基準通貨へ換算
+  let hasMixedCurrencies = false;
+  const enrichedExpenses = expenses.map((exp) => {
+    const expCurrency = exp.currency ? normalizeCurrencyCode(exp.currency) : baseCurrency;
+    const isForeign = expCurrency !== baseCurrency;
+    if (isForeign) hasMixedCurrencies = true;
+    const convertedAmount = isForeign
+      ? convertCurrency(exp.amount, expCurrency, baseCurrency, rates)
+      : exp.amount;
+    return {
+      ...exp,
+      effectiveCurrency: expCurrency,
+      isForeignCurrency: isForeign,
+      convertedAmount,
+    };
+  });
+
   // 高速・駐車は種別ごとに独立判定（手入力の合計金額があれば下の個別明細を保留のまま優先）
-  const tollExpenses = expenses.filter((e) => e.expense_type === 'toll');
-  const parkingExpenses = expenses.filter((e) => e.expense_type === 'parking');
-  const tollFromItems = tollExpenses.reduce((sum, e) => sum + e.amount, 0);
-  const parkingFromItems = parkingExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const tollExpenses = enrichedExpenses.filter((e) => e.expense_type === 'toll');
+  const parkingExpenses = enrichedExpenses.filter((e) => e.expense_type === 'parking');
+  const tollFromItems = tollExpenses.reduce((sum, e) => sum + e.convertedAmount, 0);
+  const parkingFromItems = parkingExpenses.reduce((sum, e) => sum + e.convertedAmount, 0);
   const hasTollOverride = costOverrideMap.toll != null;
   const hasParkingOverride = costOverrideMap.parking != null;
   const tollOverrideAmount = hasTollOverride ? costOverrideMap.toll : null;
@@ -973,6 +1185,18 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
       ? parkingFromItems
       : Math.max(0, Number(trip?.parking_cost) || 0);
 
+  // 追加5カテゴリ（フェリー・宿泊・食事・観光・その他）の集計
+  const sumByType = (typeId) =>
+    enrichedExpenses
+      .filter((e) => e.expense_type === typeId)
+      .reduce((sum, e) => sum + e.convertedAmount, 0);
+
+  const ferryCost = sumByType('ferry');
+  const lodgingCost = sumByType('lodging');
+  const foodCost = sumByType('food');
+  const sightseeingCost = sumByType('sightseeing');
+  const otherCost = sumByType('other');
+
   // レンタル車両の場合はレンタル基本料金も旅の総費用に含める（上書き可）
   const isRentalBike = bike?.ownership_type === 'rental';
   const rawBaseRental = bike?.rental_info?.base_fee;
@@ -988,7 +1212,22 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
       : baseRentalFee
     : 0;
 
-  const tripTotalCost = tripFuelCost + tollCost + parkingCost + rentalFee;
+  const categoryTotals = {
+    toll: tollCost,
+    parking: parkingCost,
+    ferry: ferryCost,
+    lodging: lodgingCost,
+    food: foodCost,
+    sightseeing: sightseeingCost,
+    other: otherCost,
+  };
+
+  // 3グループ集計：燃料 / 移動・交通（高速・フェリー・駐車・レンタル）/ 滞在・その他（宿泊・食事・観光・その他）
+  const fuelGroupTotal = tripFuelCost;
+  const transportGroupTotal = tollCost + parkingCost + ferryCost + rentalFee;
+  const stayGroupTotal = lodgingCost + foodCost + sightseeingCost + otherCost;
+
+  const tripTotalCost = fuelGroupTotal + transportGroupTotal + stayGroupTotal;
   const costPerKm =
     tripDistance != null && tripDistance > 0 && tripTotalCost > 0
       ? tripTotalCost / tripDistance
@@ -998,6 +1237,8 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     startDate,
     endDate,
     days,
+    baseCurrency,
+    hasMixedCurrencies,
     startOdo,
     endOdo,
     tripDistance,
@@ -1005,6 +1246,7 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     distanceMeta,
     manualDistance,
     coverMeta,
+    splitConfig,
     tripFuelLogs,
     tripFuelCount,
     tripFuelLiters,
@@ -1020,6 +1262,15 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     tripOnlyFuels,
     tollCost,
     parkingCost,
+    ferryCost,
+    lodgingCost,
+    foodCost,
+    sightseeingCost,
+    otherCost,
+    categoryTotals,
+    fuelGroupTotal,
+    transportGroupTotal,
+    stayGroupTotal,
     tollFromItems,
     parkingFromItems,
     hasTollOverride,
@@ -1038,7 +1289,144 @@ export function calculateTripStats(trip, bike, allFuelLogs = [], allMaintenanceL
     tripTotalCost,
     costPerKm,
     spots,
-    expenses,
+    expenses: enrichedExpenses,
+  };
+}
+
+/**
+ * ワリカ風「最小回数精算」アルゴリズム
+ * - 各メンバーの支払総額と負担総額から貸し借り（net = paid - owed）を計算
+ * - 最大の債務者と最大の債権者をマッチングして最小の送金回数で精算リストを生成
+ */
+export function calculateTripSettlement(stats) {
+  const cfg = normalizeSplitConfig(stats?.splitConfig);
+  const members = cfg.members;
+  if (members.length < 2) {
+    return {
+      isSolo: true,
+      members,
+      config: cfg,
+      totalSplitAmount: 0,
+      perPersonAverage: 0,
+      balances: [],
+      transfers: [],
+      unsettledCount: 0,
+    };
+  }
+
+  const memberIds = members.map((m) => m.id);
+  const memberIdSet = new Set(memberIds);
+  const fallbackPayerId = memberIds[0];
+
+  const paidMap = new Map(memberIds.map((id) => [id, 0]));
+  const owedMap = new Map(memberIds.map((id) => [id, 0]));
+  let totalSplitAmount = 0;
+
+  const applyItem = (amount, rawPayerId, rawTargets) => {
+    const val = Math.max(0, Number(amount) || 0);
+    if (val <= 0) return;
+    const payerId = memberIdSet.has(rawPayerId) ? rawPayerId : fallbackPayerId;
+    const validTargets = Array.isArray(rawTargets)
+      ? rawTargets.filter((id) => memberIdSet.has(id))
+      : [];
+    const targets = validTargets.length > 0 ? validTargets : memberIds;
+    const share = val / targets.length;
+    paidMap.set(payerId, (paidMap.get(payerId) || 0) + val);
+    for (const tid of targets) {
+      owedMap.set(tid, (owedMap.get(tid) || 0) + share);
+    }
+    totalSplitAmount += val;
+  };
+
+  // 1. 諸経費（高速・駐車が上書き優先中の場合は保留明細ではなく上書き額を採用）
+  for (const exp of stats?.expenses || []) {
+    if (exp.expense_type === 'toll' && stats.hasTollOverride) continue;
+    if (exp.expense_type === 'parking' && stats.hasParkingOverride) continue;
+    applyItem(exp.convertedAmount ?? exp.amount, exp.paid_by, exp.split_between);
+  }
+  if (stats?.hasTollOverride && stats.tollCost > 0) {
+    applyItem(stats.tollCost, fallbackPayerId, memberIds);
+  } else if (!stats?.hasTollOverride && (stats?.tollItemCount || 0) === 0 && (stats?.tollCost || 0) > 0) {
+    applyItem(stats.tollCost, fallbackPayerId, memberIds);
+  }
+  if (stats?.hasParkingOverride && stats.parkingCost > 0) {
+    applyItem(stats.parkingCost, fallbackPayerId, memberIds);
+  } else if (!stats?.hasParkingOverride && (stats?.parkingItemCount || 0) === 0 && (stats?.parkingCost || 0) > 0) {
+    applyItem(stats.parkingCost, fallbackPayerId, memberIds);
+  }
+
+  // 2. 給油代（「給油代を割り勘に含める」ON の場合）
+  if (cfg.include_fuel && (stats?.tripFuelCost || 0) > 0) {
+    applyItem(stats.tripFuelCost, cfg.fuel_paid_by, cfg.fuel_split_between);
+  }
+
+  // 3. レンタル料金（レンタル車かつ ON の場合）
+  if (stats?.isRentalBike && cfg.include_rental && (stats?.rentalFee || 0) > 0) {
+    applyItem(stats.rentalFee, cfg.rental_paid_by, cfg.rental_split_between);
+  }
+
+  const nameById = new Map(members.map((m) => [m.id, m.name]));
+  const balances = members.map((m) => {
+    const paid = paidMap.get(m.id) || 0;
+    const owed = owedMap.get(m.id) || 0;
+    return {
+      id: m.id,
+      name: m.name,
+      isSelf: Boolean(m.is_self),
+      paid,
+      owed,
+      net: paid - owed,
+    };
+  });
+
+  // 最小回数マッチング（債権者・債務者を降順ソートして最大額同士を相殺）
+  const creditors = balances
+    .filter((b) => b.net > 0.5)
+    .map((b) => ({ id: b.id, remaining: b.net }))
+    .sort((a, b) => b.remaining - a.remaining);
+  const debtors = balances
+    .filter((b) => b.net < -0.5)
+    .map((b) => ({ id: b.id, remaining: -b.net }))
+    .sort((a, b) => b.remaining - a.remaining);
+
+  const settledSet = new Set(cfg.settled_keys || []);
+  const transfers = [];
+  let ci = 0;
+  let di = 0;
+  while (ci < creditors.length && di < debtors.length) {
+    const c = creditors[ci];
+    const d = debtors[di];
+    const rawPay = Math.min(c.remaining, d.remaining);
+    const roundedPay = Math.round(rawPay);
+    if (roundedPay > 0) {
+      const key = `${d.id}->${c.id}:${roundedPay}`;
+      transfers.push({
+        key,
+        fromId: d.id,
+        fromName: nameById.get(d.id) || 'メンバー',
+        toId: c.id,
+        toName: nameById.get(c.id) || 'メンバー',
+        amount: roundedPay,
+        settled: settledSet.has(key),
+      });
+    }
+    c.remaining -= rawPay;
+    d.remaining -= rawPay;
+    if (c.remaining <= 0.5) ci += 1;
+    if (d.remaining <= 0.5) di += 1;
+  }
+
+  const unsettledCount = transfers.filter((t) => !t.settled).length;
+
+  return {
+    isSolo: false,
+    members,
+    config: cfg,
+    totalSplitAmount,
+    perPersonAverage: members.length > 0 ? totalSplitAmount / members.length : 0,
+    balances,
+    transfers,
+    unsettledCount,
   };
 }
 
