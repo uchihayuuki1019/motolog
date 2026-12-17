@@ -102,7 +102,7 @@ export const THEME_PRESET_CATEGORIES = [
  * - H2 / G6 / ヤマハブルー / ビビッドマゼンタ / マットイエローイッシュホワイトパールは完成済みビジュアルを完全保護
  */
 export const BIKE_THEME_COLORS = [
-  // パール・モノトーン（5色）
+  // パール・モノトーン（6色）
   {
     id: 'pearl_white',
     category: 'monotone',
@@ -165,6 +165,18 @@ export const BIKE_THEME_COLORS = [
     swatchEnd: '#78716c',
     swatchBorder: '#a8a29e',
     summaryColor: '#78716c',
+  },
+  {
+    id: 'titanium_silver',
+    category: 'monotone',
+    name: 'チタンシルバー',
+    primary: '#3c4757',
+    accent: '#94a3b8',
+    finish: 'metallic',
+    swatch: '#cbd5e1',
+    swatchEnd: '#334155',
+    swatchBorder: '#64748b',
+    summaryColor: '#475569',
   },
 
   // 定番メーカーカラー（6色）
@@ -1454,13 +1466,25 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     finalSummaryHeroAccent = '#64748b';
     finalSummaryHeroGlow = 'rgba(100, 116, 139, 0.12)';
     finalSummaryHeroIcon = '#475569';
+  } else if (resolved.preset === 'titanium_silver') {
+    // チタンシルバー：クールなダークスチール／ガンメタリック調＋繊細なシルバー金属光沢＋白文字
+    showcaseBandBg =
+      'linear-gradient(128deg, transparent 0%, transparent 52%, rgba(226, 232, 240, 0.1) 58%, rgba(241, 245, 249, 0.16) 62%, rgba(226, 232, 240, 0.05) 68%, transparent 74%), linear-gradient(142deg, #27303d 0%, #374354 54%, #2c3542 100%)';
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.22)';
+    showcaseSigBg = 'linear-gradient(138deg, #2b3442 0%, #3d4a5d 56%, #2f3947 100%)';
+    showcaseSigBorder = 'rgba(203, 213, 225, 0.34)';
+    finalSummaryHeroBg = 'linear-gradient(145deg, #252e3a 0%, #364253 56%, #2a3340 100%)';
+    finalSummaryHeroLine = 'linear-gradient(90deg, #64748b 0%, #cbd5e1 52%, #94a3b8 100%)';
+    finalSummaryHeroAccent = '#cbd5e1';
+    finalSummaryHeroGlow = 'rgba(148, 163, 184, 0.22)';
+    finalSummaryHeroIcon = '#cbd5e1';
   } else if (finish === 'mirror') {
-    // 2層グラデーション（不透明ダークベース＋透過スモークドミラー反射帯）で白飛びを根本解消
+    // 2層グラデーション：暗い鏡面の奥に細い白銀光がスッと走る控えめプレミアム反射（白飛びゼロ）
     const deepBase = mixHex(primary, '#0b1016', 0.72);
     const deepTint = mixHex(accent || primary, '#0f172a', 0.78);
-    showcaseBandBg = `linear-gradient(126deg, transparent 0%, transparent 41%, rgba(216, 243, 228, 0.08) 44.5%, rgba(255, 255, 255, 0.15) 46.5%, rgba(216, 243, 228, 0.05) 49%, transparent 53%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
+    showcaseBandBg = `linear-gradient(124deg, transparent 0%, transparent 50.5%, rgba(220, 245, 234, 0.08) 53.5%, rgba(240, 255, 248, 0.2) 55.2%, rgba(220, 245, 234, 0.06) 57.2%, transparent 60%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
     showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.16)';
-    showcaseSigBg = `linear-gradient(126deg, transparent 0%, transparent 38%, rgba(216, 243, 228, 0.09) 43%, rgba(255, 255, 255, 0.18) 46%, rgba(216, 243, 228, 0.05) 50%, transparent 55%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
+    showcaseSigBg = `linear-gradient(124deg, transparent 0%, transparent 40%, rgba(220, 245, 234, 0.07) 44%, rgba(240, 255, 248, 0.18) 46.5%, rgba(220, 245, 234, 0.05) 49.5%, transparent 53%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
     showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.28);
   } else if (isAuroraGrad || isMagentaGrad) {
     const gStart = isAuroraGrad ? '#5b3fe0' : '#1f222a';
