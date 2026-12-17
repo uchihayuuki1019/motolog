@@ -9441,6 +9441,10 @@ input[type="number"] {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
 }
 
+:root[data-theme-finish="mirror"] .showcase-signature-plate {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
 /* パールホワイト／プラチナ系テーマ専用：スペックヘッダー帯＆シグネチャーバッジの白金ライト反転 */
 :root[data-theme-surface="light-platinum"] .showcase-specs-header-band {
   color: #0f172a;

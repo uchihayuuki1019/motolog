@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=86';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=86';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=87';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=87';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=86';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=86';
+} from './services/offlineStore.js?v=87';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=87';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=86';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=86';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=86';
-import { ModalManager } from './ui/modals.js?v=86';
+} from './services/supabaseClient.js?v=87';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=87';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=87';
+import { ModalManager } from './ui/modals.js?v=87';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=86';
+} from './utils/bikeKnowledge.js?v=87';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=86';
+} from './utils/currency.js?v=87';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=86';
-import { compressImageFile } from './utils/imageCompressor.js?v=86';
+} from './utils/fuelCalculator.js?v=87';
+import { compressImageFile } from './utils/imageCompressor.js?v=87';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';

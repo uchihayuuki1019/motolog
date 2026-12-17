@@ -1479,13 +1479,13 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     finalSummaryHeroGlow = 'rgba(148, 163, 184, 0.22)';
     finalSummaryHeroIcon = '#cbd5e1';
   } else if (finish === 'mirror') {
-    // 2層グラデーション：暗い鏡面の奥に細い白銀光がスッと走る控えめプレミアム反射（白飛びゼロ）
+    // 2層グラデーション：明確な鏡面ハイライト＋サブ反射帯（左テキスト・右PWR領域は暗さを維持）
     const deepBase = mixHex(primary, '#0b1016', 0.72);
     const deepTint = mixHex(accent || primary, '#0f172a', 0.78);
-    showcaseBandBg = `linear-gradient(124deg, transparent 0%, transparent 50.5%, rgba(220, 245, 234, 0.08) 53.5%, rgba(240, 255, 248, 0.2) 55.2%, rgba(220, 245, 234, 0.06) 57.2%, transparent 60%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
-    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.16)';
-    showcaseSigBg = `linear-gradient(124deg, transparent 0%, transparent 40%, rgba(220, 245, 234, 0.07) 44%, rgba(240, 255, 248, 0.18) 46.5%, rgba(220, 245, 234, 0.05) 49.5%, transparent 53%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
-    showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.28);
+    showcaseBandBg = `linear-gradient(124deg, transparent 0%, transparent 45%, rgba(220, 245, 234, 0.14) 49%, rgba(240, 255, 248, 0.46) 54%, rgba(220, 245, 234, 0.12) 59.5%, transparent 62.5%, rgba(255, 255, 255, 0.18) 66%, transparent 70%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 rgba(0, 0, 0, 0.45)';
+    showcaseSigBg = `linear-gradient(124deg, transparent 0%, transparent 35%, rgba(220, 245, 234, 0.12) 41%, rgba(240, 255, 248, 0.36) 47%, rgba(220, 245, 234, 0.1) 54%, transparent 59%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
+    showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.34);
   } else if (isAuroraGrad || isMagentaGrad) {
     const gStart = isAuroraGrad ? '#5b3fe0' : '#1f222a';
     const gEnd = isAuroraGrad ? '#0ea5e9' : '#c81d77';
