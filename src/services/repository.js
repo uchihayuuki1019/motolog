@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=79';
+} from '../utils/bikeKnowledge.js?v=80';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -1258,26 +1258,34 @@ const ALLOWED_VEHICLE_CATEGORIES = new Set([
   'car_commercial',
 ]);
 
+function isWishlistOwnershipConstraintError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    code === '23514' ||
+    /ownership_type/i.test(msg)
+  ) && /check constraint|ownership_type/i.test(msg);
+}
+
 function buildBikePayload(input, extra = {}) {
   const vehicleType = input.vehicle_type === 'car' ? 'car' : 'bike';
-  const isWishlist = input.ownership_type === 'wishlist';
-  // DB の CHECK 制約 (ownership_type in ('owned', 'rental')) を満たすため wishlist は owned + rental_info.__wishlist で透過保存
-  const ownershipType = input.ownership_type === 'rental' ? 'rental' : 'owned';
+  const ownershipType =
+    input.ownership_type === 'rental'
+      ? 'rental'
+      : input.ownership_type === 'wishlist'
+        ? 'wishlist'
+        : 'owned';
   const cleanDate = (v) => {
     const s = String(v || '').trim();
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
   };
-  const ownedStartDate = ownershipType === 'owned' && !isWishlist ? cleanDate(input.owned_start_date) : '';
-  const ownedEndDate = ownershipType === 'owned' && !isWishlist ? cleanDate(input.owned_end_date) : '';
+  const ownedStartDate = ownershipType === 'owned' ? cleanDate(input.owned_start_date) : '';
+  const ownedEndDate = ownershipType === 'owned' ? cleanDate(input.owned_end_date) : '';
   const normalizedRental = normalizeRentalInfo(input.rental_info);
   delete normalizedRental.owned_start_date;
   delete normalizedRental.owned_end_date;
   delete normalizedRental.__theme_v2;
-  if (isWishlist) {
-    normalizedRental.__wishlist = true;
-  } else {
-    delete normalizedRental.__wishlist;
-  }
+  delete normalizedRental.__wishlist;
 
   const resolvedTheme = resolveBikeTheme(input);
   const themePreset = resolvedTheme.isCustom ? null : resolvedTheme.preset;
@@ -1829,9 +1837,14 @@ export class MotoRepository {
         error &&
         (isMissingOwnedDateColumnError(error) ||
           isMissingSortOrderColumnError(error) ||
-          isMissingThemeColumnsError(error))
+          isMissingThemeColumnsError(error) ||
+          isWishlistOwnershipConstraintError(error))
       ) {
         const rest = { ...payload };
+        if (isWishlistOwnershipConstraintError(error) && rest.ownership_type === 'wishlist') {
+          rest.ownership_type = 'owned';
+          rest.rental_info = { ...(rest.rental_info || {}), __wishlist: true };
+        }
         if (isMissingSortOrderColumnError(error)) {
           delete rest.sort_order;
         }
@@ -1973,9 +1986,14 @@ export class MotoRepository {
         error &&
         (isMissingOwnedDateColumnError(error) ||
           isMissingSortOrderColumnError(error) ||
-          isMissingThemeColumnsError(error))
+          isMissingThemeColumnsError(error) ||
+          isWishlistOwnershipConstraintError(error))
       ) {
         const rest = { ...payload };
+        if (isWishlistOwnershipConstraintError(error) && rest.ownership_type === 'wishlist') {
+          rest.ownership_type = 'owned';
+          rest.rental_info = { ...(rest.rental_info || {}), __wishlist: true };
+        }
         if (isMissingSortOrderColumnError(error)) {
           delete rest.sort_order;
         }
@@ -2126,7 +2144,12 @@ export class MotoRepository {
     if ('deadlines' in partial) patch.deadlines = normalizeDeadlines(partial.deadlines);
     if ('rental_info' in partial) patch.rental_info = normalizeRentalInfo(partial.rental_info);
     if ('ownership_type' in partial) {
-      patch.ownership_type = partial.ownership_type === 'rental' ? 'rental' : 'owned';
+      patch.ownership_type =
+        partial.ownership_type === 'rental'
+          ? 'rental'
+          : partial.ownership_type === 'wishlist'
+            ? 'wishlist'
+            : 'owned';
     }
     if ('cooling_type' in partial) patch.cooling_type = partial.cooling_type || '';
     if ('bike_category' in partial) patch.bike_category = partial.bike_category || '';

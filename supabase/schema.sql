@@ -113,7 +113,7 @@ create table if not exists public.bikes (
     or theme_finish in ('pearl', 'metallic', 'gloss', 'matte', 'twotone', 'mirror')
   ),
   vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
-  ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
+  ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental', 'wishlist')),
   license_plate text not null default '',
   show_license_plate boolean not null default true,
   owned_start_date text not null default '',
@@ -151,7 +151,7 @@ alter table public.bikes
   add column if not exists theme_accent text default '#3b82f6',
   add column if not exists theme_finish text default 'gloss',
   add column if not exists vehicle_type text not null default 'bike' check (vehicle_type in ('bike', 'car')),
-  add column if not exists ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental')),
+  add column if not exists ownership_type text not null default 'owned' check (ownership_type in ('owned', 'rental', 'wishlist')),
   add column if not exists license_plate text not null default '',
   add column if not exists show_license_plate boolean not null default true,
   add column if not exists owned_start_date text not null default '',
@@ -182,6 +182,26 @@ alter table public.bikes
     'scooter', 'sport_naked', 'tourer_adv', 'cruiser', 'offroad_motard', 'cub_business', 'mini_other',
     'car_kei', 'car_sedan_hatch', 'car_suv', 'car_minivan', 'car_sport', 'car_hybrid_ev', 'car_commercial'
   ));
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.bikes'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) like '%ownership_type%'
+  loop
+    execute format('alter table public.bikes drop constraint %I', c_name);
+  end loop;
+end;
+$$;
+
+alter table public.bikes
+  add constraint bikes_ownership_type_check
+  check (ownership_type in ('owned', 'rental', 'wishlist'));
 
 do $$
 declare
