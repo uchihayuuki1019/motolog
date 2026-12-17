@@ -1430,17 +1430,37 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   // （白文字との高いコントラストを常に維持しつつ、暗いベース層の奥から色と質感をさりげなく連動）
   const isAuroraGrad = resolved.preset === 'matte_yellowish_white_pearl';
   const isMagentaGrad = resolved.preset === 'r15_matte_pink';
+  const isLightPlatinum =
+    resolved.preset === 'pearl_white' ||
+    (primaryYiq >= 220 && accentChroma < 22 && finish !== 'matte');
   let showcaseBandBg = `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`;
   let showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.14)';
   let showcaseSigBg = `linear-gradient(135deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`;
   let showcaseSigBorder = 'rgba(255, 255, 255, 0.14)';
+  let finalSummaryHeroBg = `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`;
+  let finalSummaryHeroLine = summaryHeroLine;
+  let finalSummaryHeroAccent = cardAccentBright || cardAccent;
+  let finalSummaryHeroGlow = summaryHeroGlow;
+  let finalSummaryHeroIcon = summaryHeroIcon;
 
-  if (finish === 'mirror') {
+  if (isLightPlatinum) {
+    // パールホワイト／プラチナ系：明るい真珠・白金プレート＋濃色文字のライト反転デザイン
+    showcaseBandBg = 'linear-gradient(132deg, #ffffff 0%, #f5f7fa 44%, #e4eaf1 78%, #eef2f7 100%)';
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.95)';
+    showcaseSigBg = 'linear-gradient(135deg, #f3f6fa 0%, #e4e9f0 56%, #dbe2eb 100%)';
+    showcaseSigBorder = '#cbd5e1';
+    finalSummaryHeroBg = 'linear-gradient(145deg, #ffffff 0%, #f4f7fb 48%, #e4eaf2 100%)';
+    finalSummaryHeroLine = 'linear-gradient(90deg, #94a3b8 0%, #64748b 50%, #cbd5e1 100%)';
+    finalSummaryHeroAccent = '#64748b';
+    finalSummaryHeroGlow = 'rgba(100, 116, 139, 0.12)';
+    finalSummaryHeroIcon = '#475569';
+  } else if (finish === 'mirror') {
+    // 2層グラデーション（不透明ダークベース＋透過スモークドミラー反射帯）で白飛びを根本解消
     const deepBase = mixHex(primary, '#0b1016', 0.72);
     const deepTint = mixHex(accent || primary, '#0f172a', 0.78);
-    showcaseBandBg = `linear-gradient(126deg, ${deepBase} 0%, ${deepBase} 38%, rgba(226, 232, 240, 0.16) 44.5%, rgba(255, 255, 255, 0.24) 47%, rgba(226, 232, 240, 0.07) 50.5%, ${deepTint} 74%, ${deepBase} 100%)`;
-    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.22)';
-    showcaseSigBg = `linear-gradient(132deg, ${deepBase} 0%, rgba(148, 163, 184, 0.16) 48%, ${deepTint} 100%)`;
+    showcaseBandBg = `linear-gradient(126deg, transparent 0%, transparent 41%, rgba(216, 243, 228, 0.08) 44.5%, rgba(255, 255, 255, 0.15) 46.5%, rgba(216, 243, 228, 0.05) 49%, transparent 53%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.16)';
+    showcaseSigBg = `linear-gradient(126deg, transparent 0%, transparent 38%, rgba(216, 243, 228, 0.09) 43%, rgba(255, 255, 255, 0.18) 46%, rgba(216, 243, 228, 0.05) 50%, transparent 55%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
     showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.28);
   } else if (isAuroraGrad || isMagentaGrad) {
     const gStart = isAuroraGrad ? '#5b3fe0' : '#1f222a';
@@ -1481,6 +1501,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   return {
     resolved,
     isLightHero,
+    isLightPlatinum,
     finish,
     summaryColor,
     cssVars: {
@@ -1493,12 +1514,12 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--showcase-band-shadow': showcaseBandShadow,
       '--showcase-sig-bg': showcaseSigBg,
       '--showcase-sig-border': showcaseSigBorder,
-      // サマリー累計コストカード専用（全色共通ダーク構造＋テーマライン）
-      '--summary-hero-bg': `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`,
-      '--summary-hero-line': summaryHeroLine,
-      '--summary-hero-accent': cardAccentBright || cardAccent,
-      '--summary-hero-glow': summaryHeroGlow,
-      '--summary-hero-icon': summaryHeroIcon,
+      // サマリー累計コストカード専用（通常はダーク構造／パールホワイトは白金ライト反転）
+      '--summary-hero-bg': finalSummaryHeroBg,
+      '--summary-hero-line': finalSummaryHeroLine,
+      '--summary-hero-accent': finalSummaryHeroAccent,
+      '--summary-hero-glow': finalSummaryHeroGlow,
+      '--summary-hero-icon': finalSummaryHeroIcon,
       '--summary-hero-tab-bg': summaryTabBg,
       '--summary-hero-tab-text': summaryTabText,
       // 新規仕様の動的テーマトークン（:root & コンポーネント共通）

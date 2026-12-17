@@ -2959,14 +2959,58 @@ button {
 .summary-vehicle-kpi-tile .summary-unit-sub {
   color: rgba(255, 255, 255, 0.78);
 }
-  gap: 3px;
-}
 
 .summary-vehicle-kpi-tile strong {
   font-size: 14.5px;
   font-weight: 800;
-  color: var(--text-main);
+  color: #ffffff;
   font-variant-numeric: tabular-nums;
+}
+
+/* パールホワイト／プラチナ系テーマ専用：サマリー累計コストカードの白金ライト反転 */
+:root[data-theme-surface="light-platinum"] .summary-vehicle-hero-card,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary {
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+:root[data-theme-surface="light-platinum"] .summary-vehicle-hero-title,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-total-val,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile strong,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .summary-total-amount,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .kpi-box strong {
+  color: #0f172a;
+}
+
+:root[data-theme-surface="light-platinum"] .summary-vehicle-hero-card .card-maker-label,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile .summary-accent-icon,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile .summary-unit-accent,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .summary-accent-icon.is-hero-icon {
+  color: #475569;
+}
+
+:root[data-theme-surface="light-platinum"] .summary-vehicle-total-label,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile .kpi-label,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile .summary-label-with-icon > span,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile .summary-unit-sub,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .summary-caption,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .kpi-label,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .summary-label-with-icon > span {
+  color: #475569;
+}
+
+:root[data-theme-surface="light-platinum"] .summary-vehicle-hero-card .log-tag {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+:root[data-theme-surface="light-platinum"] .summary-vehicle-total-row,
+:root[data-theme-surface="light-platinum"] .summary-vehicle-kpi-tile,
+:root[data-theme-surface="light-platinum"] .summary-hero.is-vehicle-summary .kpi-box {
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.36);
 }
 
 .summary-bike-top {
@@ -9395,6 +9439,53 @@ input[type="number"] {
 
 :root[data-theme-finish="matte"] .showcase-signature-plate {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+/* パールホワイト／プラチナ系テーマ専用：スペックヘッダー帯＆シグネチャーバッジの白金ライト反転 */
+:root[data-theme-surface="light-platinum"] .showcase-specs-header-band {
+  color: #0f172a;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-specs-header-band::after {
+  background: linear-gradient(90deg, #cbd5e1 0%, #64748b 50%, #cbd5e1 100%);
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-specs-engine-title,
+:root[data-theme-surface="light-platinum"] .showcase-specs-disp-inline {
+  color: #0f172a;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-specs-line1-dot {
+  color: #94a3b8;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-specs-header-line2 {
+  color: #475569;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-pwr-plate {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: #cbd5e1;
+  box-shadow: inset 0 1px 0 #ffffff, 0 1px 3px rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-pwr-plate strong {
+  color: #0f172a;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-pwr-plate small {
+  color: #475569;
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-signature-plate {
+  color: #0f172a;
+  border-left-color: #64748b;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+:root[data-theme-surface="light-platinum"] .showcase-sig-icon {
+  color: #475569;
 }
 
 .showcase-sig-icon {
