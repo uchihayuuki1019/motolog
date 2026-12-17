@@ -9542,3 +9542,17 @@ input[type="number"] {
   justify-content: center;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
+
+.quick-chip.showcase-feat-chip.is-active {
+  background: var(--theme-ui-accent, var(--accent, #2563eb));
+  border-color: var(--theme-ui-accent, var(--accent, #2563eb));
+  color: #ffffff;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.showcase-feat-check {
+  display: inline-block;
+  margin-right: 4px;
+  font-weight: 900;
+}

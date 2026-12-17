@@ -20,7 +20,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=73';
+} from '../utils/bikeKnowledge.js?v=74';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -45,7 +45,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=73';
+} from '../utils/fuelCalculator.js?v=74';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6794,7 +6794,7 @@ export class ModalManager {
           featureChipsEl.innerHTML = merged
             .map((tag) => {
               const isOn = selectedFeatures.has(tag);
-              return `<button type="button" class="quick-chip ${isOn ? 'is-active' : ''}" data-sc-feat="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`;
+              return `<button type="button" class="quick-chip showcase-feat-chip ${isOn ? 'is-active' : ''}" data-sc-feat="${escapeHtml(tag)}">${isOn ? '<span class="showcase-feat-check" aria-hidden="true">✓</span>' : ''}${escapeHtml(tag)}</button>`;
             })
             .join('');
           featureChipsEl.querySelectorAll('[data-sc-feat]').forEach((btn) => {
