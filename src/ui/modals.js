@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=82';
+} from '../utils/bikeKnowledge.js?v=83';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=82';
+} from '../utils/fuelCalculator.js?v=83';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
