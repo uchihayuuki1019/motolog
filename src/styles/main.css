@@ -9224,8 +9224,15 @@ input[type="number"] {
   justify-content: space-between;
   gap: 8px;
   padding: 11px 14px;
-  background: var(--summary-hero-bg, linear-gradient(145deg, #1b222a 0%, #26303b 100%));
+  background: var(--showcase-band-bg, var(--summary-hero-bg, linear-gradient(145deg, #1b222a 0%, #26303b 100%)));
+  box-shadow: var(--showcase-band-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.14));
   color: #ffffff;
+  overflow: hidden;
+}
+
+.showcase-specs-header-band > * {
+  position: relative;
+  z-index: 1;
 }
 
 .showcase-specs-header-band::after {
@@ -9331,14 +9338,63 @@ input[type="number"] {
   gap: 7px;
   padding: 7px 13px 7px 12px;
   border-radius: 10px;
-  background: var(--summary-hero-bg, linear-gradient(135deg, #161d26 0%, #242f3d 100%));
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--showcase-sig-bg, var(--summary-hero-bg, linear-gradient(135deg, #161d26 0%, #242f3d 100%)));
+  border: 1px solid var(--showcase-sig-border, rgba(255, 255, 255, 0.14));
   border-left: 3.5px solid var(--summary-hero-accent, var(--v-card-accent-bright, #3b82f6));
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18), var(--showcase-band-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.16));
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 800;
   letter-spacing: 0.02em;
+  overflow: hidden;
+}
+
+/* マット系テーマ専用：粉体塗装・艶消しカウル風の極細ノイズ（SVG feTurbulence）＆光沢除去 */
+:root[data-theme-finish="matte"] {
+  --matte-noise-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+:root[data-theme-finish="matte"] .showcase-specs-header-band::before,
+:root[data-theme-finish="matte"] .showcase-signature-plate::before,
+:root[data-theme-finish="matte"] .fab-btn::before,
+:root[data-theme-finish="matte"] .bike-pill.is-active::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--matte-noise-svg);
+  background-size: 120px 120px;
+  opacity: 0.055;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 0;
+}
+
+.showcase-signature-plate > * {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-theme-finish="matte"] .fab-btn {
+  overflow: hidden;
+}
+
+:root[data-theme-finish="matte"] .bike-pill.is-active {
+  position: relative;
+  overflow: hidden;
+}
+
+:root[data-theme-finish="matte"] .fab-btn::after {
+  display: none !important;
+}
+
+:root[data-theme-finish="matte"] .showcase-pwr-plate {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: none;
+}
+
+:root[data-theme-finish="matte"] .showcase-signature-plate {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
 }
 
 .showcase-sig-icon {

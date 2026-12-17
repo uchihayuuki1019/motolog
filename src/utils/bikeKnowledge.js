@@ -1283,41 +1283,47 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       summaryColor = resolved.summaryColor || accent;
     }
   } else if (finish === 'matte') {
-    // マット塗装エンジン：ギラつかない重厚サテン陰影＋低彩度エッジ＋締まるアクセントリム
+    // マット塗装エンジン：光を吸収する深いチャコール／フラットトーン＋サテン枠線＋乾いた影（光沢ハイライト完全除去）
     const hasDistinctAccent = accent !== primary && (accentChroma >= 12 || Math.abs(accentYiq - primaryYiq) >= 24);
     const rimColor = hasDistinctAccent ? accent : mixHex(primary, '#cbd5e1', 0.34);
     const isLightMatte = primaryYiq >= 158;
-    const satinTop = mixHex(primary, '#ffffff', isLightMatte ? 0.12 : 0.08);
-    const satinBottom = mixHex(primary, '#07090d', isLightMatte ? 0.1 : 0.22);
+    const isDarkMatte = primaryYiq < 65;
+    const matteBase = isDarkMatte ? '#1d2024' : primary;
+    const satinTop = isDarkMatte ? '#25282d' : mixHex(primary, '#ffffff', isLightMatte ? 0.08 : 0.04);
+    const satinBottom = isDarkMatte ? '#1b1d20' : mixHex(primary, '#07090d', isLightMatte ? 0.08 : 0.14);
     const readableRim = readableOnWhite(rimColor);
 
-    btnBg = `linear-gradient(145deg, ${satinTop} 0%, ${primary} 54%, ${satinBottom} 100%)`;
+    btnBg = `linear-gradient(180deg, ${satinTop} 0%, ${matteBase} 55%, ${satinBottom} 100%)`;
     btnText = isLightMatte ? '#0f172a' : '#f8fafc';
-    btnBorder = isLightMatte ? `1.5px solid ${mixHex(primary, '#0f172a', 0.5)}` : `1.5px solid ${rimColor}`;
-    btnShadow = `0 5px 14px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, ${isLightMatte ? 0.5 : 0.12}), inset 0 -1px 0 rgba(0, 0, 0, 0.28)`;
-    btnTextShadow = isLightMatte ? 'none' : '0 1px 2px rgba(0, 0, 0, 0.5)';
+    btnBorder = isLightMatte
+      ? `1px solid ${mixHex(primary, '#0f172a', 0.45)}`
+      : hasDistinctAccent
+        ? `1px solid ${hexAlpha(rimColor, 0.72)}`
+        : '1px solid rgba(255, 255, 255, 0.14)';
+    btnShadow = '0 3px 8px rgba(0, 0, 0, 0.32)';
+    btnTextShadow = 'none';
 
     barBg = hasDistinctAccent
-      ? `linear-gradient(90deg, ${primary} 0%, ${primary} 66%, ${rimColor} 66%, ${rimColor} 100%)`
-      : primary;
+      ? `linear-gradient(90deg, ${matteBase} 0%, ${matteBase} 66%, ${rimColor} 66%, ${rimColor} 100%)`
+      : matteBase;
     barBgActive = hasDistinctAccent
-      ? `linear-gradient(90deg, ${satinBottom} 0%, ${primary} 60%, ${rimColor} 100%)`
-      : primary;
-    barGlow = hexAlpha(hasDistinctAccent ? rimColor : primary, 0.36);
+      ? `linear-gradient(90deg, ${satinBottom} 0%, ${matteBase} 60%, ${rimColor} 100%)`
+      : matteBase;
+    barGlow = hexAlpha(hasDistinctAccent ? rimColor : matteBase, 0.24);
     subtabBar = barBgActive;
 
-    pillBorderIdle = hexAlpha(hasDistinctAccent ? readableRim : primary, 0.58);
-    pillBgIdle = `linear-gradient(145deg, ${hexAlpha(primary, 0.06)} 0%, ${hexAlpha(primary, 0.12)} 100%)`;
+    pillBorderIdle = hexAlpha(hasDistinctAccent ? readableRim : primary, 0.52);
+    pillBgIdle = `linear-gradient(180deg, ${hexAlpha(primary, 0.05)} 0%, ${hexAlpha(primary, 0.09)} 100%)`;
     pillTextIdle = '#1e293b';
-    pillBorder = hasDistinctAccent ? rimColor : primary;
-    pillBg = `linear-gradient(145deg, ${satinTop} 0%, ${primary} 58%, ${satinBottom} 100%)`;
+    pillBorder = hasDistinctAccent ? hexAlpha(rimColor, 0.76) : 'rgba(255, 255, 255, 0.16)';
+    pillBg = `linear-gradient(180deg, ${satinTop} 0%, ${matteBase} 58%, ${satinBottom} 100%)`;
     pillText = isLightMatte ? '#0f172a' : '#f8fafc';
-    pillShadow = `0 0 0 2px ${hexAlpha(rimColor, 0.24)}, 0 4px 10px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.1)`;
+    pillShadow = '0 2px 6px rgba(0, 0, 0, 0.26)';
 
-    pillUBg = `linear-gradient(145deg, #ffffff 0%, ${hexAlpha(primary, 0.08)} 100%)`;
+    pillUBg = `linear-gradient(180deg, #ffffff 0%, ${hexAlpha(primary, 0.06)} 100%)`;
     pillUBorder = primary;
     pillUText = '#0f172a';
-    pillUShadow = `0 2px 8px rgba(15, 23, 42, 0.14), 0 0 0 1.5px ${hexAlpha(rimColor, 0.22)}`;
+    pillUShadow = '0 2px 6px rgba(15, 23, 42, 0.12)';
 
     cardAccent = hasDistinctAccent ? rimColor : primary;
     cardAccentBright = brightenForDark(hasDistinctAccent ? rimColor : primary);
@@ -1420,6 +1426,58 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   const inkOnLightSoft = hexAlpha(inkOnLight, 0.09);
   const inkOnLightBorder = hexAlpha(inkOnLight, 0.28);
 
+  // 愛車ショーケース「スペック & 機構」黒帯＆シグネチャーバッジ用の塗装タイプ別トークン
+  // （白文字との高いコントラストを常に維持しつつ、暗いベース層の奥から色と質感をさりげなく連動）
+  const isAuroraGrad = resolved.preset === 'matte_yellowish_white_pearl';
+  const isMagentaGrad = resolved.preset === 'r15_matte_pink';
+  let showcaseBandBg = `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`;
+  let showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.14)';
+  let showcaseSigBg = `linear-gradient(135deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`;
+  let showcaseSigBorder = 'rgba(255, 255, 255, 0.14)';
+
+  if (finish === 'mirror') {
+    const deepBase = mixHex(primary, '#0b1016', 0.72);
+    const deepTint = mixHex(accent || primary, '#0f172a', 0.78);
+    showcaseBandBg = `linear-gradient(126deg, ${deepBase} 0%, ${deepBase} 38%, rgba(226, 232, 240, 0.16) 44.5%, rgba(255, 255, 255, 0.24) 47%, rgba(226, 232, 240, 0.07) 50.5%, ${deepTint} 74%, ${deepBase} 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.22)';
+    showcaseSigBg = `linear-gradient(132deg, ${deepBase} 0%, rgba(148, 163, 184, 0.16) 48%, ${deepTint} 100%)`;
+    showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.28);
+  } else if (isAuroraGrad || isMagentaGrad) {
+    const gStart = isAuroraGrad ? '#5b3fe0' : '#1f222a';
+    const gEnd = isAuroraGrad ? '#0ea5e9' : '#c81d77';
+    showcaseBandBg = `linear-gradient(132deg, ${hexAlpha(gStart, 0.3)} 0%, ${hexAlpha(gEnd, 0.24)} 100%), linear-gradient(145deg, #131822 0%, #1c2432 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.14)';
+    showcaseSigBg = `linear-gradient(132deg, ${hexAlpha(gStart, 0.24)} 0%, ${hexAlpha(gEnd, 0.2)} 100%), linear-gradient(145deg, #141923 0%, #1d2534 100%)`;
+    showcaseSigBorder = hexAlpha(gEnd, 0.3);
+  } else if (finish === 'twotone') {
+    const isLightBase = primaryYiq >= 165;
+    const darkMain = isLightBase ? mixHex(accent, '#0f172a', 0.72) : mixHex(primary, '#0f172a', 0.74);
+    const darkEnd = isLightBase ? mixHex(accent, '#162033', 0.62) : mixHex(accent || primary, '#141c24', 0.72);
+    const subEdge = isLightBase ? 'rgba(255, 255, 255, 0.26)' : hexAlpha(brightenForDark(accent), 0.26);
+    const subFill = isLightBase ? 'rgba(241, 245, 249, 0.14)' : hexAlpha(brightenForDark(accent), 0.15);
+    showcaseBandBg = `linear-gradient(118deg, transparent 0%, transparent 66%, ${subEdge} 66.5%, ${subFill} 68%, rgba(255, 255, 255, 0.04) 100%), linear-gradient(145deg, ${darkMain} 0%, ${darkEnd} 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.14)';
+    showcaseSigBg = `linear-gradient(118deg, transparent 0%, transparent 72%, ${subFill} 73%, transparent 100%), linear-gradient(145deg, ${darkMain} 0%, ${darkEnd} 100%)`;
+    showcaseSigBorder = isLightBase ? 'rgba(226, 232, 240, 0.24)' : hexAlpha(brightenForDark(accent), 0.26);
+  } else if (finish === 'matte') {
+    const isDarkMatte = primaryYiq < 65;
+    const mTop = isDarkMatte ? '#25282d' : mixHex(primary, '#1b1d20', 0.68);
+    const mBot = isDarkMatte ? '#1b1d20' : mixHex(primary, '#15171a', 0.74);
+    showcaseBandBg = `linear-gradient(180deg, ${mTop} 0%, ${mBot} 100%)`;
+    showcaseBandShadow = 'none';
+    showcaseSigBg = `linear-gradient(180deg, ${mTop} 0%, ${mBot} 100%)`;
+    showcaseSigBorder = 'rgba(255, 255, 255, 0.14)';
+  } else {
+    // metallic / gloss / pearl（艶あり単色・メタリック）
+    const mDark1 = mixHex(primary, '#0c1220', 0.68);
+    const mDark2 = mixHex(accent || primary, '#111a2e', 0.62);
+    const mGlow = hexAlpha(brightenForDark(primary), 0.2);
+    showcaseBandBg = `radial-gradient(circle at 82% 18%, ${mGlow} 0%, transparent 58%), linear-gradient(140deg, ${mDark1} 0%, ${mDark2} 100%)`;
+    showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.18)';
+    showcaseSigBg = `linear-gradient(140deg, ${mDark1} 0%, ${mDark2} 100%)`;
+    showcaseSigBorder = hexAlpha(brightenForDark(primary), 0.24);
+  }
+
   return {
     resolved,
     isLightHero,
@@ -1430,6 +1488,11 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       '--theme-ink-on-light': inkOnLight,
       '--theme-ink-on-light-soft': inkOnLightSoft,
       '--theme-ink-on-light-border': inkOnLightBorder,
+      // 愛車ショーケース黒帯・シグネチャーバッジ専用（塗装タイプ別）
+      '--showcase-band-bg': showcaseBandBg,
+      '--showcase-band-shadow': showcaseBandShadow,
+      '--showcase-sig-bg': showcaseSigBg,
+      '--showcase-sig-border': showcaseSigBorder,
       // サマリー累計コストカード専用（全色共通ダーク構造＋テーマライン）
       '--summary-hero-bg': `linear-gradient(145deg, ${summaryHeroStart} 0%, ${summaryHeroEnd} 100%)`,
       '--summary-hero-line': summaryHeroLine,
