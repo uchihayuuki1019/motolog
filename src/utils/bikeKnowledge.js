@@ -1481,7 +1481,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
   } else if (finish === 'mirror') {
     // 2層グラデーション：ニュートラルな黒×銀のミラーコートブラック（緑は枠・下端ライン等のアクセントのみ維持）
     showcaseBandBg =
-      'linear-gradient(124deg, transparent 0%, transparent 37%, rgba(226, 232, 240, 0.28) 41.5%, rgba(248, 250, 252, 0.8) 47%, rgba(248, 250, 252, 0.72) 52.5%, rgba(226, 232, 240, 0.34) 60%, rgba(203, 213, 225, 0.12) 68%, transparent 72%, rgba(255, 255, 255, 0.22) 75%, transparent 78%), linear-gradient(142deg, #08090b 0%, #121417 58%, #0a0b0d 100%)';
+      'linear-gradient(124deg, transparent 0%, transparent 37%, rgba(226, 232, 240, 0.2) 41.5%, rgba(248, 250, 252, 0.56) 47%, rgba(248, 250, 252, 0.5) 52.5%, rgba(226, 232, 240, 0.24) 60%, rgba(203, 213, 225, 0.08) 68%, transparent 72%, rgba(255, 255, 255, 0.16) 75%, transparent 78%), linear-gradient(142deg, #08090b 0%, #121417 58%, #0a0b0d 100%)';
     showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(0, 0, 0, 0.45)';
     showcaseSigBg =
       'linear-gradient(124deg, transparent 0%, transparent 35%, rgba(226, 232, 240, 0.14) 42%, rgba(248, 250, 252, 0.5) 47%, rgba(226, 232, 240, 0.12) 52.5%, transparent 59%), linear-gradient(140deg, #090b0e 0%, #13161b 100%)';
