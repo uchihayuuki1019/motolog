@@ -9442,7 +9442,7 @@ input[type="number"] {
 }
 
 :root[data-theme-finish="mirror"] .showcase-signature-plate {
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.8);
 }
 
 /* パールホワイト／プラチナ系テーマ専用：スペックヘッダー帯＆シグネチャーバッジの白金ライト反転 */
