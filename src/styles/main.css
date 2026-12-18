@@ -9445,6 +9445,11 @@ input[type="number"] {
   text-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.8);
 }
 
+:root[data-theme-finish="mirror"] .showcase-pwr-plate {
+  background: rgba(10, 18, 16, 0.76);
+  border-color: rgba(220, 245, 234, 0.34);
+}
+
 /* パールホワイト／プラチナ系テーマ専用：スペックヘッダー帯＆シグネチャーバッジの白金ライト反転 */
 :root[data-theme-surface="light-platinum"] .showcase-specs-header-band {
   color: #0f172a;

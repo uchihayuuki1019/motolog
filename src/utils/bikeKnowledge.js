@@ -1482,7 +1482,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     // 2層グラデーション：細い白銀ピーク芯の鏡面ハイライト＋サブ反射帯（左テキスト・右PWR領域は暗さを維持）
     const deepBase = mixHex(primary, '#0b1016', 0.72);
     const deepTint = mixHex(accent || primary, '#0f172a', 0.78);
-    showcaseBandBg = `linear-gradient(124deg, transparent 0%, transparent 45%, rgba(220, 245, 234, 0.16) 50%, rgba(248, 255, 252, 0.6) 54%, rgba(220, 245, 234, 0.14) 58.5%, transparent 62.5%, rgba(255, 255, 255, 0.25) 66%, transparent 70%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
+    showcaseBandBg = `linear-gradient(124deg, transparent 0%, transparent 37%, rgba(220, 245, 234, 0.28) 41.5%, rgba(245, 255, 250, 0.8) 47%, rgba(245, 255, 250, 0.72) 52.5%, rgba(210, 238, 225, 0.34) 60%, rgba(190, 224, 208, 0.12) 68%, transparent 72%, rgba(255, 255, 255, 0.22) 75%, transparent 78%), linear-gradient(142deg, ${deepBase} 0%, ${deepTint} 74%, ${deepBase} 100%)`;
     showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(0, 0, 0, 0.45)';
     showcaseSigBg = `linear-gradient(124deg, transparent 0%, transparent 35%, rgba(220, 245, 234, 0.14) 42%, rgba(248, 255, 252, 0.5) 47%, rgba(220, 245, 234, 0.12) 52.5%, transparent 59%), linear-gradient(140deg, ${deepBase} 0%, ${deepTint} 100%)`;
     showcaseSigBorder = hexAlpha(brightenForDark(accent || '#94a3b8'), 0.36);
