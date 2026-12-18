@@ -1479,9 +1479,10 @@ export function computeVehicleThemeTokens(bikeOrInput) {
     finalSummaryHeroGlow = 'rgba(148, 163, 184, 0.22)';
     finalSummaryHeroIcon = '#cbd5e1';
   } else if (finish === 'mirror') {
-    // 2層グラデーション：ニュートラルな黒×銀のミラーコートブラック（緑は枠・下端ライン等のアクセントのみ維持）
-    showcaseBandBg =
-      'linear-gradient(124deg, transparent 0%, transparent 56.2%, rgba(255, 255, 255, 0.88) 58.6%, rgba(255, 255, 255, 0.84) 59.2%, transparent 61.6%, transparent 63.4%, rgba(255, 255, 255, 0.3) 64.4%, transparent 65.4%), linear-gradient(142deg, #07090c 0%, #0b0f14 55%, #07090c 100%)';
+    // 鏡面クリアコート黒＋下縁エメラルド照り返し（選択チップ・+給油ボタンと世界観を統一、斜めストライプ撤去）
+    const isH2Mirror = resolved.preset === 'h2_mirror_green';
+    const edgeHex = isH2Mirror ? '#00a859' : accentHighlight || accent || '#94a3b8';
+    showcaseBandBg = `linear-gradient(to top, ${hexAlpha(edgeHex, 0.28)} 0%, ${hexAlpha(edgeHex, 0.11)} 18%, transparent 42%), linear-gradient(180deg, #1d2322 0%, #101414 48%, #070909 100%)`;
     showcaseBandShadow = 'inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 -1px 0 rgba(0, 0, 0, 0.45)';
     showcaseSigBg =
       'linear-gradient(124deg, transparent 0%, transparent 35%, rgba(226, 232, 240, 0.14) 42%, rgba(248, 250, 252, 0.5) 47%, rgba(226, 232, 240, 0.12) 52.5%, transparent 59%), linear-gradient(140deg, #090b0e 0%, #13161b 100%)';

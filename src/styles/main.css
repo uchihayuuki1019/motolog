@@ -9442,12 +9442,27 @@ input[type="number"] {
 }
 
 :root[data-theme-finish="mirror"] .showcase-specs-header-band {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 -8px 16px -10px var(--v-pill-border, #00a859);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -12px 20px -10px var(--v-pill-border, #00a859);
+}
+
+:root[data-theme-finish="mirror"] .showcase-specs-header-band::before {
+  content: '';
+  position: absolute;
+  width: 44px;
+  height: 2px;
+  bottom: 8px;
+  right: -10px;
+  background: var(--v-glint-bg, none);
+  box-shadow: var(--v-glint-shadow, none);
+  transform: rotate(-45deg);
+  transform-origin: center center;
+  pointer-events: none;
+  z-index: 1;
 }
 
 :root[data-theme-finish="mirror"] .showcase-specs-header-band::after {
   background: var(--v-pill-border, #00a859);
-  box-shadow: 0 0 10px var(--v-bar-glow, rgba(0, 168, 89, 0.42));
+  box-shadow: 0 0 10px var(--v-bar-glow, rgba(0, 168, 89, 0.48));
 }
 
 :root[data-theme-finish="mirror"] .showcase-signature-plate {
@@ -9455,8 +9470,8 @@ input[type="number"] {
 }
 
 :root[data-theme-finish="mirror"] .showcase-pwr-plate {
-  background: rgba(10, 12, 15, 0.78);
-  border-color: rgba(226, 232, 240, 0.34);
+  background: rgba(15, 20, 19, 0.64);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 /* パールホワイト／プラチナ系テーマ専用：スペックヘッダー帯＆シグネチャーバッジの白金ライト反転 */
