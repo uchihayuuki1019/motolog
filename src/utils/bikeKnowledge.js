@@ -911,7 +911,7 @@ export function computeVehicleThemeTokens(bikeOrInput) {
       pillUShadow = '0 3px 10px rgba(11, 44, 122, 0.2), 0 0 0 2px rgba(30, 86, 217, 0.14)';
 
       cardAccent = '#1e56d9';
-      cardAccentBright = '#60a5fa';
+      cardAccentBright = '#3b78f6';
       graphStroke = '#0f399b';
       graphFill = '#1e56d9';
       uiAccent = '#0f399b';

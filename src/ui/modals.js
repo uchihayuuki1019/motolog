@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=94';
+} from '../utils/bikeKnowledge.js?v=95';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=94';
+} from '../utils/fuelCalculator.js?v=95';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -7107,6 +7107,77 @@ export class ModalManager {
             errEl.hidden = false;
             submitBtn.disabled = false;
             submitBtn.textContent = 'ショーケースを保存';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * Photo Log 一括選択時の「日付変更」軽量モーダル
+   * - ネイティブ <input type="date">（16px以上・iOSズーム防止）
+   */
+  openBulkPhotoDateModal({ count = 0, initialDate = '', onSave }) {
+    const safeInitial = /^\d{4}-\d{2}-\d{2}$/.test(String(initialDate || ''))
+      ? String(initialDate)
+      : '';
+    this._openShell({
+      title: `選択中の ${count} 枚の日付を変更`,
+      subtitle: '撮影日のみ一括更新します（固定・位置調整は維持されます）',
+      bodyHtml: `
+        <form class="form-stack" id="bulk-photo-date-form">
+          <div class="field">
+            <label for="bulk-photo-date-input">新しい撮影日</label>
+            <input
+              type="date"
+              id="bulk-photo-date-input"
+              style="font-size: 16px;"
+              value="${escapeHtml(safeInitial)}"
+              required
+            />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-close>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-grow" id="bulk-photo-date-save" ${safeInitial ? '' : 'disabled'}>保存</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#bulk-photo-date-form');
+        const input = root.querySelector('#bulk-photo-date-input');
+        const saveBtn = root.querySelector('#bulk-photo-date-save');
+        let submitting = false;
+
+        const syncSaveDisabled = () => {
+          const valid = /^\d{4}-\d{2}-\d{2}$/.test(String(input?.value || '').trim());
+          if (saveBtn) saveBtn.disabled = submitting || !valid;
+        };
+        syncSaveDisabled();
+
+        input?.addEventListener('input', syncSaveDisabled);
+        input?.addEventListener('change', syncSaveDisabled);
+
+        form?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (submitting) return;
+          const nextDate = String(input?.value || '').trim();
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+          submitting = true;
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.textContent = '保存中...';
+          }
+          try {
+            const ok = await onSave?.(nextDate);
+            if (ok !== false) {
+              this.close();
+            }
+          } finally {
+            submitting = false;
+            if (saveBtn) {
+              saveBtn.textContent = '保存';
+              syncSaveDisabled();
+            }
           }
         });
       },

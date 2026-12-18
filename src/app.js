@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=94';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=94';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=95';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=95';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=94';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=94';
+} from './services/offlineStore.js?v=95';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=95';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=94';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=94';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=94';
-import { ModalManager } from './ui/modals.js?v=94';
+} from './services/supabaseClient.js?v=95';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=95';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=95';
+import { ModalManager } from './ui/modals.js?v=95';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=94';
+} from './utils/bikeKnowledge.js?v=95';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=94';
+} from './utils/currency.js?v=95';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=94';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=94';
+} from './utils/fuelCalculator.js?v=95';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=95';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2890,14 +2890,21 @@ function buildShowcaseGalleryPageHtml(bike) {
   const bulkActionBarHtml = isSelectMode
     ? `
       <div class="showcase-gallery-bulk-bar" role="region" aria-label="一括操作">
-        <span class="showcase-gallery-bulk-count">${selectedCount} 枚選択中</span>
+        <span class="showcase-gallery-bulk-count">${selectedCount}枚選択</span>
         <div class="showcase-gallery-bulk-actions">
+          <button type="button" class="showcase-gallery-bulk-btn" data-gallery-bulk-action="date" ${selectedCount === 0 ? 'disabled' : ''}>
+            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+              <rect x="3.5" y="5" width="17" height="15.5" rx="2" stroke="currentColor" stroke-width="1.8" fill="none" />
+              <path d="M8 3.5v3M16 3.5v3M3.5 9.5h17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <span>日付変更</span>
+          </button>
           ${
             activeFilter === 'pinned'
-              ? `<button type="button" class="showcase-gallery-bulk-btn" data-gallery-bulk-action="unstar" ${selectedCount === 0 ? 'disabled' : ''}>ベストショット解除</button>`
+              ? `<button type="button" class="showcase-gallery-bulk-btn" data-gallery-bulk-action="unstar" ${selectedCount === 0 ? 'disabled' : ''}>★ 解除</button>`
               : allSelectedAreStarred
-                ? `<button type="button" class="showcase-gallery-bulk-btn" data-gallery-bulk-action="unstar" ${selectedCount === 0 ? 'disabled' : ''}>ベストショット解除</button>`
-                : `<button type="button" class="showcase-gallery-bulk-btn is-primary" data-gallery-bulk-action="star" ${selectedCount === 0 ? 'disabled' : ''}>ベストショットに追加</button>`
+                ? `<button type="button" class="showcase-gallery-bulk-btn" data-gallery-bulk-action="unstar" ${selectedCount === 0 ? 'disabled' : ''}>★ 解除</button>`
+                : `<button type="button" class="showcase-gallery-bulk-btn is-primary" data-gallery-bulk-action="star" ${selectedCount === 0 ? 'disabled' : ''}>★ 追加</button>`
           }
           <button type="button" class="showcase-gallery-bulk-btn is-danger" data-gallery-bulk-action="delete" ${selectedCount === 0 ? 'disabled' : ''}>削除</button>
         </div>
@@ -7243,7 +7250,9 @@ function bindMainEvents() {
       const selectedPhotos = visibleList.filter((p) => state.showcaseGallerySelectedIds.has(p.id));
       if (!selectedPhotos.length) return;
 
-      if (bulkAction === 'star') {
+      if (bulkAction === 'date') {
+        openBulkShowcaseDateEditor(bike, selectedPhotos);
+      } else if (bulkAction === 'star') {
         await bulkSetShowcaseStar(bike, selectedPhotos.map((p) => p.id), true);
       } else if (bulkAction === 'unstar') {
         await bulkSetShowcaseStar(bike, selectedPhotos.map((p) => p.id), false);
@@ -10174,6 +10183,78 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
       },
     }
   );
+}
+
+function openBulkShowcaseDateEditor(bike, selectedPhotos = []) {
+  if (!bike || !selectedPhotos.length) return;
+  const dates = selectedPhotos
+    .map((p) => String(p.date || '').trim())
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  let initialDate = '';
+  if (dates.length > 0) {
+    const unique = [...new Set(dates)];
+    initialDate = unique.length === 1 ? unique[0] : [...dates].sort((a, b) => b.localeCompare(a))[0];
+  } else {
+    const now = new Date();
+    initialDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+
+  modals.openBulkPhotoDateModal({
+    count: selectedPhotos.length,
+    initialDate,
+    onSave: async (nextDate) => bulkUpdateShowcasePhotoDate(bike, selectedPhotos, nextDate),
+  });
+}
+
+async function bulkUpdateShowcasePhotoDate(bike, targetPhotos = [], nextDate = '') {
+  if (!bike || !targetPhotos.length || !/^\d{4}-\d{2}-\d{2}$/.test(String(nextDate || ''))) {
+    return false;
+  }
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+
+  const targetKeySet = new Set();
+  const nextPhotoDates = { ...(profile.photo_dates || {}) };
+  for (const ph of targetPhotos) {
+    targetKeySet.add(ph.id);
+    if (ph.path) targetKeySet.add(ph.path);
+    if (ph.dedupKey) targetKeySet.add(ph.dedupKey);
+    for (const a of ph.aliasIds || []) targetKeySet.add(a);
+
+    nextPhotoDates[ph.id] = nextDate;
+    if (ph.dedupKey && ph.dedupKey !== ph.id) {
+      nextPhotoDates[ph.dedupKey] = nextDate;
+    }
+  }
+
+  const nextUploaded = (profile.uploaded_photos || []).map((up) => {
+    const uid = String(up.id || up.path || '').trim();
+    const upPath = String(up.path || '').trim();
+    const matched =
+      targetKeySet.has(uid) ||
+      targetKeySet.has(upPath) ||
+      targetKeySet.has(normalizePhotoDedupKey(upPath));
+    return matched ? { ...up, date: nextDate } : up;
+  });
+
+  try {
+    // 撮影日フィールドのみを1回で安全に一括保存（ベストショット・固定3枚・位置調整データは完全維持）
+    await applyBikeCarePatch(latest.id, {
+      showcase_profile: {
+        ...profile,
+        uploaded_photos: nextUploaded,
+        photo_dates: nextPhotoDates,
+      },
+    });
+    state.showcaseGallerySelectMode = false;
+    state.showcaseGallerySelectedIds.clear();
+    showToast(`${targetPhotos.length}枚の日付を ${nextDate.replace(/-/g, '/')} に変更しました`, 'success');
+    render();
+    return true;
+  } catch (err) {
+    showToast(`日付の一括変更に失敗しました: ${err.message}`, 'error');
+    return false;
+  }
 }
 
 async function updateShowcasePhotoDate(bike, ph, nextDate) {
