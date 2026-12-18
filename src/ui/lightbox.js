@@ -22,6 +22,7 @@ export class PhotoLightbox {
     this.touchStartY = 0;
     this._lastGestureEndAt = 0;
     this._busyAction = false;
+    this._dateEditorOpen = false;
     this._onKeyDown = this._handleKeyDown.bind(this);
   }
 
@@ -62,6 +63,7 @@ export class PhotoLightbox {
     this._resetZoom(false);
     this.options = null;
     this._busyAction = false;
+    this._dateEditorOpen = false;
     this.el.classList.remove('is-open');
     this._syncBodyScrollLock();
     document.removeEventListener('keydown', this._onKeyDown);
@@ -178,8 +180,33 @@ export class PhotoLightbox {
         </div>
         <button type="button" class="lightbox-nav next" data-action="next" aria-label="次の写真">›</button>
       </div>
-      <div class="lightbox-caption"></div>
+      <div class="lightbox-footer">
+        <div class="lightbox-footer-row">
+          <div class="lightbox-caption"></div>
+          <button type="button" class="lightbox-date-pill" data-action="open-date-editor" aria-label="撮影日を編集" hidden>
+            <span class="lightbox-date-pill-text"></span>
+            <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+              <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4L16.5 3.5z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+            </svg>
+          </button>
+        </div>
+        <div class="lightbox-date-editor" hidden>
+          <input type="date" class="lightbox-date-input" aria-label="撮影日" />
+          <div class="lightbox-date-editor-actions">
+            <button type="button" class="lightbox-date-btn is-cancel" data-action="cancel-date">キャンセル</button>
+            <button type="button" class="lightbox-date-btn is-save" data-action="save-date">保存</button>
+          </div>
+        </div>
+      </div>
     `;
+
+    // フッター内のタップ・スワイプが背後の画像操作や背景閉じと競合しないよう完全隔離
+    const footerEl = el.querySelector('.lightbox-footer');
+    if (footerEl) {
+      ['touchstart', 'touchmove', 'touchend', 'pointerdown'].forEach((evtName) => {
+        footerEl.addEventListener(evtName, (ev) => ev.stopPropagation(), { passive: true });
+      });
+    }
 
     el.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-action]');
@@ -188,6 +215,32 @@ export class PhotoLightbox {
         if (action === 'close') this.close();
         if (action === 'prev') this._step(-1);
         if (action === 'next') this._step(1);
+        if (action === 'open-date-editor') {
+          e.stopPropagation();
+          this._openDateEditor();
+          return;
+        }
+        if (action === 'cancel-date') {
+          e.stopPropagation();
+          this._dateEditorOpen = false;
+          this._renderToolbarAndCaption();
+          return;
+        }
+        if (action === 'save-date' && this.options?.onUpdateDate && !this._busyAction) {
+          e.stopPropagation();
+          const input = this.el.querySelector('.lightbox-date-input');
+          const nextDate = String(input?.value || '').trim();
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+          this._busyAction = true;
+          try {
+            await this.options.onUpdateDate(this.index, nextDate);
+            this._dateEditorOpen = false;
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
+          return;
+        }
         if (action === 'toggle-star' && this.options?.onToggleStar && !this._busyAction) {
           this._busyAction = true;
           try {
@@ -558,14 +611,36 @@ export class PhotoLightbox {
 
   _step(delta) {
     if (this.photos.length <= 1) return;
+    this._dateEditorOpen = false;
     this.index = (this.index + delta + this.photos.length) % this.photos.length;
     this._resetZoom(false);
     this._render();
   }
 
+  _openDateEditor() {
+    if (!this.el || typeof this.options?.getDateInfo !== 'function') return;
+    const info = this.options.getDateInfo(this.index);
+    if (!info) return;
+    this._dateEditorOpen = true;
+    this._renderToolbarAndCaption();
+    const input = this.el.querySelector('.lightbox-date-input');
+    if (input) {
+      input.value = info.date || '';
+      try {
+        input.focus();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   _renderToolbarAndCaption() {
     if (!this.el) return;
     const captionEl = this.el.querySelector('.lightbox-caption');
+    const datePillBtn = this.el.querySelector('.lightbox-date-pill');
+    const datePillText = this.el.querySelector('.lightbox-date-pill-text');
+    const dateEditorEl = this.el.querySelector('.lightbox-date-editor');
+    const dateInputEl = this.el.querySelector('.lightbox-date-input');
     const starBtn = this.el.querySelector('.lightbox-star-btn');
     const pinBtn = this.el.querySelector('.lightbox-pin-btn');
     const adjustBtn = this.el.querySelector('.lightbox-adjust-btn');
@@ -577,6 +652,27 @@ export class PhotoLightbox {
         : this.caption;
     captionEl.innerHTML = dynamicCaption ? escapeHtml(dynamicCaption) : '';
     captionEl.style.display = dynamicCaption ? 'block' : 'none';
+
+    const dateInfo =
+      typeof this.options?.getDateInfo === 'function'
+        ? this.options.getDateInfo(this.index)
+        : null;
+
+    if (datePillBtn && datePillText && dateEditorEl) {
+      if (dateInfo && dateInfo.editable !== false) {
+        const displayLabel = dateInfo.date ? dateInfo.date.replace(/-/g, '/') : '日付を設定';
+        datePillText.textContent = displayLabel;
+        datePillBtn.hidden = Boolean(this._dateEditorOpen);
+        dateEditorEl.hidden = !this._dateEditorOpen;
+        if (this._dateEditorOpen && dateInputEl && !dateInputEl.value && dateInfo.date) {
+          dateInputEl.value = dateInfo.date;
+        }
+      } else {
+        datePillBtn.hidden = true;
+        dateEditorEl.hidden = true;
+        this._dateEditorOpen = false;
+      }
+    }
 
     const state =
       typeof this.options?.getToolbarState === 'function'

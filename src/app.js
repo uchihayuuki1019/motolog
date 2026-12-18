@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=93';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=93';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=94';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=94';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=93';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=93';
+} from './services/offlineStore.js?v=94';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=94';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=93';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=93';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=93';
-import { ModalManager } from './ui/modals.js?v=93';
+} from './services/supabaseClient.js?v=94';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=94';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=94';
+import { ModalManager } from './ui/modals.js?v=94';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=93';
+} from './utils/bikeKnowledge.js?v=94';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=93';
+} from './utils/currency.js?v=94';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=93';
-import { compressImageFile } from './utils/imageCompressor.js?v=93';
+} from './utils/fuelCalculator.js?v=94';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=94';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -2214,6 +2214,20 @@ function collectBikeShowcasePhotos(bike) {
     }
   }
 
+  // 5. Photo Log 上で編集・上書きされた撮影日（photo_dates）を反映
+  const customDates = profile.photo_dates || {};
+  if (Object.keys(customDates).length > 0) {
+    for (const ph of photos) {
+      const candidates = [ph.id, ph.dedupKey, ...(ph.aliasIds || [])].filter(Boolean);
+      for (const k of candidates) {
+        if (customDates[k]) {
+          ph.date = customDates[k];
+          break;
+        }
+      }
+    }
+  }
+
   return photos;
 }
 
@@ -2819,7 +2833,7 @@ function buildShowcaseGalleryPageHtml(bike) {
       </div>
     `
       : `
-      <div class="showcase-gallery-grid ${isSelectMode ? 'is-select-mode' : ''}" role="list" aria-label="愛車陳列室の写真一覧">
+      <div class="showcase-gallery-grid ${isSelectMode ? 'is-select-mode' : ''}" role="list" aria-label="Photo Log の写真一覧">
         ${visiblePhotos
           .map((ph, idx) => {
             const isFixedPin = pinnedSet.has(ph.id);
@@ -2897,7 +2911,7 @@ function buildShowcaseGalleryPageHtml(bike) {
         <div class="fuel-all-header-left">
           <button type="button" class="fuel-back-btn" data-action="close-showcase-gallery">← 愛車へ</button>
           <div class="fuel-all-title-wrap">
-            <h3 class="fuel-all-title">陳列室・ベストショット</h3>
+            <h3 class="fuel-all-title">Photo Log</h3>
             <div class="fuel-all-sub">${escapeHtml(bike.name)}</div>
           </div>
         </div>
@@ -2911,7 +2925,7 @@ function buildShowcaseGalleryPageHtml(bike) {
         </div>
       </div>
 
-      <div class="trip-cost-subseg showcase-gallery-tabs" role="tablist" aria-label="陳列室の表示切り替え">
+      <div class="trip-cost-subseg showcase-gallery-tabs" role="tablist" aria-label="Photo Log の表示切り替え">
         <button type="button" class="trip-cost-subseg-btn ${activeFilter === 'pinned' ? 'is-active' : ''}" data-showcase-gallery-filter="pinned" role="tab" aria-selected="${activeFilter === 'pinned'}">
           ベストショット (${orderedBestShots.length})
         </button>
@@ -10074,11 +10088,10 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
 
   const buildCaption = (ph) => {
     if (!ph) return '';
-    const dateStr = ph.date ? ph.date.replace(/-/g, '/') : '';
     if (ph.source === 'trip') {
-      return [ph.tripTitle || ph.caption, dateStr].filter(Boolean).join(' · ');
+      return ph.tripTitle || ph.caption || '';
     }
-    return dateStr || ph.caption || '';
+    return '';
   };
 
   lightbox.open(
@@ -10087,6 +10100,22 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
     buildCaption(mutableList[startIndex]),
     {
       getCaption: (idx) => buildCaption(mutableList[idx]),
+      getDateInfo: (idx) => {
+        const ph = mutableList[idx];
+        if (!ph) return null;
+        return {
+          date: ph.date || '',
+          editable: true,
+        };
+      },
+      onUpdateDate: async (idx, nextDate) => {
+        const ph = mutableList[idx];
+        if (!ph) return;
+        const ok = await updateShowcasePhotoDate(getLatestBike(), ph, nextDate);
+        if (ok) {
+          mutableList[idx] = { ...ph, date: nextDate };
+        }
+      },
       getToolbarState: (idx) => {
         const ph = mutableList[idx];
         if (!ph) return null;
@@ -10145,6 +10174,44 @@ function openShowcaseLightbox(bike, photoList, startIndex = 0, { isBestShotConte
       },
     }
   );
+}
+
+async function updateShowcasePhotoDate(bike, ph, nextDate) {
+  if (!bike || !ph || !/^\d{4}-\d{2}-\d{2}$/.test(String(nextDate || ''))) return false;
+  const latest = state.bikes.find((b) => b.id === bike.id) || bike;
+  const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+
+  const nextUploaded = (profile.uploaded_photos || []).map((up) => {
+    const uid = String(up.id || up.path || '').trim();
+    const upPath = String(up.path || '').trim();
+    const isMatch =
+      uid === ph.id ||
+      upPath === ph.path ||
+      (ph.dedupKey && normalizePhotoDedupKey(upPath) === ph.dedupKey);
+    return isMatch ? { ...up, date: nextDate } : up;
+  });
+
+  const nextPhotoDates = { ...(profile.photo_dates || {}) };
+  nextPhotoDates[ph.id] = nextDate;
+  if (ph.dedupKey && ph.dedupKey !== ph.id) {
+    nextPhotoDates[ph.dedupKey] = nextDate;
+  }
+
+  try {
+    await applyBikeCarePatch(latest.id, {
+      showcase_profile: {
+        ...profile,
+        uploaded_photos: nextUploaded,
+        photo_dates: nextPhotoDates,
+      },
+    });
+    showToast(`日付を ${nextDate.replace(/-/g, '/')} に更新しました`, 'success');
+    render();
+    return true;
+  } catch (err) {
+    showToast(`日付の保存に失敗しました: ${err.message}`, 'error');
+    return false;
+  }
 }
 
 function openShowcasePhotoPositionEditor(bike, ph) {
@@ -10321,7 +10388,7 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
 
   if (deletable.length === 0) {
     if (protectedTripCount > 0 && protectedCoverCount === 0) {
-      showToast('旅の写真は陳列室から削除できません（旅詳細から削除できます）', 'info');
+      showToast('旅の写真は Photo Log から削除できません（旅詳細から削除できます）', 'info');
     } else if (protectedCoverCount > 0 && protectedTripCount === 0) {
       showToast('車両カバー写真は車両編集から変更できます', 'info');
     } else {
@@ -10417,6 +10484,10 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
     for (const k of Object.keys(nextPositions)) {
       if (isRemovedId(k)) delete nextPositions[k];
     }
+    const nextPhotoDates = { ...(profile.photo_dates || {}) };
+    for (const k of Object.keys(nextPhotoDates)) {
+      if (isRemovedId(k)) delete nextPhotoDates[k];
+    }
 
     await applyBikeCarePatch(latest.id, {
       showcase_profile: {
@@ -10425,6 +10496,7 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
         showcase_photo_ids: nextStarred,
         pinned_photo_ids: nextPinned,
         photo_positions: nextPositions,
+        photo_dates: nextPhotoDates,
       },
     });
 
@@ -10458,9 +10530,13 @@ async function uploadShowcaseGalleryPhotos(bike, files) {
   showToast(`写真 ${selected.length} 枚を圧縮・保存中...`, 'info');
   try {
     const compressed = [];
+    const extractedDates = [];
     for (const file of selected) {
+      // Canvas 圧縮前に元の File から EXIF 撮影日を抽出（フォールバック: lastModified → 当日）
+      const takenDate = await extractPhotoDateFromFile(file);
       const c = await compressImageFile(file);
       compressed.push(c);
+      extractedDates.push(takenDate);
     }
     const uploadedPaths = await repo.uploadShowcasePhotos(latest.id, compressed);
     if (!uploadedPaths.length) return;
@@ -10471,7 +10547,7 @@ async function uploadShowcaseGalleryPhotos(bike, files) {
     const newEntries = uploadedPaths.map((p, idx) => ({
       id: repo.isSupabase() ? p : `sc-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       path: p,
-      date: todayStr,
+      date: extractedDates[idx] || todayStr,
       caption: latest.name || 'ベストショット',
     }));
     const nextUploaded = [...newEntries, ...(profile.uploaded_photos || [])].slice(0, 60);

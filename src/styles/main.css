@@ -5348,11 +5348,106 @@ input[type="number"] {
   right: 10px;
 }
 
+.lightbox-footer {
+  padding: 8px 16px calc(16px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  touch-action: manipulation;
+}
+
+.lightbox-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .lightbox-caption {
-  padding: 10px 16px calc(16px + var(--safe-bottom));
+  padding: 0;
   text-align: center;
   font-size: 13px;
-  color: #cbd5e1;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.lightbox-date-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.lightbox-date-pill[hidden] {
+  display: none;
+}
+
+.lightbox-date-pill:active {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.lightbox-date-editor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.lightbox-date-editor[hidden] {
+  display: none;
+}
+
+.lightbox-date-input {
+  font-size: 16px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  color-scheme: dark;
+  min-height: 36px;
+}
+
+.lightbox-date-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lightbox-date-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lightbox-date-btn.is-save {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
 }
 
 /* ==========================================================================
@@ -8114,7 +8209,7 @@ input[type="number"] {
   transform: translateX(-50%);
   width: calc(100% - 28px);
   max-width: 440px;
-  z-index: 90;
+  z-index: 160;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -10202,6 +10297,15 @@ input[type="number"] {
 
 .showcase-gallery-tabs {
   margin-top: 2px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.showcase-gallery-tabs .trip-cost-subseg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  width: 100%;
 }
 
 .showcase-gallery-groups {

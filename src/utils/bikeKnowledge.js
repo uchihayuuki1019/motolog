@@ -2522,6 +2522,15 @@ export function normalizeShowcaseProfile(raw) {
     }
   }
 
+  const photoDates = {};
+  if (src.photo_dates && typeof src.photo_dates === 'object' && !Array.isArray(src.photo_dates)) {
+    for (const [rawKey, val] of Object.entries(src.photo_dates)) {
+      const k = String(rawKey || '').trim();
+      const d = cleanDate(val);
+      if (k && d) photoDates[k] = d;
+    }
+  }
+
   // 旧 drivetrain 単一フィールドからの自動振り分け互換
   let transmission = String(specsSrc.transmission || '').trim().slice(0, 30);
   let driveType = String(specsSrc.drive_type || '').trim().slice(0, 30);
@@ -2561,6 +2570,7 @@ export function normalizeShowcaseProfile(raw) {
     pinned_photo_ids: pinnedPhotoIds,
     uploaded_photos: uploadedPhotos.slice(0, 60),
     photo_positions: photoPositions,
+    photo_dates: photoDates,
     notes: String(src.notes || '').trim().slice(0, 600),
   };
 }
