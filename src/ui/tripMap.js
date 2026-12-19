@@ -27,12 +27,265 @@ export const OPENFREEMAP_STYLES = {
     label: '標準',
     url: 'https://tiles.openfreemap.org/styles/liberty',
   },
+  bright: {
+    id: 'bright',
+    label: 'ブライト',
+    url: 'https://tiles.openfreemap.org/styles/bright',
+  },
   fiord: {
     id: 'fiord',
     label: 'ダーク',
     url: 'https://tiles.openfreemap.org/styles/fiord',
   },
+  dark: {
+    id: 'dark',
+    label: 'ナイト',
+    url: 'https://tiles.openfreemap.org/styles/dark',
+  },
+  sepia: {
+    id: 'sepia',
+    label: 'セピア',
+    baseUrl: 'https://tiles.openfreemap.org/styles/positron',
+    customTheme: 'sepia',
+  },
+  monochrome: {
+    id: 'monochrome',
+    label: 'モノクロ',
+    baseUrl: 'https://tiles.openfreemap.org/styles/positron',
+    customTheme: 'monochrome',
+  },
 };
+
+const customStyleJsonCache = new Map();
+let basePositronJsonPromise = null;
+
+function clampByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function hslToRgb(h, s, l) {
+  const hh = (((h % 360) + 360) % 360) / 360;
+  const ss = Math.max(0, Math.min(1, s));
+  const ll = Math.max(0, Math.min(1, l));
+  if (ss === 0) {
+    const v = clampByte(ll * 255);
+    return [v, v, v];
+  }
+  const q = ll < 0.5 ? ll * (1 + ss) : ll + ss - ll * ss;
+  const p = 2 * ll - q;
+  const hue2rgb = (t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return [
+    clampByte(hue2rgb(hh + 1 / 3) * 255),
+    clampByte(hue2rgb(hh) * 255),
+    clampByte(hue2rgb(hh - 1 / 3) * 255),
+  ];
+}
+
+function parseCssColor(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  const hex3 = s.match(/^#([0-9a-f]{3})$/i);
+  if (hex3) {
+    const h = hex3[1];
+    return {
+      r: parseInt(h[0] + h[0], 16),
+      g: parseInt(h[1] + h[1], 16),
+      b: parseInt(h[2] + h[2], 16),
+      a: 1,
+    };
+  }
+  const hex6 = s.match(/^#([0-9a-f]{6})([0-9a-f]{2})?$/i);
+  if (hex6) {
+    return {
+      r: parseInt(hex6[1].slice(0, 2), 16),
+      g: parseInt(hex6[1].slice(2, 4), 16),
+      b: parseInt(hex6[1].slice(4, 6), 16),
+      a: hex6[2] ? parseInt(hex6[2], 16) / 255 : 1,
+    };
+  }
+  const rgb = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgb) {
+    return {
+      r: clampByte(Number(rgb[1])),
+      g: clampByte(Number(rgb[2])),
+      b: clampByte(Number(rgb[3])),
+      a: rgb[4] != null ? Math.max(0, Math.min(1, Number(rgb[4]))) : 1,
+    };
+  }
+  const hsl = s.match(/^hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (hsl) {
+    const [r, g, b] = hslToRgb(Number(hsl[1]), Number(hsl[2]) / 100, Number(hsl[3]) / 100);
+    return {
+      r,
+      g,
+      b,
+      a: hsl[4] != null ? Math.max(0, Math.min(1, Number(hsl[4]))) : 1,
+    };
+  }
+  return null;
+}
+
+function formatRgba(r, g, b, a = 1) {
+  if (a >= 0.995) {
+    return `rgb(${clampByte(r)}, ${clampByte(g)}, ${clampByte(b)})`;
+  }
+  return `rgba(${clampByte(r)}, ${clampByte(g)}, ${clampByte(b)}, ${Number(a.toFixed(3))})`;
+}
+
+function transformColorForTheme(colorStr, theme, layerRole) {
+  const c = parseCssColor(colorStr);
+  if (!c) return colorStr;
+  const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+
+  if (theme === 'monochrome') {
+    if (layerRole === 'water') {
+      return formatRgba(203, 209, 216, c.a);
+    }
+    if (layerRole === 'text') {
+      const g = Math.min(82, lum * 0.72);
+      return formatRgba(g, g + 2, g + 5, c.a);
+    }
+    if (layerRole === 'halo') {
+      return formatRgba(248, 249, 250, c.a);
+    }
+    if (layerRole === 'road') {
+      const g = lum > 220 ? 250 : lum > 170 ? 214 : Math.max(125, lum * 0.88);
+      return formatRgba(g, g, g, c.a);
+    }
+    return formatRgba(lum, lum, lum, c.a);
+  }
+
+  if (theme === 'sepia') {
+    if (layerRole === 'background') {
+      return formatRgba(244, 236, 220, c.a);
+    }
+    if (layerRole === 'water') {
+      return formatRgba(156, 180, 191, c.a);
+    }
+    if (layerRole === 'park') {
+      return formatRgba(214, 212, 182, c.a);
+    }
+    if (layerRole === 'building') {
+      return formatRgba(228, 215, 192, c.a);
+    }
+    if (layerRole === 'road') {
+      if (lum > 235) return formatRgba(250, 242, 227, c.a);
+      if (lum > 195) return formatRgba(216, 186, 144, c.a);
+      return formatRgba(192, 134, 74, c.a);
+    }
+    if (layerRole === 'text') {
+      return formatRgba(78, 58, 42, c.a);
+    }
+    if (layerRole === 'halo') {
+      return formatRgba(247, 240, 226, c.a);
+    }
+    const sr = Math.min(255, c.r * 0.42 + c.g * 0.68 + c.b * 0.16 + 18);
+    const sg = Math.min(255, c.r * 0.36 + c.g * 0.6 + c.b * 0.14 + 12);
+    const sb = Math.min(255, c.r * 0.27 + c.g * 0.48 + c.b * 0.12 + 4);
+    return formatRgba(sr, sg, sb, c.a);
+  }
+
+  return colorStr;
+}
+
+function inferLayerRole(layer, propKey) {
+  const id = String(layer?.id || '').toLowerCase();
+  const srcLayer = String(layer?.['source-layer'] || '').toLowerCase();
+  const type = String(layer?.type || '').toLowerCase();
+  if (propKey.includes('halo')) return 'halo';
+  if (propKey.includes('text-color')) return 'text';
+  if (type === 'background') return 'background';
+  if (srcLayer.includes('water') || id.includes('water') || id.includes('river') || id.includes('ocean')) {
+    return 'water';
+  }
+  if (
+    srcLayer.includes('park') ||
+    srcLayer.includes('landcover') ||
+    id.includes('park') ||
+    id.includes('wood') ||
+    id.includes('grass') ||
+    id.includes('forest')
+  ) {
+    return 'park';
+  }
+  if (srcLayer.includes('building') || id.includes('building')) {
+    return 'building';
+  }
+  if (
+    srcLayer.includes('transportation') ||
+    id.includes('road') ||
+    id.includes('highway') ||
+    id.includes('motorway') ||
+    id.includes('trunk') ||
+    id.includes('street') ||
+    id.includes('bridge') ||
+    id.includes('tunnel')
+  ) {
+    return 'road';
+  }
+  return 'other';
+}
+
+function transformPaintValueDeep(val, theme, layerRole) {
+  if (typeof val === 'string') {
+    return transformColorForTheme(val, theme, layerRole);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => transformPaintValueDeep(item, theme, layerRole));
+  }
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = transformPaintValueDeep(v, theme, layerRole);
+    }
+    return out;
+  }
+  return val;
+}
+
+async function resolveStyleSpec(styleId) {
+  const meta = OPENFREEMAP_STYLES[styleId] || OPENFREEMAP_STYLES.positron;
+  if (!meta.customTheme) {
+    return meta.url;
+  }
+  if (customStyleJsonCache.has(meta.id)) {
+    return JSON.parse(JSON.stringify(customStyleJsonCache.get(meta.id)));
+  }
+  try {
+    if (!basePositronJsonPromise) {
+      basePositronJsonPromise = fetch(meta.baseUrl).then((res) => {
+        if (!res.ok) throw new Error(`Style fetch failed: ${res.status}`);
+        return res.json();
+      });
+    }
+    const baseJson = await basePositronJsonPromise;
+    const cloned = JSON.parse(JSON.stringify(baseJson));
+    if (Array.isArray(cloned.layers)) {
+      for (const layer of cloned.layers) {
+        if (!layer?.paint || typeof layer.paint !== 'object') continue;
+        for (const [propKey, propVal] of Object.entries(layer.paint)) {
+          if (!/color/i.test(propKey)) continue;
+          const role = inferLayerRole(layer, propKey);
+          layer.paint[propKey] = transformPaintValueDeep(propVal, meta.customTheme, role);
+        }
+      }
+    }
+    customStyleJsonCache.set(meta.id, cloned);
+    return JSON.parse(JSON.stringify(cloned));
+  } catch (err) {
+    console.warn('[MotoLog TripMap] custom style fallback to positron:', err);
+    basePositronJsonPromise = null;
+    return OPENFREEMAP_STYLES.positron.url;
+  }
+}
 
 const DEFAULT_CENTER_JP = [138.7274, 35.3606]; // 富士山周辺（初期ピン0件時）
 const DEFAULT_ZOOM_EMPTY = 5.4;
@@ -260,14 +513,17 @@ export class TripRouteMapController {
       waypoints.length > 0 ? [waypoints[0].lng, waypoints[0].lat] : DEFAULT_CENTER_JP;
     const initialZoom = waypoints.length > 0 ? 11 : DEFAULT_ZOOM_EMPTY;
 
-    const styleUrl = OPENFREEMAP_STYLES[styleId].url;
+    const styleSpec = await resolveStyleSpec(styleId);
+    if (!container.isConnected) {
+      return { ok: false, error: 'cancelled' };
+    }
     try {
       this.map = new this.maplibregl.Map({
         container,
-        style: styleUrl,
+        style: styleSpec,
         center: initialCenter,
         zoom: initialZoom,
-        attributionControl: true,
+        attributionControl: false,
         pitchWithRotate: false,
       });
     } catch (err) {
@@ -276,6 +532,10 @@ export class TripRouteMapController {
 
     try {
       this.map.addControl(
+        new this.maplibregl.AttributionControl({ compact: true }),
+        'bottom-right'
+      );
+      this.map.addControl(
         new this.maplibregl.NavigationControl({ showCompass: false }),
         'bottom-right'
       );
@@ -283,14 +543,18 @@ export class TripRouteMapController {
       // ignore
     }
 
+    this._collapseAttributionControl();
+
     this.styleLoaded = false;
     this.map.on('load', () => {
       this.styleLoaded = true;
+      this._collapseAttributionControl();
       this._renderRouteAndMarkers({ fitBounds: true });
     });
 
     this.map.on('style.load', () => {
       this.styleLoaded = true;
+      this._collapseAttributionControl();
       if (this.pendingDataRender) {
         this.pendingDataRender = false;
         this._renderRouteAndMarkers({ fitBounds: false });
@@ -329,13 +593,32 @@ export class TripRouteMapController {
     }
   }
 
-  setMapStyle(styleId) {
+  _collapseAttributionControl() {
+    if (!this.container) return;
+    const collapseNow = () => {
+      const attrib = this.container?.querySelector('.maplibregl-ctrl-attrib');
+      if (!attrib) return;
+      attrib.classList.add('maplibregl-compact');
+      attrib.classList.remove('maplibregl-compact-show');
+      if (attrib.hasAttribute('open')) {
+        attrib.removeAttribute('open');
+      }
+    };
+    collapseNow();
+    requestAnimationFrame(collapseNow);
+    setTimeout(collapseNow, 120);
+  }
+
+  async setMapStyle(styleId) {
     const nextId = OPENFREEMAP_STYLES[styleId] ? styleId : 'positron';
     this.currentStyleId = nextId;
     if (!this.map) return;
     this.styleLoaded = false;
     this.pendingDataRender = true;
-    this.map.setStyle(OPENFREEMAP_STYLES[nextId].url);
+    const styleSpec = await resolveStyleSpec(nextId);
+    if (!this.map || this.currentStyleId !== nextId) return;
+    this.map.setStyle(styleSpec);
+    this._collapseAttributionControl();
   }
 
   updateRouteData(routeData, { fitBounds = false } = {}) {
@@ -499,21 +782,40 @@ export class TripRouteMapController {
     wrap.className = 'trip-map-popup';
 
     const photos = this._getWaypointPhotoUrls(wp);
-    if (photos.length === 1) {
+    const buildPhotoCard = (ph, isSingle) => {
+      const box = document.createElement('div');
+      box.className = isSingle ? 'trip-map-popup-photo-wrap is-single' : 'trip-map-popup-photo-wrap';
       const img = document.createElement('img');
-      img.className = 'trip-map-popup-img';
-      img.src = photos[0].url;
+      img.className = isSingle ? 'trip-map-popup-img' : 'trip-map-popup-thumb';
+      img.src = ph.url;
       img.alt = wp.label || 'スポット写真';
-      wrap.appendChild(img);
+      box.appendChild(img);
+      if (typeof this.callbacks.onDetachPhoto === 'function') {
+        const detachBtn = document.createElement('button');
+        detachBtn.type = 'button';
+        detachBtn.className = 'trip-map-popup-detach-btn';
+        detachBtn.textContent = '× 解除';
+        detachBtn.setAttribute('aria-label', 'この写真の紐付けを解除して未配置に戻す');
+        detachBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (this.activePopup) {
+            this.activePopup.remove();
+            this.activePopup = null;
+          }
+          this.callbacks.onDetachPhoto(wp, ph.id);
+        });
+        box.appendChild(detachBtn);
+      }
+      return box;
+    };
+
+    if (photos.length === 1) {
+      wrap.appendChild(buildPhotoCard(photos[0], true));
     } else if (photos.length > 1) {
       const strip = document.createElement('div');
       strip.className = 'trip-map-popup-strip';
       for (const ph of photos.slice(0, 6)) {
-        const img = document.createElement('img');
-        img.className = 'trip-map-popup-thumb';
-        img.src = ph.url;
-        img.alt = wp.label || 'スポット写真';
-        strip.appendChild(img);
+        strip.appendChild(buildPhotoCard(ph, false));
       }
       wrap.appendChild(strip);
     }
@@ -600,9 +902,10 @@ export class TripRouteMapController {
         el.appendChild(numSpan);
       }
 
+      // 地図上でのスポット誤移動を完全防止するため全マーカーを draggable: false 固定
       const marker = new this.maplibregl.Marker({
         element: el,
-        draggable: !this.trace.isPlaying,
+        draggable: false,
         anchor: 'center',
       })
         .setLngLat([wp.lng, wp.lat])
@@ -628,16 +931,6 @@ export class TripRouteMapController {
           .setLngLat([wp.lng, wp.lat])
           .setDOMContent(popupNode)
           .addTo(this.map);
-      });
-
-      marker.on('dragend', () => {
-        const ll = marker.getLngLat();
-        if (!ll) return;
-        this.callbacks.onMoveWaypoint?.(
-          wp.id,
-          Number(ll.lat.toFixed(6)),
-          Number(ll.lng.toFixed(6))
-        );
       });
 
       this.markers.push(marker);
@@ -812,14 +1105,6 @@ export class TripRouteMapController {
       }
       if (this.map.getLayer('motolog-route-casing')) {
         this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.92);
-      }
-    }
-
-    for (const m of this.markers) {
-      try {
-        m.setDraggable(true);
-      } catch {
-        // ignore
       }
     }
 

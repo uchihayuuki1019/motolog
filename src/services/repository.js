@@ -5,14 +5,14 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=102';
+} from '../utils/bikeKnowledge.js?v=103';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=102';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=103';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -3279,6 +3279,9 @@ export class MotoRepository {
   async updateTripRoute(tripId, routeData, combinedSpotsWithRouteMeta, { fromQueue = false } = {}) {
     const normRoute = normalizeTripRouteData(routeData);
     const normalizedSpots = normalizeTripSpots(combinedSpotsWithRouteMeta);
+    const legacySafeMapStyle = ['positron', 'liberty', 'fiord'].includes(normRoute.map_style)
+      ? normRoute.map_style
+      : 'positron';
     const nativePatch = {
       spots: normalizedSpots,
       waypoints: normRoute.waypoints,
@@ -3287,7 +3290,7 @@ export class MotoRepository {
       avoid_highways: normRoute.avoid_highways,
       route_distance_km: normRoute.route_distance_km,
       route_duration_min: normRoute.route_duration_min,
-      map_style: normRoute.map_style,
+      map_style: legacySafeMapStyle,
     };
 
     if (!this.isSupabase()) {

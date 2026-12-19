@@ -904,7 +904,15 @@ export function normalizeSplitConfig(raw) {
   };
 }
 
-export const TRIP_MAP_STYLES = ['positron', 'liberty', 'fiord'];
+export const TRIP_MAP_STYLES = [
+  'positron',
+  'liberty',
+  'fiord',
+  'dark',
+  'bright',
+  'sepia',
+  'monochrome',
+];
 export const TRIP_ROUTE_PROFILES = ['motorcycle', 'motor_scooter', 'auto'];
 const TRIP_WAYPOINT_SOURCES = ['exif', 'gmaps_dir', 'gmaps_place', 'manual'];
 
@@ -1330,7 +1338,11 @@ export function splitTripSpotsAndExpenses(trip) {
       ...(typeof trip?.avoid_highways === 'boolean' ? { avoid_highways: trip.avoid_highways } : {}),
       ...(trip?.route_distance_km != null ? { route_distance_km: trip.route_distance_km } : {}),
       ...(trip?.route_duration_min != null ? { route_duration_min: trip.route_duration_min } : {}),
-      ...(trip?.map_style ? { map_style: trip.map_style } : {}),
+      ...(routeMeta?.map_style && ['dark', 'bright', 'sepia', 'monochrome'].includes(routeMeta.map_style)
+        ? { map_style: routeMeta.map_style }
+        : trip?.map_style
+          ? { map_style: trip.map_style }
+          : {}),
     };
     routeMeta = normalizeTripRouteData(mergedRouteSrc);
   }

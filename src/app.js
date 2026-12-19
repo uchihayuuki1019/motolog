@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=102';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=102';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=103';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=103';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=102';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=102';
+} from './services/offlineStore.js?v=103';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=103';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=102';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=102';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=102';
-import { ModalManager } from './ui/modals.js?v=102';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=102';
+} from './services/supabaseClient.js?v=103';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=103';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=103';
+import { ModalManager } from './ui/modals.js?v=103';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=103';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=102';
+} from './utils/bikeKnowledge.js?v=103';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=102';
+} from './utils/currency.js?v=103';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -79,9 +79,9 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=102';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=102';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=102';
+} from './utils/fuelCalculator.js?v=103';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=103';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=103';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -6368,7 +6368,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
       }
 
       return `
-        <div class="trip-map-wp-card ${isVia ? 'is-via' : ''}">
+        <div class="trip-map-wp-card ${isVia ? 'is-via' : ''}" data-trip-map-wp-card="${escapeHtml(wp.id)}" data-wp-index="${idx}">
           <button type="button" class="trip-map-wp-main" data-trip-map-focus-wp="${escapeHtml(wp.id)}">
             ${
               photoUrl
@@ -6388,10 +6388,13 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
             </div>
           </button>
           <div class="trip-map-wp-actions">
-            <button type="button" class="trip-map-icon-btn" data-trip-map-move-wp="${escapeHtml(wp.id)}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="上へ移動">↑</button>
-            <button type="button" class="trip-map-icon-btn" data-trip-map-move-wp="${escapeHtml(wp.id)}" data-dir="1" ${idx === waypoints.length - 1 ? 'disabled' : ''} aria-label="下へ移動">↓</button>
             <button type="button" class="trip-map-icon-btn" data-trip-map-edit-wp="${escapeHtml(wp.id)}" aria-label="編集">✎</button>
             <button type="button" class="trip-map-icon-btn is-danger" data-trip-map-delete-wp="${escapeHtml(wp.id)}" aria-label="削除">✕</button>
+            ${
+              waypoints.length > 1
+                ? `<button type="button" class="trip-map-drag-handle" data-trip-map-drag-handle="${escapeHtml(wp.id)}" aria-label="ドラッグして順番を変更" title="ドラッグして並べ替え">≡</button>`
+                : ''
+            }
           </div>
         </div>
         ${insertBetweenHtml}
@@ -6515,7 +6518,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
           }
           ${
             waypoints.length >= 2 && !hasRoadRoute
-              ? `<p class="trip-map-line-note">現在は地点を破線（直線）で結んでいます。ピン調整後に「ルートを再計算」を押すと道路沿いルートへ変換して保存します。</p>`
+              ? `<p class="trip-map-line-note">現在は地点を破線（直線）で結んでいます。順番を揃えたあと「ルートを再計算」を押すと道路沿いルートへ変換して保存します。</p>`
               : ''
           }
         `
@@ -6674,28 +6677,21 @@ async function mountActiveTripRouteMap(container) {
         state.tripMapTapMode = null;
         render();
       },
-      onMoveWaypoint: async (wpId, lat, lng) => {
+      onDetachPhoto: async (targetWp, photoId) => {
+        if (!targetWp || !photoId) return;
         const latestTrip = state.tripLogs.find((t) => t.id === trip.id);
         if (!latestTrip) return;
         const latestBike = state.bikes.find((b) => b.id === latestTrip.bike_id) || null;
-        const cur = getTripRouteData(latestTrip, latestBike);
-        const nextWaypoints = cur.waypoints.map((w) =>
-          w.id === wpId ? { ...w, lat, lng } : w
+        const nextRoute = detachPhotoFromWaypoint(
+          getTripRouteData(latestTrip, latestBike),
+          targetWp.id,
+          photoId,
+          { bike: latestBike }
         );
-        await saveTripRouteData(trip.id, {
-          ...cur,
-          waypoints: nextWaypoints,
-          route_geojson: null,
-          route_distance_km: null,
-          route_duration_min: null,
+        await saveTripRouteData(trip.id, nextRoute, {
+          silentToast: '写真を未配置に戻しました（思い出の写真は残ります）',
         });
-        showToast('ピンの位置を更新しました', 'success');
-        const nextTrip = state.tripLogs.find((t) => t.id === trip.id);
-        if (nextTrip) {
-          tripMapController.updateRouteData(getTripRouteData(nextTrip, latestBike), {
-            fitBounds: false,
-          });
-        }
+        render();
       },
       onPlaybackStateChange: ({ isPlaying, isPaused, progress }) => {
         state.tripMapTracePlaying = isPlaying;
@@ -8302,28 +8298,113 @@ function bindMainEvents() {
       if (wp) tripMapController.focusWaypoint(wp);
     });
   });
-  appRoot.querySelectorAll('[data-trip-map-move-wp]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const wpId = btn.getAttribute('data-trip-map-move-wp');
-      const dir = Number(btn.getAttribute('data-dir')) || 0;
-      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
-      if (!trip || !wpId || !dir) return;
-      const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
-      const cur = getTripRouteData(trip, bike);
-      const list = [...cur.waypoints];
-      const idx = list.findIndex((w) => w.id === wpId);
-      const nextIdx = idx + dir;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
-      [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
-      const reindexed = list.map((w, i) => ({ ...w, order: i }));
-      await saveTripRouteData(trip.id, {
-        ...cur,
-        waypoints: reindexed,
-        route_geojson: null,
-        route_distance_km: null,
-        route_duration_min: null,
+  // ルート地点一覧の ≡ ドラッグハンドルによる並べ替え（Pointer Events・iOS Safari 対応）
+  appRoot.querySelectorAll('[data-trip-map-drag-handle]').forEach((handle) => {
+    handle.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      const wpId = handle.getAttribute('data-trip-map-drag-handle');
+      const card = handle.closest('[data-trip-map-wp-card]');
+      const listEl = card?.closest('.trip-map-wp-list');
+      if (!wpId || !card || !listEl) return;
+
+      const cards = Array.from(listEl.querySelectorAll('[data-trip-map-wp-card]'));
+      const fromIdx = cards.indexOf(card);
+      if (fromIdx < 0 || cards.length < 2) return;
+
+      ev.preventDefault();
+      try {
+        handle.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+
+      const startY = ev.clientY;
+      const cardRects = cards.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, top: r.top, bottom: r.bottom, mid: (r.top + r.bottom) / 2 };
       });
-      render();
+      let targetIdx = fromIdx;
+
+      card.classList.add('is-dragging');
+      listEl.classList.add('is-reordering');
+
+      const clearIndicators = () => {
+        for (const c of cards) {
+          c.classList.remove('is-drop-before', 'is-drop-after');
+        }
+      };
+
+      const onMove = (moveEv) => {
+        moveEv.preventDefault();
+        const dy = moveEv.clientY - startY;
+        card.style.transform = `translate3d(0, ${dy}px, 0) scale(1.02)`;
+
+        let nextTarget = fromIdx;
+        for (let i = 0; i < cardRects.length; i += 1) {
+          if (moveEv.clientY < cardRects[i].mid) {
+            nextTarget = i;
+            break;
+          }
+          nextTarget = i;
+        }
+        // 下方向へドラッグして最後の要素の中央を超えた場合は末尾へ
+        if (moveEv.clientY >= cardRects[cardRects.length - 1].mid) {
+          nextTarget = cardRects.length - 1;
+        }
+        targetIdx = nextTarget;
+
+        clearIndicators();
+        if (targetIdx !== fromIdx) {
+          const destCard = cards[targetIdx];
+          if (destCard) {
+            destCard.classList.add(targetIdx < fromIdx ? 'is-drop-before' : 'is-drop-after');
+          }
+        }
+      };
+
+      const finish = async (cancelled) => {
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onCancel);
+        try {
+          if (handle.hasPointerCapture?.(ev.pointerId)) {
+            handle.releasePointerCapture(ev.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        clearIndicators();
+        card.classList.remove('is-dragging');
+        card.style.transform = '';
+        listEl.classList.remove('is-reordering');
+
+        if (cancelled || targetIdx === fromIdx) return;
+
+        const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+        if (!trip) return;
+        const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+        const cur = getTripRouteData(trip, bike);
+        const list = [...cur.waypoints];
+        if (fromIdx >= list.length || targetIdx >= list.length) return;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(targetIdx, 0, moved);
+        const reindexed = list.map((w, i) => ({ ...w, order: i }));
+        await saveTripRouteData(trip.id, {
+          ...cur,
+          waypoints: reindexed,
+          route_geojson: null,
+          route_distance_km: null,
+          route_duration_min: null,
+        });
+        render();
+      };
+
+      const onUp = () => finish(false);
+      const onCancel = () => finish(true);
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onCancel);
     });
   });
   appRoot.querySelectorAll('[data-trip-map-insert-via]').forEach((btn) => {
@@ -8341,7 +8422,7 @@ function bindMainEvents() {
       await addTripWaypoints(
         trip.id,
         [{ lat: midLat, lng: midLng, label: '通過点', kind: 'via', source: 'manual' }],
-        { insertAt, toastMessage: '中間地点に通過点を差し込みました（地図上でドラッグ調整できます）' }
+        { insertAt, toastMessage: '中間地点に通過点を差し込みました' }
       );
       render();
     });
