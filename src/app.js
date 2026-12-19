@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=110';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=110';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=111';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=111';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=110';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=110';
+} from './services/offlineStore.js?v=111';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=111';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=110';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=110';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=110';
-import { ModalManager } from './ui/modals.js?v=110';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=110';
+} from './services/supabaseClient.js?v=111';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=111';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=111';
+import { ModalManager } from './ui/modals.js?v=111';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=111';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=110';
+} from './utils/bikeKnowledge.js?v=111';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=110';
+} from './utils/currency.js?v=111';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,9 +83,9 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=110';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=110';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=110';
+} from './utils/fuelCalculator.js?v=111';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=111';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=111';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -749,6 +749,43 @@ function getTripHeaderPhotoPath(trip) {
   return '';
 }
 
+function collectFriendAvatarPaths(extraPaths = []) {
+  const ov = state.friendsOverview || {};
+  const rawList = [
+    ...(Array.isArray(ov.friends) ? ov.friends.map((f) => f?.avatar_url) : []),
+    ...(Array.isArray(ov.incoming_requests) ? ov.incoming_requests.map((r) => r?.user?.avatar_url) : []),
+    ...(Array.isArray(ov.outgoing_requests) ? ov.outgoing_requests.map((r) => r?.user?.avatar_url) : []),
+    ...(Array.isArray(ov.incoming_invites) ? ov.incoming_invites.map((i) => i?.inviter?.avatar_url) : []),
+    ...(Array.isArray(ov.outgoing_invites) ? ov.outgoing_invites.map((i) => i?.invitee?.avatar_url) : []),
+    state.friendSearchResult?.user?.avatar_url,
+    ...(Array.isArray(extraPaths) ? extraPaths : []),
+  ];
+  return [...new Set(rawList.filter((p) => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim()))];
+}
+
+async function hydrateFriendAvatarUrls(extraPaths = []) {
+  const paths = collectFriendAvatarPaths(extraPaths).filter(
+    (p) => !p.startsWith('data:') && !p.startsWith('http://') && !p.startsWith('https://') && !state.photoUrlMap.has(p)
+  );
+  if (paths.length === 0) return false;
+  try {
+    const resolved = await repo.resolvePhotoUrls(paths);
+    let updated = false;
+    for (const [k, v] of resolved.entries()) {
+      if (v) {
+        state.photoUrlMap.set(k, v);
+        updated = true;
+      }
+    }
+    if (updated) {
+      precacheKeyImagesInSw();
+    }
+    return updated;
+  } catch {
+    return false;
+  }
+}
+
 function precacheKeyImagesInSw() {
   if (!isServiceWorkerControlling() || state.mode !== 'supabase' || !repo.isOnline()) return;
   const entries = [];
@@ -770,9 +807,12 @@ function precacheKeyImagesInSw() {
   for (const b of state.bikes || []) {
     pushEntry(b.photo_url);
   }
-  // 2. プロフィールアイコン
+  // 2. プロフィールアイコン（自分・共有メンバー・フレンド・申請/招待相手すべて端末に保存）
   for (const p of state.profiles || []) {
     pushEntry(p.avatar_url);
+  }
+  for (const fp of collectFriendAvatarPaths()) {
+    pushEntry(fp);
   }
   // 3. 旅のヘッダー画像（各旅の先頭1枚のみ。タイムラインの大量写真は対象外）
   for (const t of state.tripLogs || []) {
@@ -875,6 +915,7 @@ async function hydratePhotoUrls() {
   const profileAvatarPaths = (state.profiles || [])
     .map((p) => p?.avatar_url)
     .filter((p) => typeof p === 'string' && p.length > 0);
+  const friendAvatarPaths = collectFriendAvatarPaths();
   const showcaseUploadPaths = (state.bikes || []).flatMap((b) => {
     const up = b?.showcase_profile?.uploaded_photos;
     return Array.isArray(up) ? up.map((item) => item?.path).filter((p) => typeof p === 'string' && p.length > 0) : [];
@@ -885,6 +926,7 @@ async function hydratePhotoUrls() {
       ...maintPhotoPaths,
       ...tripSpotPhotoPaths,
       ...profileAvatarPaths,
+      ...friendAvatarPaths,
       ...showcaseUploadPaths,
     ]),
   ];
@@ -1034,6 +1076,7 @@ async function refreshFriendsOverview({ silent = true, rerender = false } = {}) 
     const overview = await repo.listFriendsOverview();
     state.friendsOverview = overview;
     state.friendsLoaded = true;
+    await hydrateFriendAvatarUrls();
     if (rerender) render();
     return overview;
   } catch (err) {
@@ -1079,6 +1122,9 @@ async function runFriendLookup(rawQuery) {
     state.friendSearchBusy = false;
     if (res?.found && res?.user) {
       state.friendSearchResult = res;
+      if (res.user.avatar_url) {
+        await hydrateFriendAvatarUrls([res.user.avatar_url]);
+      }
     } else if (res?.reason === 'SELF') {
       state.friendSearchError = '自分自身のユーザーIDは検索できません。';
     } else if (res?.reason === 'INVALID_FORMAT') {
@@ -7627,10 +7673,16 @@ function getEffectiveRateEditPair(homeCurrencies = ['JPY']) {
 // ============================================================================
 function buildFriendMiniAvatarHtml(user) {
   const displayName = user?.display_name || (user?.username ? `@${user.username}` : 'ユーザー');
-  const avatarUrl = user?.avatar_url ? getResolvedPhotoUrl(user.avatar_url) || user.avatar_url : '';
+  const avatarUrl = user?.avatar_url ? getKeyCachedPhotoUrl(user.avatar_url) : '';
+  const profRow = user?.id
+    ? (state.profiles || []).find((p) => String(p.id) === String(user.id))
+    : null;
+  const imgStyle = profRow
+    ? getAvatarImageStyle(profRow.avatar_pos_x, profRow.avatar_pos_y, profRow.avatar_scale)
+    : '';
   const initial = (displayName.slice(0, 1) || '?').toUpperCase();
   if (avatarUrl) {
-    return `<span class="user-avatar is-sm"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}" /></span>`;
+    return `<span class="user-avatar is-sm"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}"${imgStyle ? ` style="${imgStyle}"` : ''} /></span>`;
   }
   return `<span class="user-avatar is-sm is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
@@ -11290,7 +11342,13 @@ async function openBikeShareEditor(bike) {
 
   if (!state.friendsLoaded) {
     await refreshFriendsOverview({ silent: true });
+  } else {
+    await hydrateFriendAvatarUrls();
   }
+  const resolvedBikeFriendCandidates = (state.friendsOverview?.friends || []).map((fr) => ({
+    ...fr,
+    resolved_avatar_url: fr.avatar_url ? getKeyCachedPhotoUrl(fr.avatar_url) : '',
+  }));
   const pendingBikeFriendInviteIds = (state.friendsOverview?.outgoing_invites || [])
     .filter((inv) => inv.kind === 'bike' && String(inv.target_id) === String(bike.id))
     .map((inv) => inv.invitee?.id)
@@ -11302,7 +11360,7 @@ async function openBikeShareEditor(bike) {
     currentUserId: state.user?.id || '',
     initialMembers: info.members || [],
     initialInvite: info.invite || null,
-    friendCandidates: state.friendsOverview?.friends || [],
+    friendCandidates: resolvedBikeFriendCandidates,
     pendingFriendInviteUserIds: pendingBikeFriendInviteIds,
     friendsMigrationMissing: Boolean(state.friendsOverview?.missingMigration),
     sharingTableMissing: Boolean(info.missingTable),
@@ -11390,7 +11448,13 @@ async function openTripShareEditor(trip) {
   const directInviteCandidates = ownerFlag ? getDirectInviteCandidatesForTrip(trip) : [];
   if (!state.friendsLoaded) {
     await refreshFriendsOverview({ silent: true });
+  } else {
+    await hydrateFriendAvatarUrls();
   }
+  const resolvedTripFriendCandidates = (state.friendsOverview?.friends || []).map((fr) => ({
+    ...fr,
+    resolved_avatar_url: fr.avatar_url ? getKeyCachedPhotoUrl(fr.avatar_url) : '',
+  }));
   const pendingTripFriendInviteIds = (state.friendsOverview?.outgoing_invites || [])
     .filter((inv) => inv.kind === 'trip' && String(inv.target_id) === String(trip.id))
     .map((inv) => inv.invitee?.id)
@@ -11404,7 +11468,7 @@ async function openTripShareEditor(trip) {
     initialMembers: info.members || [],
     initialInvite: info.invite || null,
     directInviteCandidates,
-    friendCandidates: state.friendsOverview?.friends || [],
+    friendCandidates: resolvedTripFriendCandidates,
     pendingFriendInviteUserIds: pendingTripFriendInviteIds,
     friendsMigrationMissing: Boolean(state.friendsOverview?.missingMigration),
     tripSharingTableMissing: Boolean(info.missingTable),

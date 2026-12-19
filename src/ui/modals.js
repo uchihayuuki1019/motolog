@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=110';
+} from '../utils/bikeKnowledge.js?v=111';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,13 +49,13 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=110';
+} from '../utils/fuelCalculator.js?v=111';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=110';
+} from '../utils/mapsRouteUtils.js?v=111';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -6026,9 +6026,17 @@ export class ModalManager {
                           const isPending = pendingFriendIds.has(uid);
                           const displayName = fr.display_name || (fr.username ? `@${fr.username}` : 'ユーザー');
                           const subLabel = fr.username ? `@${fr.username}` : 'ID未設定';
+                          const resolvedProfile = resolveMemberProfile ? resolveMemberProfile(uid, '') : null;
+                          const safeAvatarUrl =
+                            fr.resolved_avatar_url ||
+                            resolvedProfile?.avatarUrl ||
+                            (/^(?:https?:|data:|blob:)/i.test(String(fr.avatar_url || '')) ? fr.avatar_url : '');
                           const profileObj = {
                             displayName,
-                            avatarUrl: fr.avatar_url || '',
+                            avatarUrl: safeAvatarUrl,
+                            avatar_pos_x: resolvedProfile?.avatar_pos_x ?? 50,
+                            avatar_pos_y: resolvedProfile?.avatar_pos_y ?? 50,
+                            avatar_scale: resolvedProfile?.avatar_scale ?? 1,
                             initial: (displayName.slice(0, 1) || '?').toUpperCase(),
                           };
                           const actionHtml = isShared
@@ -6531,9 +6539,17 @@ export class ModalManager {
                           const isPending = memberSt === 'pending' || pendingFriendIds.has(uid);
                           const displayName = fr.display_name || (fr.username ? `@${fr.username}` : 'ユーザー');
                           const subLabel = fr.username ? `@${fr.username}` : 'ID未設定';
+                          const resolvedProfile = resolveMemberProfile ? resolveMemberProfile(uid, '') : null;
+                          const safeAvatarUrl =
+                            fr.resolved_avatar_url ||
+                            resolvedProfile?.avatarUrl ||
+                            (/^(?:https?:|data:|blob:)/i.test(String(fr.avatar_url || '')) ? fr.avatar_url : '');
                           const profileObj = {
                             displayName,
-                            avatarUrl: fr.avatar_url || '',
+                            avatarUrl: safeAvatarUrl,
+                            avatar_pos_x: resolvedProfile?.avatar_pos_x ?? 50,
+                            avatar_pos_y: resolvedProfile?.avatar_pos_y ?? 50,
+                            avatar_scale: resolvedProfile?.avatar_scale ?? 1,
                             initial: (displayName.slice(0, 1) || '?').toUpperCase(),
                           };
                           const actionHtml = isShared
