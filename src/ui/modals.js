@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=101';
+} from '../utils/bikeKnowledge.js?v=102';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,13 +49,13 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=101';
+} from '../utils/fuelCalculator.js?v=102';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=101';
+} from '../utils/mapsRouteUtils.js?v=102';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -7386,6 +7386,113 @@ export class ModalManager {
             return;
           }
           renderPreview(parsed);
+        });
+      },
+    });
+  }
+
+  /**
+   * 未配置の写真の配置先を選択するボトムシート
+   * - 登録済みスポットへの1タップ紐付け / 地図タップ配置 / GoogleマップURL指定
+   */
+  openUnplacedPhotoAssignModal({
+    photo,
+    waypoints = [],
+    onAttachToWaypoint,
+    onPickOnMap,
+    onImportUrl,
+  }) {
+    const safeLabel = String(photo?.label || '写真').trim() || '写真';
+    let spotSeq = 0;
+    const spotRows = (Array.isArray(waypoints) ? waypoints : []).map((wp) => {
+      const isVia = wp.kind === 'via';
+      if (!isVia) spotSeq += 1;
+      const numLabel = isVia ? '通過' : String(spotSeq);
+      const photoCount = Array.isArray(wp.photo_ids)
+        ? wp.photo_ids.length
+        : wp.photo_id
+          ? 1
+          : 0;
+      const title = wp.label || (isVia ? '通過点' : `スポット ${spotSeq}`);
+      return { id: wp.id, isVia, numLabel, photoCount, title };
+    });
+
+    const existingSectionHtml =
+      spotRows.length > 0
+        ? `
+        <div class="form-section-box">
+          <div class="form-section-title">既存スポットに紐付ける（1タップ）</div>
+          <div class="photo-assign-spot-list">
+            ${spotRows
+              .map(
+                (s) => `
+              <button type="button" class="photo-assign-spot-btn" data-assign-existing-wp="${escapeHtml(s.id)}">
+                <span class="photo-assign-spot-num ${s.isVia ? 'is-via' : ''}">${escapeHtml(s.numLabel)}</span>
+                <span class="photo-assign-spot-name">${escapeHtml(s.title)}</span>
+                <span class="photo-assign-spot-count">${s.photoCount > 0 ? `📷 ${s.photoCount}枚` : '写真なし'}</span>
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+        : '';
+
+    this._openShell({
+      title: '写真の配置先を選択',
+      subtitle: '既存スポットに紐付けるか、新しい場所を指定できます',
+      bodyHtml: `
+        <div class="form-stack">
+          <div class="photo-assign-head-preview">
+            ${photo?.url ? `<img src="${escapeHtml(photo.url)}" alt="${escapeHtml(safeLabel)}" />` : ''}
+            <div class="photo-assign-head-meta">
+              <strong>${escapeHtml(safeLabel)}</strong>
+              <span>思い出タブの元写真データはそのまま保持されます</span>
+            </div>
+          </div>
+
+          ${existingSectionHtml}
+
+          <div class="form-section-box">
+            <div class="form-section-title">別の方法で場所を指定</div>
+            <div class="form-stack" style="gap:8px;">
+              <button type="button" class="btn btn-secondary btn-block btn-sm" id="photo-assign-map-tap-btn">
+                📍 地図をタップして配置（既存ピンタップも可）
+              </button>
+              <button type="button" class="btn btn-outline btn-block btn-sm" id="photo-assign-gmaps-url-btn">
+                🔗 GoogleマップURLで場所を設定
+              </button>
+            </div>
+          </div>
+        </div>
+      `,
+      onMount: (root) => {
+        let busy = false;
+        root.querySelectorAll('[data-assign-existing-wp]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            if (busy) return;
+            const wpId = btn.getAttribute('data-assign-existing-wp');
+            if (!wpId) return;
+            busy = true;
+            btn.disabled = true;
+            try {
+              await onAttachToWaypoint?.(wpId);
+              this.close();
+            } finally {
+              busy = false;
+            }
+          });
+        });
+
+        root.querySelector('#photo-assign-map-tap-btn')?.addEventListener('click', () => {
+          this.close();
+          onPickOnMap?.();
+        });
+
+        root.querySelector('#photo-assign-gmaps-url-btn')?.addEventListener('click', () => {
+          this.close();
+          onImportUrl?.();
         });
       },
     });

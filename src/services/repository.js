@@ -5,14 +5,14 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=101';
+} from '../utils/bikeKnowledge.js?v=102';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=101';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=102';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,

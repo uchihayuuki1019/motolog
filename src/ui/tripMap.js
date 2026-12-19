@@ -479,23 +479,56 @@ export class TripRouteMapController {
     }
   }
 
+  _getWaypointPhotoUrls(wp) {
+    if (!wp || typeof wp !== 'object') return [];
+    const ids = Array.isArray(wp.photo_ids) && wp.photo_ids.length > 0
+      ? wp.photo_ids
+      : wp.photo_id
+        ? [wp.photo_id]
+        : [];
+    const out = [];
+    for (const id of ids) {
+      const url = id ? this.resolvePhotoUrl(id) : '';
+      if (url) out.push({ id, url });
+    }
+    return out;
+  }
+
   _buildSafePopupDom(wp, spotNumber) {
     const wrap = document.createElement('div');
     wrap.className = 'trip-map-popup';
 
-    const photoUrl = wp.photo_id ? this.resolvePhotoUrl(wp.photo_id) : '';
-    if (photoUrl) {
+    const photos = this._getWaypointPhotoUrls(wp);
+    if (photos.length === 1) {
       const img = document.createElement('img');
       img.className = 'trip-map-popup-img';
-      img.src = photoUrl;
+      img.src = photos[0].url;
       img.alt = wp.label || 'スポット写真';
       wrap.appendChild(img);
+    } else if (photos.length > 1) {
+      const strip = document.createElement('div');
+      strip.className = 'trip-map-popup-strip';
+      for (const ph of photos.slice(0, 6)) {
+        const img = document.createElement('img');
+        img.className = 'trip-map-popup-thumb';
+        img.src = ph.url;
+        img.alt = wp.label || 'スポット写真';
+        strip.appendChild(img);
+      }
+      wrap.appendChild(strip);
     }
 
     const head = document.createElement('div');
     head.className = 'trip-map-popup-title';
     head.textContent = wp.label || (wp.kind === 'via' ? '通過点' : `スポット ${spotNumber}`);
     wrap.appendChild(head);
+
+    if (photos.length > 1) {
+      const countEl = document.createElement('div');
+      countEl.className = 'trip-map-popup-sub';
+      countEl.textContent = `写真 ${photos.length} 枚`;
+      wrap.appendChild(countEl);
+    }
 
     if (wp.taken_at) {
       const timeEl = document.createElement('div');
@@ -527,7 +560,8 @@ export class TripRouteMapController {
       const isVia = wp.kind === 'via';
       if (!isVia) spotSeq += 1;
       const numLabel = spotSeq;
-      const photoUrl = !isVia && wp.photo_id ? this.resolvePhotoUrl(wp.photo_id) : '';
+      const photos = !isVia ? this._getWaypointPhotoUrls(wp) : [];
+      const photoUrl = photos[0]?.url || '';
 
       const el = document.createElement('div');
       el.className = isVia
@@ -537,6 +571,7 @@ export class TripRouteMapController {
           : 'trip-map-marker is-spot';
       el.style.setProperty('--map-pin-color', this.themeColor);
       el.setAttribute('role', 'button');
+      el.setAttribute('data-map-marker-wp-id', wp.id);
       el.setAttribute(
         'aria-label',
         wp.label || (isVia ? '通過点' : `スポット ${numLabel}`)
@@ -552,6 +587,12 @@ export class TripRouteMapController {
         badge.className = 'trip-map-marker-badge';
         badge.textContent = String(numLabel);
         el.appendChild(badge);
+        if (photos.length > 1) {
+          const countPill = document.createElement('span');
+          countPill.className = 'trip-map-marker-count';
+          countPill.textContent = `+${photos.length - 1}`;
+          el.appendChild(countPill);
+        }
       } else if (!isVia) {
         const numSpan = document.createElement('span');
         numSpan.className = 'trip-map-marker-num';
@@ -570,6 +611,11 @@ export class TripRouteMapController {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         if (this.trace.isPlaying) return;
+        // 写真配置モード中に既存ピンをタップした場合は新規ピンを作らず既存スポットへ紐付け
+        if (this.tapMode === 'assign-photo' && typeof this.callbacks.onAssignPhotoToMarker === 'function') {
+          this.callbacks.onAssignPhotoToMarker(wp);
+          return;
+        }
         if (this.activePopup) {
           this.activePopup.remove();
         }
@@ -577,7 +623,7 @@ export class TripRouteMapController {
         this.activePopup = new this.maplibregl.Popup({
           offset: photoUrl ? 24 : 14,
           closeButton: true,
-          maxWidth: '220px',
+          maxWidth: '240px',
         })
           .setLngLat([wp.lng, wp.lat])
           .setDOMContent(popupNode)

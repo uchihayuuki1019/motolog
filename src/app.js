@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=101';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=101';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=102';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=102';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=101';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=101';
+} from './services/offlineStore.js?v=102';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=102';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=101';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=101';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=101';
-import { ModalManager } from './ui/modals.js?v=101';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=101';
+} from './services/supabaseClient.js?v=102';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=102';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=102';
+import { ModalManager } from './ui/modals.js?v=102';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=102';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=101';
+} from './utils/bikeKnowledge.js?v=102';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,27 +58,30 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=101';
+} from './utils/currency.js?v=102';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
   addWaypointsToRoute,
+  attachPhotoToWaypoint,
   buildOdoCandidatesForBike,
   calculateBikeStats,
   calculateOverallSummary,
   calculateTripSettlement,
   calculateTripStats,
   computeStraightRouteDistanceKm,
+  detachPhotoFromWaypoint,
   extractRentalSessions,
   getSpotPhotoPaths,
   getTripExpenseQuickAmounts,
+  getWaypointPhotoIds,
   normalizeSplitConfig,
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=101';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=101';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=101';
+} from './utils/fuelCalculator.js?v=102';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=102';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=102';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -6209,8 +6212,8 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
   const currentStyleId = routeData.map_style || 'positron';
   const tripAccentStyleAttr = buildTripAccentStyleAttr(bike);
 
-  // 未配置の写真（アルバムにあるが waypoints.photo_id に未紐づけの写真）
-  const placedPhotoIds = new Set(waypoints.map((w) => w.photo_id).filter(Boolean));
+  // 未配置の写真（アルバムにあるが waypoints.photo_ids / photo_id のいずれにも未紐づけの写真）
+  const placedPhotoIds = new Set(waypoints.flatMap((w) => getWaypointPhotoIds(w)));
   const unplacedPhotos = [];
   const seenPhotoPath = new Set();
   for (const entry of albumPhotos) {
@@ -6232,7 +6235,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
         <span>
           ${
             tapMode === 'assign-photo'
-              ? `📍 地図をタップして「${escapeHtml(assignPhoto?.label || '写真')}」の場所を設定`
+              ? `📍 地図または既存ピンをタップして「${escapeHtml(assignPhoto?.label || '写真')}」を配置`
               : tapMode === 'via'
                 ? '📍 地図をタップして通過点を追加'
                 : '📍 地図をタップしてスポットを追加'
@@ -6261,7 +6264,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
           <h4 class="care-card-title">未配置の写真 (${unplacedPhotos.length}枚)</h4>
           <span class="field-hint">位置情報なし</span>
         </div>
-        <p class="trip-map-hint">「地図」を押して地図をタップするか、「URL」からGoogleマップのスポットリンクを貼付して配置できます。</p>
+        <p class="trip-map-hint">「配置」から既存スポットへの紐付け・地図タップ・GoogleマップURL指定を選べます。</p>
         <div class="trip-map-unplaced-strip">
           ${unplacedPhotos
             .map((ph, idx) => {
@@ -6269,14 +6272,9 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               return `
                 <div class="trip-map-unplaced-item ${isPicking ? 'is-active' : ''}">
                   <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.label || `写真 ${idx + 1}`)}" loading="lazy" />
-                  <div class="trip-map-unplaced-actions">
-                    <button type="button" class="trip-map-unplaced-btn" data-trip-map-assign-photo="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label)}" data-photo-taken="${escapeHtml(ph.takenAt)}">
-                      ${isPicking ? 'タップ中' : '地図'}
-                    </button>
-                    <button type="button" class="trip-map-unplaced-btn is-url" data-trip-map-assign-photo-url="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label || `写真 ${idx + 1}`)}" data-photo-taken="${escapeHtml(ph.takenAt)}">
-                      URL
-                    </button>
-                  </div>
+                  <button type="button" class="trip-map-unplaced-btn" data-trip-map-open-photo-assign="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label || `写真 ${idx + 1}`)}" data-photo-taken="${escapeHtml(ph.takenAt)}" data-photo-url="${escapeHtml(ph.url)}">
+                    ${isPicking ? '配置中' : '配置'}
+                  </button>
                 </div>
               `;
             })
@@ -6292,7 +6290,11 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
       const isVia = wp.kind === 'via';
       if (!isVia) spotOrderCounter += 1;
       const numLabel = spotOrderCounter;
-      const photoUrl = !isVia && wp.photo_id ? getResolvedPhotoUrl(wp.photo_id) : '';
+      const wpPhotoIds = !isVia ? getWaypointPhotoIds(wp) : [];
+      const wpPhotos = wpPhotoIds
+        .map((pid) => ({ id: pid, url: getResolvedPhotoUrl(pid) }))
+        .filter((p) => Boolean(p.url));
+      const photoUrl = wpPhotos[0]?.url || '';
       const isEditing = state.tripMapEditingWaypointId === wp.id;
       const sourceLabel =
         wp.source === 'exif'
@@ -6333,6 +6335,28 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
                 <label>メモ（任意）</label>
                 <input type="text" name="memo" maxlength="300" placeholder="ひとことメモ" value="${escapeHtml(wp.memo)}" />
               </div>
+              ${
+                wpPhotos.length > 0
+                  ? `
+                <div class="field">
+                  <label>紐付いている写真（${wpPhotos.length}枚）</label>
+                  <div class="trip-map-wp-photos-edit">
+                    ${wpPhotos
+                      .map(
+                        (ph, pIdx) => `
+                      <div class="trip-map-wp-photo-edit-item">
+                        <img src="${escapeHtml(ph.url)}" alt="紐付き写真 ${pIdx + 1}" />
+                        <button type="button" class="trip-map-detach-photo-btn" data-trip-map-detach-photo="${escapeHtml(ph.id)}" data-wp-id="${escapeHtml(wp.id)}">未配置に戻す</button>
+                      </div>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                  <span class="field-hint">※「未配置に戻す」を押しても「思い出」タブの元写真は削除されません。</span>
+                </div>
+              `
+                  : ''
+              }
               <div class="form-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-trip-map-wp-cancel>キャンセル</button>
                 <button type="submit" class="btn btn-primary btn-sm btn-grow">保存</button>
@@ -6356,6 +6380,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
             <div class="trip-map-wp-body">
               <div class="trip-map-wp-title-row">
                 <strong class="trip-map-wp-label">${escapeHtml(wp.label || (isVia ? '通過点' : `スポット ${numLabel}`))}</strong>
+                ${wpPhotos.length > 0 ? `<span class="trip-map-wp-badge is-photos">📷 ${wpPhotos.length}枚</span>` : ''}
                 ${isVia ? '<span class="trip-map-wp-badge">通過点</span>' : ''}
                 ${sourceLabel ? `<span class="trip-map-wp-badge is-source">${escapeHtml(sourceLabel)}</span>` : ''}
               </div>
@@ -6542,7 +6567,8 @@ function updateTripTraceSpotPopupDom(wp) {
     return;
   }
   el.textContent = '';
-  const photoUrl = wp.photo_id ? getResolvedPhotoUrl(wp.photo_id) : '';
+  const wpPhotoIds = getWaypointPhotoIds(wp);
+  const photoUrl = wpPhotoIds[0] ? getResolvedPhotoUrl(wpPhotoIds[0]) : '';
   if (photoUrl) {
     const img = document.createElement('img');
     img.src = photoUrl;
@@ -6555,9 +6581,12 @@ function updateTripTraceSpotPopupDom(wp) {
   const titleEl = document.createElement('strong');
   titleEl.textContent = wp.label || '立ち寄りスポット';
   textBox.appendChild(titleEl);
-  if (wp.taken_at) {
+  const subParts = [];
+  if (wpPhotoIds.length > 1) subParts.push(`写真 ${wpPhotoIds.length}枚`);
+  if (wp.taken_at) subParts.push(wp.taken_at.replace('T', ' ').slice(0, 16).replace(/-/g, '/'));
+  if (subParts.length > 0) {
     const subEl = document.createElement('span');
-    subEl.textContent = wp.taken_at.replace('T', ' ').slice(0, 16).replace(/-/g, '/');
+    subEl.textContent = subParts.join(' ・ ');
     textBox.appendChild(subEl);
   }
   el.appendChild(textBox);
@@ -6586,6 +6615,25 @@ async function mountActiveTripRouteMap(container) {
     resolvePhotoUrl: (photoId) => getResolvedPhotoUrl(photoId),
     tapMode: state.tripMapTapMode,
     callbacks: {
+      onAssignPhotoToMarker: async (targetWp) => {
+        if (state.tripMapTapMode !== 'assign-photo' || !state.tripMapAssignPhoto || !targetWp) return;
+        const targetPhoto = state.tripMapAssignPhoto;
+        state.tripMapTapMode = null;
+        state.tripMapAssignPhoto = null;
+        const latestTrip = state.tripLogs.find((t) => t.id === trip.id);
+        if (!latestTrip) return;
+        const latestBike = state.bikes.find((b) => b.id === latestTrip.bike_id) || null;
+        const nextRoute = attachPhotoToWaypoint(
+          getTripRouteData(latestTrip, latestBike),
+          targetWp.id,
+          targetPhoto.photoId,
+          { bike: latestBike }
+        );
+        await saveTripRouteData(trip.id, nextRoute, {
+          silentToast: `「${targetWp.label || 'スポット'}」に写真を紐付けました`,
+        });
+        render();
+      },
       onMapTap: async ({ lat, lng, mode }) => {
         if (mode === 'assign-photo' && state.tripMapAssignPhoto) {
           const targetPhoto = state.tripMapAssignPhoto;
@@ -8148,22 +8196,99 @@ function bindMainEvents() {
     tripMapController.setTapMode(null);
     render();
   });
-  appRoot.querySelectorAll('[data-trip-map-assign-photo]').forEach((btn) => {
+  appRoot.querySelectorAll('[data-trip-map-open-photo-assign]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const photoId = btn.getAttribute('data-trip-map-assign-photo') || '';
-      if (!photoId) return;
+      const photoId = btn.getAttribute('data-trip-map-open-photo-assign') || '';
+      const photoLabel = btn.getAttribute('data-photo-label') || '写真';
+      const photoTaken = btn.getAttribute('data-photo-taken') || '';
+      const photoUrl = btn.getAttribute('data-photo-url') || '';
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip || !photoId) return;
+
+      // すでにこの写真の地図配置モード中ならキャンセル
       if (state.tripMapTapMode === 'assign-photo' && state.tripMapAssignPhoto?.photoId === photoId) {
         state.tripMapTapMode = null;
         state.tripMapAssignPhoto = null;
-      } else {
-        state.tripMapTapMode = 'assign-photo';
-        state.tripMapAssignPhoto = {
-          photoId,
-          label: btn.getAttribute('data-photo-label') || '',
-          takenAt: btn.getAttribute('data-photo-taken') || '',
-        };
+        tripMapController.setTapMode(null);
+        render();
+        return;
       }
-      tripMapController.setTapMode(state.tripMapTapMode);
+
+      const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+      const curRoute = getTripRouteData(trip, bike);
+      modals.openUnplacedPhotoAssignModal({
+        photo: { photoId, label: photoLabel, takenAt: photoTaken, url: photoUrl },
+        waypoints: curRoute.waypoints,
+        onAttachToWaypoint: async (wpId) => {
+          const latestTrip = state.tripLogs.find((t) => t.id === trip.id);
+          if (!latestTrip) return;
+          const latestBike = state.bikes.find((b) => b.id === latestTrip.bike_id) || null;
+          const latestRoute = getTripRouteData(latestTrip, latestBike);
+          const targetWp = latestRoute.waypoints.find((w) => w.id === wpId);
+          const nextRoute = attachPhotoToWaypoint(latestRoute, wpId, photoId, {
+            bike: latestBike,
+          });
+          await saveTripRouteData(trip.id, nextRoute, {
+            silentToast: `「${targetWp?.label || 'スポット'}」に写真を紐付けました`,
+          });
+          render();
+        },
+        onPickOnMap: () => {
+          state.tripMapTapMode = 'assign-photo';
+          state.tripMapAssignPhoto = {
+            photoId,
+            label: photoLabel,
+            takenAt: photoTaken,
+          };
+          tripMapController.setTapMode('assign-photo');
+          render();
+        },
+        onImportUrl: () => {
+          modals.openGoogleMapsImportModal({
+            tripTitle: trip.title,
+            forPhotoLabel: photoLabel,
+            onResolveUrl: invokeResolveMapsUrl,
+            onConfirm: async ({ waypoints: importedWps }) => {
+              const pt = importedWps?.[0];
+              if (!pt) return;
+              await addTripWaypoints(
+                trip.id,
+                [
+                  {
+                    lat: pt.lat,
+                    lng: pt.lng,
+                    label: photoLabel && !/^写真\s*\d*$/.test(photoLabel) ? photoLabel : pt.label || '写真スポット',
+                    kind: 'spot',
+                    photo_id: photoId,
+                    photo_ids: [photoId],
+                    taken_at: photoTaken,
+                    source: 'gmaps_place',
+                  },
+                ],
+                { toastMessage: 'URLの位置を写真へ設定しました' }
+              );
+              render();
+            },
+          });
+        },
+      });
+    });
+  });
+
+  // スポットから写真の紐付けを解除して「未配置」に戻す（思い出の元写真は絶対に消さない）
+  appRoot.querySelectorAll('[data-trip-map-detach-photo]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const photoId = btn.getAttribute('data-trip-map-detach-photo') || '';
+      const wpId = btn.getAttribute('data-wp-id') || '';
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip || !photoId || !wpId) return;
+      const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+      const nextRoute = detachPhotoFromWaypoint(getTripRouteData(trip, bike), wpId, photoId, {
+        bike,
+      });
+      await saveTripRouteData(trip.id, nextRoute, {
+        silentToast: '写真を未配置に戻しました（思い出の写真は残ります）',
+      });
       render();
     });
   });

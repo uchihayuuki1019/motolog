@@ -948,6 +948,27 @@ export function computeStraightRouteDistanceKm(waypoints = []) {
   return Number(total.toFixed(2));
 }
 
+export function getWaypointPhotoIds(wp) {
+  if (!wp || typeof wp !== 'object') return [];
+  const list = [];
+  const seen = new Set();
+  if (Array.isArray(wp.photo_ids)) {
+    for (const rawId of wp.photo_ids) {
+      const id = String(rawId || '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        list.push(id);
+      }
+    }
+  }
+  const single = String(wp.photo_id || '').trim();
+  if (single && !seen.has(single)) {
+    seen.add(single);
+    list.unshift(single);
+  }
+  return list.slice(0, 24);
+}
+
 export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
   if (!raw || typeof raw !== 'object') return null;
   const lat = Number(raw.lat);
@@ -962,6 +983,7 @@ export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
   const id =
     String(raw.id || '').trim() ||
     `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${fallbackOrder}`;
+  const photoIds = getWaypointPhotoIds(raw);
 
   return {
     id,
@@ -970,7 +992,8 @@ export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
     lng: Number(lng.toFixed(6)),
     label: String(raw.label || '').trim().slice(0, 80),
     kind,
-    photo_id: String(raw.photo_id || '').trim(),
+    photo_id: photoIds[0] || '',
+    photo_ids: photoIds,
     taken_at: String(raw.taken_at || '').trim(),
     source,
     memo: String(raw.memo || '').trim().slice(0, 300),
@@ -1035,14 +1058,15 @@ export function addWaypointsToRoute(
 ) {
   const base = normalizeTripRouteData(currentRoute, bike);
   const list = Array.isArray(incomingWaypoints) ? incomingWaypoints : [incomingWaypoints];
-  const existingPhotoIds = new Set(base.waypoints.map((w) => w.photo_id).filter(Boolean));
+  const existingPhotoIds = new Set(base.waypoints.flatMap((w) => getWaypointPhotoIds(w)));
 
   const validIncoming = [];
   for (let i = 0; i < list.length; i += 1) {
     const norm = normalizeTripWaypoint(list[i], base.waypoints.length + i);
     if (!norm) continue;
-    if (norm.photo_id && existingPhotoIds.has(norm.photo_id)) continue;
-    if (norm.photo_id) existingPhotoIds.add(norm.photo_id);
+    const normPhotoIds = getWaypointPhotoIds(norm);
+    if (normPhotoIds.length > 0 && normPhotoIds.every((pid) => existingPhotoIds.has(pid))) continue;
+    for (const pid of normPhotoIds) existingPhotoIds.add(pid);
     validIncoming.push(norm);
   }
 
@@ -1081,6 +1105,57 @@ export function addWaypointsToRoute(
     },
     bike
   );
+}
+
+/**
+ * 既存スポット（waypoint）に写真を複数枚紐付ける（1枚目を上書きせず追加・座標不変のため route_geojson キャッシュ維持）
+ */
+export function attachPhotoToWaypoint(currentRoute, waypointId, photoId, { bike = null } = {}) {
+  const pid = String(photoId || '').trim();
+  const base = normalizeTripRouteData(currentRoute, bike);
+  if (!pid || !waypointId) return base;
+  const nextWaypoints = base.waypoints.map((wp) => {
+    const curIds = getWaypointPhotoIds(wp);
+    if (wp.id === waypointId) {
+      const merged = curIds.includes(pid) ? curIds : [...curIds, pid];
+      return {
+        ...wp,
+        kind: 'spot',
+        photo_id: merged[0] || '',
+        photo_ids: merged,
+      };
+    }
+    // 他スポットに既に紐付いていた場合は重複しないよう解除して移動
+    if (curIds.includes(pid)) {
+      const filtered = curIds.filter((x) => x !== pid);
+      return {
+        ...wp,
+        photo_id: filtered[0] || '',
+        photo_ids: filtered,
+      };
+    }
+    return wp;
+  });
+  return normalizeTripRouteData({ ...base, waypoints: nextWaypoints }, bike);
+}
+
+/**
+ * 既存スポット（waypoint）から指定の写真紐付けだけを解除して「未配置」に戻す（元写真データは削除しない）
+ */
+export function detachPhotoFromWaypoint(currentRoute, waypointId, photoId, { bike = null } = {}) {
+  const pid = String(photoId || '').trim();
+  const base = normalizeTripRouteData(currentRoute, bike);
+  if (!pid || !waypointId) return base;
+  const nextWaypoints = base.waypoints.map((wp) => {
+    if (wp.id !== waypointId) return wp;
+    const filtered = getWaypointPhotoIds(wp).filter((x) => x !== pid);
+    return {
+      ...wp,
+      photo_id: filtered[0] || '',
+      photo_ids: filtered,
+    };
+  });
+  return normalizeTripRouteData({ ...base, waypoints: nextWaypoints }, bike);
 }
 
 /**
