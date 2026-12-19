@@ -119,7 +119,7 @@ function parseCoordString(str) {
  * - 非対応（cid のみ / place_id のみ等）:
  *   - 明確な案内メッセージを返す
  */
-export function parseGoogleMapsUrl(rawUrl) {
+export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
   const check = validateGoogleMapsUrl(rawUrl);
   if (!check.ok) {
     return {
@@ -322,6 +322,30 @@ export function parseGoogleMapsUrl(rawUrl) {
     };
   }
 
+  // 2-b. 展開先が ?q=<住所+施設名>&ftid=... 等で URL 自体に座標が無い場合、resolve-maps-url が補完した resolvedPlace を使用
+  if (!spotCoord && resolvedPlace && typeof resolvedPlace === 'object') {
+    const pLat = Number(resolvedPlace.lat);
+    const pLng = Number(resolvedPlace.lng);
+    if (isValidCoordPair(pLat, pLng)) {
+      const pLabel = String(resolvedPlace.label || '').trim().slice(0, 80);
+      return {
+        ok: true,
+        kind: 'place',
+        waypoints: [
+          {
+            lat: Number(pLat.toFixed(6)),
+            lng: Number(pLng.toFixed(6)),
+            label: pLabel || placeLabel || 'Googleマップ地点',
+            kind: 'spot',
+            source: 'gmaps_place',
+          },
+        ],
+        unplacedLabels: [],
+        resolvedUrl: fullUrl,
+      };
+    }
+  }
+
   // 3. 非対応形式（cid のみ / place_id のみ等）
   const hasCidOrPlaceId =
     Boolean(searchParams.get('cid') || searchParams.get('ftid') || searchParams.get('query_place_id'));
@@ -375,6 +399,40 @@ export function decodePolyline6(encoded) {
     coords.push([Number((lng / 1e6).toFixed(6)), Number((lat / 1e6).toFixed(6))]);
   }
   return coords;
+}
+
+/**
+ * resolve-maps-url の失敗応答を「リンク形式非対応」と混同しない明確な日本語エラーに整形する
+ */
+export function formatResolveErrorMessage(resolved) {
+  const code = String(resolved?.code || 'RESOLVE_ERROR').trim();
+  switch (code) {
+    case 'UNAUTHORIZED':
+    case 'INVALID_JWT':
+      return `短縮URLを展開できませんでした（認証エラー: ${code}）。再ログインしてからお試しください。`;
+    case 'FORBIDDEN_ORIGIN':
+      return `短縮URLを展開できませんでした（CORS許可外オリジン: ${code}）。`;
+    case 'DISALLOWED_HOST':
+    case 'DISALLOWED_PROTOCOL':
+    case 'DISALLOWED_URL_FORMAT':
+      return `短縮URLを展開できませんでした（許可外URL: ${code}）。Google マップの共有リンクを指定してください。`;
+    case 'UPSTREAM_TIMEOUT':
+    case 'TIMEOUT':
+      return `短縮URLを展開できませんでした（タイムアウト: ${code}）。時間をおいて再試行してください。`;
+    case 'OFFLINE':
+      return `短縮URLを展開できませんでした（オフライン: ${code}）。オンライン復帰後にお試しください。`;
+    case 'DEMO_OR_UNAUTHENTICATED':
+      return `短縮URLを展開できませんでした（未ログイン/デモモード: ${code}）。クラウドにログインしてご利用ください。`;
+    case 'FUNCTION_NOT_DEPLOYED':
+    case 'NETWORK_OR_NOT_DEPLOYED':
+      return `短縮URLを展開できませんでした（サーバー通信/未デプロイ: ${code}）。ブラウザで開いた長いURLを貼り付けるか地図をタップしてください。`;
+    default: {
+      const detail = String(resolved?.message || '').trim();
+      return detail
+        ? `短縮URLを展開できませんでした（${code}）: ${detail}`
+        : `短縮URLを展開できませんでした（${code}）。`;
+    }
+  }
 }
 
 /**

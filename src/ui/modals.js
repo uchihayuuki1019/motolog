@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=99';
+} from '../utils/bikeKnowledge.js?v=100';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,9 +49,13 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=99';
+} from '../utils/fuelCalculator.js?v=100';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
-import { parseGoogleMapsUrl, validateGoogleMapsUrl } from '../utils/mapsRouteUtils.js?v=99';
+import {
+  formatResolveErrorMessage,
+  parseGoogleMapsUrl,
+  validateGoogleMapsUrl,
+} from '../utils/mapsRouteUtils.js?v=100';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -7356,6 +7360,7 @@ export class ModalManager {
           }
 
           let targetUrl = check.url;
+          let resolvedPlace = null;
           if (check.needsExpand) {
             isWorking = true;
             parseBtn.disabled = true;
@@ -7363,13 +7368,11 @@ export class ModalManager {
             try {
               const resolved = await onResolveUrl?.(check.url);
               if (!resolved?.ok || !resolved?.resolvedUrl) {
-                showError(
-                  resolved?.message ||
-                    '短縮URLを展開できませんでした。Googleマップをブラウザで開いたフルURLを貼り付けるか、地図タップで指定してください。'
-                );
+                showError(formatResolveErrorMessage(resolved));
                 return;
               }
               targetUrl = resolved.resolvedUrl;
+              resolvedPlace = resolved.resolvedPlace || null;
             } finally {
               isWorking = false;
               parseBtn.disabled = false;
@@ -7377,7 +7380,7 @@ export class ModalManager {
             }
           }
 
-          const parsed = parseGoogleMapsUrl(targetUrl);
+          const parsed = parseGoogleMapsUrl(targetUrl, resolvedPlace);
           if (!parsed.ok) {
             showError(parsed.message);
             return;
