@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=98';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=98';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=99';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=99';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=98';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=98';
+} from './services/offlineStore.js?v=99';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=99';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=98';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=98';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=98';
-import { ModalManager } from './ui/modals.js?v=98';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=98';
+} from './services/supabaseClient.js?v=99';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=99';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=99';
+import { ModalManager } from './ui/modals.js?v=99';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=99';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=98';
+} from './utils/bikeKnowledge.js?v=99';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=98';
+} from './utils/currency.js?v=99';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -76,8 +76,9 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=98';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=98';
+} from './utils/fuelCalculator.js?v=99';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=99';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=99';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -196,6 +197,7 @@ const state = {
   tripMapTracePaused: false,
   tripMapTraceProgress: 0,
   tripMapEditingWaypointId: null,
+  tripMapComputingRoute: false,
   tripCostSubTab: 'summary', // 'summary' | 'records' | 'split'
   tripQuickCategory: 'toll', // 'toll' | 'parking' | 'ferry' | 'lodging' | 'food' | 'sightseeing' | 'other'
   tripSummaryExpandedGroups: new Set(), // 'fuel' | 'transport' | 'stay'
@@ -6180,12 +6182,24 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
   const waypoints = routeData.waypoints || [];
   const hasRoadRoute = Boolean(routeData.route_geojson);
   const straightDistKm = computeStraightRouteDistanceKm(waypoints);
+  const formatDurationLabel = (mins) => {
+    const m = Math.round(Number(mins) || 0);
+    if (m <= 0) return '';
+    if (m < 60) return `約 ${m}分`;
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem > 0 ? `約 ${h}時間${rem}分` : `約 ${h}時間`;
+  };
   const displayDistLabel =
     hasRoadRoute && routeData.route_distance_km != null
-      ? `${formatNumber(routeData.route_distance_km, 1)} km`
+      ? `${formatNumber(routeData.route_distance_km, 1)} km${routeData.route_duration_min ? ` ・ ${formatDurationLabel(routeData.route_duration_min)}` : ''}`
       : straightDistKm != null
         ? `約 ${formatNumber(straightDistKm, 1)} km（直線）`
         : '';
+  const hasUncalculatedChanges = waypoints.length >= 2 && !hasRoadRoute;
+  const activeRouteProfile = routeData.route_profile || 'motorcycle';
+  const avoidHighways = Boolean(routeData.avoid_highways);
+  const isComputingRoute = Boolean(state.tripMapComputingRoute);
 
   const isPlaying = Boolean(state.tripMapTracePlaying);
   const isPaused = Boolean(state.tripMapTracePaused);
@@ -6247,7 +6261,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
           <h4 class="care-card-title">未配置の写真 (${unplacedPhotos.length}枚)</h4>
           <span class="field-hint">位置情報なし</span>
         </div>
-        <p class="trip-map-hint">「場所を設定」を押して地図をタップすると、写真付きピンとして追加できます。</p>
+        <p class="trip-map-hint">「地図」を押して地図をタップするか、「URL」からGoogleマップのスポットリンクを貼付して配置できます。</p>
         <div class="trip-map-unplaced-strip">
           ${unplacedPhotos
             .map((ph, idx) => {
@@ -6255,9 +6269,14 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               return `
                 <div class="trip-map-unplaced-item ${isPicking ? 'is-active' : ''}">
                   <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.label || `写真 ${idx + 1}`)}" loading="lazy" />
-                  <button type="button" class="trip-map-unplaced-btn" data-trip-map-assign-photo="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label)}" data-photo-taken="${escapeHtml(ph.takenAt)}">
-                    ${isPicking ? '地図をタップ中' : '場所を設定'}
-                  </button>
+                  <div class="trip-map-unplaced-actions">
+                    <button type="button" class="trip-map-unplaced-btn" data-trip-map-assign-photo="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label)}" data-photo-taken="${escapeHtml(ph.takenAt)}">
+                      ${isPicking ? 'タップ中' : '地図'}
+                    </button>
+                    <button type="button" class="trip-map-unplaced-btn is-url" data-trip-map-assign-photo-url="${escapeHtml(ph.photoId)}" data-photo-label="${escapeHtml(ph.label || `写真 ${idx + 1}`)}" data-photo-taken="${escapeHtml(ph.takenAt)}">
+                      URL
+                    </button>
+                  </div>
                 </div>
               `;
             })
@@ -6427,9 +6446,51 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
             <button type="button" class="btn btn-secondary btn-sm ${tapMode === 'spot' ? 'is-mode-active' : ''}" data-trip-map-mode="spot">＋ スポット</button>
             <button type="button" class="btn btn-secondary btn-sm ${tapMode === 'via' ? 'is-mode-active' : ''}" data-trip-map-mode="via">＋ 通過点</button>
           </div>
+          <div class="trip-map-import-bar">
+            <button type="button" class="btn btn-outline btn-sm btn-block" data-trip-map-import-gmaps>
+              🔗 GoogleマップURLを取込
+            </button>
+          </div>
+          ${
+            waypoints.length >= 2
+              ? `
+            <div class="trip-map-routing-panel">
+              <div class="trip-map-routing-head">
+                <span class="trip-map-routing-title">道路沿いルート設定</span>
+                ${
+                  hasUncalculatedChanges
+                    ? '<span class="trip-map-dirty-badge">未計算の変更あり</span>'
+                    : '<span class="trip-map-synced-badge">✓ 道路沿い計算済</span>'
+                }
+              </div>
+              <div class="trip-map-profile-group" role="group" aria-label="ルート計算プロファイル">
+                ${[
+                  { id: 'motorcycle', label: 'バイク' },
+                  { id: 'motor_scooter', label: '原付・スクーター' },
+                  { id: 'auto', label: '車' },
+                ]
+                  .map(
+                    (pf) =>
+                      `<button type="button" class="trip-map-profile-btn ${activeRouteProfile === pf.id ? 'is-active' : ''}" data-trip-map-profile="${pf.id}">${pf.label}</button>`
+                  )
+                  .join('')}
+              </div>
+              <div class="trip-map-routing-foot">
+                <label class="trip-map-trace-opt">
+                  <input type="checkbox" id="trip-map-avoid-highways" ${avoidHighways ? 'checked' : ''} />
+                  <span>高速道路を避ける</span>
+                </label>
+                <button type="button" class="btn ${hasUncalculatedChanges ? 'btn-primary' : 'btn-secondary'} btn-xs" id="trip-map-recompute-btn" ${isComputingRoute ? 'disabled' : ''}>
+                  ${isComputingRoute ? '計算中...' : '🛣️ ルートを再計算'}
+                </button>
+              </div>
+            </div>
+          `
+              : ''
+          }
           ${
             waypoints.length >= 2 && !hasRoadRoute
-              ? `<p class="trip-map-line-note">地点を順番に破線（直線）で結んでいます。ピンをドラッグして位置調整できます。</p>`
+              ? `<p class="trip-map-line-note">現在は地点を破線（直線）で結んでいます。ピン調整後に「ルートを再計算」を押すと道路沿いルートへ変換して保存します。</p>`
               : ''
           }
         `
@@ -8278,6 +8339,179 @@ function bindMainEvents() {
   document.getElementById('trip-map-trace-pause-spots')?.addEventListener('change', (e) => {
     state.tripMapTracePauseAtSpots = Boolean(e.target.checked);
     tripMapController.setPauseAtSpots(state.tripMapTracePauseAtSpots);
+  });
+
+  // Google マップ URL 取込（ルート一括／スポット単体）
+  const invokeResolveMapsUrl = (url) =>
+    invokeTripEdgeFunction(
+      'resolve-maps-url',
+      { url },
+      {
+        supabaseUrl: APP_CONFIG.SUPABASE_URL,
+        anonKey: APP_CONFIG.SUPABASE_ANON_KEY,
+        getClient: () => (repo.isSupabase() ? getSupabaseClient() : Promise.resolve(null)),
+      }
+    );
+
+  appRoot.querySelector('[data-trip-map-import-gmaps]')?.addEventListener('click', () => {
+    const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+    if (!trip) return;
+    const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+    const cur = getTripRouteData(trip, bike);
+    modals.openGoogleMapsImportModal({
+      tripTitle: trip.title,
+      existingCount: cur.waypoints.length,
+      onResolveUrl: invokeResolveMapsUrl,
+      onConfirm: async ({ mode, waypoints: importedWps }) => {
+        if (!Array.isArray(importedWps) || importedWps.length === 0) return;
+        if (mode === 'replace') {
+          const nextRoute = addWaypointsToRoute(
+            { ...cur, waypoints: [], route_geojson: null, route_distance_km: null, route_duration_min: null },
+            importedWps,
+            { bike }
+          );
+          await saveTripRouteData(trip.id, nextRoute, {
+            silentToast: `Googleマップから ${importedWps.length} 地点で上書きしました`,
+          });
+        } else {
+          await addTripWaypoints(trip.id, importedWps, {
+            toastMessage: `Googleマップから ${importedWps.length} 地点を追加しました`,
+          });
+        }
+        render();
+      },
+    });
+  });
+
+  // 未配置の写真に Google マップ URL で場所を設定
+  appRoot.querySelectorAll('[data-trip-map-assign-photo-url]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const photoId = btn.getAttribute('data-trip-map-assign-photo-url') || '';
+      const photoLabel = btn.getAttribute('data-photo-label') || '写真';
+      const photoTaken = btn.getAttribute('data-photo-taken') || '';
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip || !photoId) return;
+      modals.openGoogleMapsImportModal({
+        tripTitle: trip.title,
+        forPhotoLabel: photoLabel,
+        onResolveUrl: invokeResolveMapsUrl,
+        onConfirm: async ({ waypoints: importedWps }) => {
+          const pt = importedWps?.[0];
+          if (!pt) return;
+          await addTripWaypoints(
+            trip.id,
+            [
+              {
+                lat: pt.lat,
+                lng: pt.lng,
+                label: photoLabel && photoLabel !== '写真' ? photoLabel : pt.label || '写真スポット',
+                kind: 'spot',
+                photo_id: photoId,
+                taken_at: photoTaken,
+                source: 'gmaps_place',
+              },
+            ],
+            { toastMessage: 'URLの位置を写真へ設定しました' }
+          );
+          render();
+        },
+      });
+    });
+  });
+
+  // ルート計算プロファイル切替＆高速回避トグル（API は叩かず未計算状態にするだけ）
+  appRoot.querySelectorAll('[data-trip-map-profile]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextProfile = btn.getAttribute('data-trip-map-profile');
+      const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+      if (!trip || !nextProfile) return;
+      const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+      const cur = getTripRouteData(trip, bike);
+      if (cur.route_profile === nextProfile) return;
+      await saveTripRouteData(trip.id, {
+        ...cur,
+        route_profile: nextProfile,
+        route_geojson: null,
+        route_distance_km: null,
+        route_duration_min: null,
+      });
+      render();
+    });
+  });
+  document.getElementById('trip-map-avoid-highways')?.addEventListener('change', async (e) => {
+    const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+    if (!trip) return;
+    const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+    const cur = getTripRouteData(trip, bike);
+    await saveTripRouteData(trip.id, {
+      ...cur,
+      avoid_highways: Boolean(e.target.checked),
+      route_geojson: null,
+      route_distance_km: null,
+      route_duration_min: null,
+    });
+    render();
+  });
+
+  // 「ルートを再計算」ボタン（明示押下時のみ Edge Function compute-route を実行し、結果をキャッシュ保存）
+  document.getElementById('trip-map-recompute-btn')?.addEventListener('click', async () => {
+    if (state.tripMapComputingRoute) return;
+    const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+    if (!trip) return;
+    const bike = state.bikes.find((b) => b.id === trip.bike_id) || null;
+    const cur = getTripRouteData(trip, bike);
+    if (cur.waypoints.length < 2) {
+      showToast('ルート計算には 2 地点以上のピンが必要です', 'warn');
+      return;
+    }
+
+    state.tripMapComputingRoute = true;
+    render();
+    try {
+      const result = await invokeTripEdgeFunction(
+        'compute-route',
+        {
+          locations: cur.waypoints.map((w) => ({
+            lat: w.lat,
+            lng: w.lng,
+            kind: w.kind,
+          })),
+          costing: cur.route_profile || 'motorcycle',
+          avoid_highways: Boolean(cur.avoid_highways),
+        },
+        {
+          supabaseUrl: APP_CONFIG.SUPABASE_URL,
+          anonKey: APP_CONFIG.SUPABASE_ANON_KEY,
+          getClient: () => (repo.isSupabase() ? getSupabaseClient() : Promise.resolve(null)),
+        }
+      );
+
+      if (!result?.ok || !result?.route_geojson) {
+        showToast(
+          result?.message ||
+            '道路沿いルートを計算できませんでした。直線ルートのまま編集・再生できます。',
+          'warn'
+        );
+        return;
+      }
+
+      await saveTripRouteData(
+        trip.id,
+        {
+          ...cur,
+          route_geojson: result.route_geojson,
+          route_distance_km: result.route_distance_km ?? null,
+          route_duration_min: result.route_duration_min ?? null,
+          route_profile: result.route_profile || cur.route_profile,
+          avoid_highways:
+            typeof result.avoid_highways === 'boolean' ? result.avoid_highways : cur.avoid_highways,
+        },
+        { silentToast: '道路沿いルートを計算して保存しました' }
+      );
+    } finally {
+      state.tripMapComputingRoute = false;
+      render();
+    }
   });
   appRoot.querySelectorAll('[data-open-trip-album-page]').forEach((btn) => {
     btn.addEventListener('click', () => {

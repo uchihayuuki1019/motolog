@@ -1,4 +1,4 @@
-const CACHE_NAME = 'motolog-shell-v98';
+const CACHE_NAME = 'motolog-shell-v99';
 const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
 const KEY_IMAGE_MAX_ENTRIES = 50;
 const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
@@ -18,6 +18,7 @@ const APP_SHELL_ASSETS = [
   './src/utils/currency.js',
   './src/utils/fuelCalculator.js',
   './src/utils/imageCompressor.js',
+  './src/utils/mapsRouteUtils.js',
   './src/services/exchangeRate.js',
   './src/services/offlineStore.js',
   './src/services/supabaseClient.js',

@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=98';
+} from '../utils/bikeKnowledge.js?v=99';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,8 +49,9 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=98';
+} from '../utils/fuelCalculator.js?v=99';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
+import { parseGoogleMapsUrl, validateGoogleMapsUrl } from '../utils/mapsRouteUtils.js?v=99';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -7145,6 +7146,243 @@ export class ModalManager {
               syncSaveDisabled();
             }
           }
+        });
+      },
+    });
+  }
+
+  /**
+   * Google マップ共有 URL 取込・プレビューモーダル（ルート一括／スポット単体／未配置写真への紐づけ共用）
+   */
+  openGoogleMapsImportModal({
+    tripTitle = '',
+    existingCount = 0,
+    forPhotoLabel = '',
+    onResolveUrl,
+    onConfirm,
+  }) {
+    const isPhotoAssign = Boolean(forPhotoLabel);
+    let parsedResult = null;
+    let isWorking = false;
+
+    this._openShell({
+      title: isPhotoAssign ? 'GoogleマップURLで場所を設定' : 'GoogleマップURLを取込',
+      subtitle: isPhotoAssign
+        ? `写真「${forPhotoLabel}」の位置を Google マップ共有リンクから取得します`
+        : `${tripTitle || '旅ルート'}（ルート共有・スポット共有どちらも対応）`,
+      bodyHtml: `
+        <div class="form-stack" id="gmaps-import-root">
+          <div class="field">
+            <div class="gmaps-import-label-row">
+              <label for="gmaps-url-input">Googleマップの共有テキスト / URL</label>
+              <button type="button" class="btn btn-secondary btn-xs" id="gmaps-paste-btn">📋 貼付</button>
+            </div>
+            <textarea id="gmaps-url-input" rows="3" maxlength="4000"
+              placeholder="例: https://maps.app.goo.gl/... や https://www.google.com/maps/dir/... （説明文が混ざっていてもOK）"></textarea>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-block btn-sm" id="gmaps-parse-btn">URLを解析してプレビュー</button>
+
+          <div class="form-error" id="gmaps-import-error" hidden></div>
+
+          <div class="gmaps-preview-box" id="gmaps-preview-box" hidden>
+            <div class="gmaps-preview-head">
+              <strong id="gmaps-preview-title"></strong>
+              <span class="field-hint" id="gmaps-preview-sub"></span>
+            </div>
+            <div class="gmaps-preview-list" id="gmaps-preview-list"></div>
+            <div class="gmaps-unplaced-note" id="gmaps-unplaced-note" hidden></div>
+            <div class="form-actions" id="gmaps-confirm-actions" style="margin-top:10px;"></div>
+          </div>
+        </div>
+      `,
+      onMount: (root) => {
+        const inputEl = root.querySelector('#gmaps-url-input');
+        const pasteBtn = root.querySelector('#gmaps-paste-btn');
+        const parseBtn = root.querySelector('#gmaps-parse-btn');
+        const errEl = root.querySelector('#gmaps-import-error');
+        const previewBox = root.querySelector('#gmaps-preview-box');
+        const previewTitle = root.querySelector('#gmaps-preview-title');
+        const previewSub = root.querySelector('#gmaps-preview-sub');
+        const previewList = root.querySelector('#gmaps-preview-list');
+        const unplacedNote = root.querySelector('#gmaps-unplaced-note');
+        const confirmActions = root.querySelector('#gmaps-confirm-actions');
+
+        const showError = (msg) => {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+        };
+
+        pasteBtn?.addEventListener('click', async () => {
+          errEl.hidden = true;
+          if (!navigator.clipboard?.readText) {
+            showError('クリップボード自動貼付に対応していません。入力欄を長押ししてペーストしてください。');
+            inputEl?.focus();
+            return;
+          }
+          try {
+            const text = await navigator.clipboard.readText();
+            if (text && inputEl) {
+              inputEl.value = text.trim();
+            } else {
+              showError('クリップボードが空でした。');
+            }
+          } catch {
+            showError('クリップボードへのアクセスが許可されませんでした。入力欄を長押ししてペーストしてください。');
+            inputEl?.focus();
+          }
+        });
+
+        const renderPreview = (res) => {
+          parsedResult = res;
+          previewList.textContent = '';
+          confirmActions.textContent = '';
+          unplacedNote.hidden = true;
+          unplacedNote.textContent = '';
+
+          const wps = isPhotoAssign ? (res.waypoints || []).slice(0, 1) : res.waypoints || [];
+          previewTitle.textContent = isPhotoAssign
+            ? '検出されたスポット'
+            : `抽出された地点（${wps.length}件）`;
+          previewSub.textContent =
+            res.kind === 'dir' ? 'ルート共有' : res.kind === 'place' ? 'スポット共有' : '';
+
+          wps.forEach((wp, idx) => {
+            const row = document.createElement('div');
+            row.className = 'gmaps-preview-row';
+            const num = document.createElement('span');
+            num.className = 'gmaps-preview-num';
+            num.textContent = String(idx + 1);
+            const body = document.createElement('div');
+            body.className = 'gmaps-preview-body';
+            const lbl = document.createElement('strong');
+            lbl.textContent = wp.label || `地点 ${idx + 1}`;
+            const coords = document.createElement('span');
+            coords.textContent = `${wp.lat.toFixed(5)}, ${wp.lng.toFixed(5)}`;
+            body.appendChild(lbl);
+            body.appendChild(coords);
+            row.appendChild(num);
+            row.appendChild(body);
+            previewList.appendChild(row);
+          });
+
+          if (!isPhotoAssign && Array.isArray(res.unplacedLabels) && res.unplacedLabels.length > 0) {
+            unplacedNote.textContent = `※座標のない地名区間（未配置・要地図指定）: ${res.unplacedLabels.join(' / ')}`;
+            unplacedNote.hidden = false;
+          }
+
+          if (isPhotoAssign) {
+            const applyBtn = document.createElement('button');
+            applyBtn.type = 'button';
+            applyBtn.className = 'btn btn-primary btn-grow btn-sm';
+            applyBtn.textContent = 'この位置を写真に設定';
+            applyBtn.addEventListener('click', async () => {
+              if (isWorking || !wps[0]) return;
+              isWorking = true;
+              applyBtn.disabled = true;
+              applyBtn.textContent = '設定中...';
+              try {
+                await onConfirm?.({ mode: 'assign-photo', waypoints: [wps[0]] });
+                this.close();
+              } catch (err) {
+                isWorking = false;
+                applyBtn.disabled = false;
+                applyBtn.textContent = 'この位置を写真に設定';
+                showError(err?.message || '設定に失敗しました。');
+              }
+            });
+            confirmActions.appendChild(applyBtn);
+          } else {
+            const appendBtn = document.createElement('button');
+            appendBtn.type = 'button';
+            appendBtn.className = 'btn btn-primary btn-grow btn-sm';
+            appendBtn.textContent = existingCount > 0 ? '既存ピンに末尾追加' : 'ルートに追加';
+            appendBtn.addEventListener('click', async () => {
+              if (isWorking) return;
+              isWorking = true;
+              appendBtn.disabled = true;
+              appendBtn.textContent = '追加中...';
+              try {
+                await onConfirm?.({ mode: 'append', waypoints: wps });
+                this.close();
+              } catch (err) {
+                isWorking = false;
+                appendBtn.disabled = false;
+                appendBtn.textContent = existingCount > 0 ? '既存ピンに末尾追加' : 'ルートに追加';
+                showError(err?.message || '取り込みに失敗しました。');
+              }
+            });
+            confirmActions.appendChild(appendBtn);
+
+            if (existingCount > 0) {
+              const replaceBtn = document.createElement('button');
+              replaceBtn.type = 'button';
+              replaceBtn.className = 'btn btn-danger-outline btn-sm';
+              replaceBtn.textContent = '既存ピンを上書き';
+              replaceBtn.addEventListener('click', async () => {
+                if (isWorking) return;
+                if (!window.confirm(`現在の ${existingCount} 件のピンを置き換えますか？（写真データ自体は消えません）`)) {
+                  return;
+                }
+                isWorking = true;
+                replaceBtn.disabled = true;
+                replaceBtn.textContent = '上書き中...';
+                try {
+                  await onConfirm?.({ mode: 'replace', waypoints: wps });
+                  this.close();
+                } catch (err) {
+                  isWorking = false;
+                  replaceBtn.disabled = false;
+                  replaceBtn.textContent = '既存ピンを上書き';
+                  showError(err?.message || '上書きに失敗しました。');
+                }
+              });
+              confirmActions.appendChild(replaceBtn);
+            }
+          }
+
+          previewBox.hidden = false;
+        };
+
+        parseBtn?.addEventListener('click', async () => {
+          if (isWorking) return;
+          errEl.hidden = true;
+          previewBox.hidden = true;
+          const raw = String(inputEl?.value || '').trim();
+          const check = validateGoogleMapsUrl(raw);
+          if (!check.ok) {
+            showError(check.message);
+            return;
+          }
+
+          let targetUrl = check.url;
+          if (check.needsExpand) {
+            isWorking = true;
+            parseBtn.disabled = true;
+            parseBtn.textContent = '短縮URLを展開中...';
+            try {
+              const resolved = await onResolveUrl?.(check.url);
+              if (!resolved?.ok || !resolved?.resolvedUrl) {
+                showError(
+                  resolved?.message ||
+                    '短縮URLを展開できませんでした。Googleマップをブラウザで開いたフルURLを貼り付けるか、地図タップで指定してください。'
+                );
+                return;
+              }
+              targetUrl = resolved.resolvedUrl;
+            } finally {
+              isWorking = false;
+              parseBtn.disabled = false;
+              parseBtn.textContent = 'URLを解析してプレビュー';
+            }
+          }
+
+          const parsed = parseGoogleMapsUrl(targetUrl);
+          if (!parsed.ok) {
+            showError(parsed.message);
+            return;
+          }
+          renderPreview(parsed);
         });
       },
     });
