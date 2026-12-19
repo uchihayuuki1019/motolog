@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=96';
+} from '../utils/bikeKnowledge.js?v=97';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,7 +49,7 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=96';
+} from '../utils/fuelCalculator.js?v=97';
 import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
@@ -6661,26 +6661,26 @@ export class ModalManager {
    * - スペック・特殊機構タグ・納車日・カスタムパーツ・ピン留め写真（最大6枚）・こだわりメモを一括編集
    * - 写真選択グリッドは長押し（450ms）拡大プレビューに対応
    */
-  openBikeShowcaseModal({ bike, candidatePhotos = [], onSave }) {
+  openBikeShowcaseModal({ bike, onSave }) {
     const profile = normalizeShowcaseProfile(bike?.showcase_profile || {});
     const isRental = bike?.ownership_type === 'rental';
+    const isWishlist = bike?.ownership_type === 'wishlist';
     const selectedSignatures = new Set(profile.specs.signature_tags || []);
     const selectedFeatures = new Set(profile.specs.feature_tags || []);
     let parts = (profile.custom_parts || []).map((p) => ({ ...p }));
-    let pinnedIds = [...(profile.showcase_photo_ids || [])].slice(0, 12);
+    const existingShowcasePhotoIds = [...(profile.showcase_photo_ids || [])];
+    const existingPinnedPhotoIds = [...(profile.pinned_photo_ids || [])];
     const existingUploadedPhotos = (profile.uploaded_photos || []).map((p) => ({ ...p }));
     const initialDisp = profile.specs.displacement_cc ?? bike?.displacement_cc ?? '';
     const initialDelivery = profile.delivery_date || (!isRental ? bike?.owned_start_date || '' : '');
     let isSubmitting = false;
-
-    const allPhotos = Array.isArray(candidatePhotos) ? candidatePhotos : [];
 
     const partCategoryOptionsHtml = SHOWCASE_PART_CATEGORIES.map(
       (cat) => `<option value="${cat.id}">${escapeHtml(cat.label)}</option>`
     ).join('');
 
     this._openShell({
-      title: '愛車ショーケースを編集',
+      title: 'ショーケースを編集',
       subtitle: `${bike?.name || '車両'}（未入力の項目は表示されません）`,
       bodyHtml: `
         <form id="showcase-edit-form" class="form-stack">
@@ -6753,7 +6753,7 @@ export class ModalManager {
           </div>
 
           ${
-            !isRental
+            !isRental && !isWishlist
               ? `
             <div class="form-section-box">
               <div class="form-section-title">納車日（相棒ヒストリー用）</div>
@@ -6767,7 +6767,7 @@ export class ModalManager {
           }
 
           <div class="form-section-box">
-            <div class="form-section-title">カスタム・装着パーツ</div>
+            <div class="form-section-title">${isWishlist ? 'したいカスタム' : 'カスタム・装着パーツ'}</div>
             <div class="showcase-parts-edit-list" id="sc-parts-list"></div>
             <div class="showcase-part-add-box">
               <div class="field-row">
@@ -6790,21 +6790,6 @@ export class ModalManager {
               </div>
             </div>
           </div>
-
-          ${
-            allPhotos.length > 0
-              ? `
-            <div class="form-section-box">
-              <div class="showcase-photo-picker-head">
-                <span class="form-section-title">ベストショット選択（最大12枚・先頭3枚を展示）</span>
-                <span class="field-hint" id="sc-photo-count">${pinnedIds.length} / 12 選択中</span>
-              </div>
-              <p class="field-hint" style="margin:0;">タップでピン留め切替・長押しで拡大プレビュー</p>
-              <div class="showcase-photo-picker-grid" id="sc-photo-grid"></div>
-            </div>
-          `
-              : ''
-          }
 
           <div class="form-section-box">
             <div class="form-section-title">こだわりメモ</div>
@@ -6843,8 +6828,6 @@ export class ModalManager {
         const partNameInput = root.querySelector('#sc-part-name');
         const partMemoInput = root.querySelector('#sc-part-memo');
         const partAddBtn = root.querySelector('#sc-part-add-btn');
-        const photoGridEl = root.querySelector('#sc-photo-grid');
-        const photoCountEl = root.querySelector('#sc-photo-count');
         const errEl = root.querySelector('#sc-form-error');
         const submitBtn = root.querySelector('#sc-submit-btn');
 
@@ -6940,35 +6923,6 @@ export class ModalManager {
           });
         };
 
-        const renderPhotoPicker = () => {
-          if (!photoGridEl) return;
-          if (photoCountEl) photoCountEl.textContent = `${pinnedIds.length} / 12 選択中`;
-          photoGridEl.innerHTML = allPhotos
-            .map((ph) => {
-              const idx = pinnedIds.indexOf(ph.id);
-              const isPinned = idx !== -1;
-              return `
-                <button type="button" class="showcase-photo-pick-tile ${isPinned ? 'is-active' : ''}" data-sc-pick-photo="${escapeHtml(ph.id)}" data-longpress-preview="${escapeHtml(ph.url)}" data-caption="${escapeHtml(ph.caption || '')}">
-                  <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(ph.caption || '車両写真')}" loading="lazy" />
-                  ${isPinned ? `<span class="showcase-photo-pick-order">${idx + 1}</span>` : ''}
-                </button>
-              `;
-            })
-            .join('');
-          photoGridEl.querySelectorAll('[data-sc-pick-photo]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-              const id = btn.getAttribute('data-sc-pick-photo');
-              if (!id) return;
-              if (pinnedIds.includes(id)) {
-                pinnedIds = pinnedIds.filter((v) => v !== id);
-              } else if (pinnedIds.length < 12) {
-                pinnedIds.push(id);
-              }
-              renderPhotoPicker();
-            });
-          });
-        };
-
         customSignatureBtn?.addEventListener('click', () => {
           const val = String(customSignatureInput?.value || '').trim().slice(0, 24);
           if (!val) return;
@@ -7046,7 +7000,6 @@ export class ModalManager {
         renderSignatures();
         renderFeatures();
         renderParts();
-        renderPhotoPicker();
 
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -7060,7 +7013,9 @@ export class ModalManager {
             return Number.isFinite(n) && n > 0 ? n : null;
           };
           const dispVal = toNumOrNull(fd.get('displacement_cc'));
-          const deliveryVal = !isRental ? String(fd.get('delivery_date') || '').trim() : '';
+          const deliveryVal = !isRental && !isWishlist
+            ? String(fd.get('delivery_date') || '').trim()
+            : profile.delivery_date || '';
           const transmissionVal = String(fd.get('transmission') || '').trim();
           const driveTypeVal = String(fd.get('drive_type') || '').trim();
           const nextProfile = normalizeShowcaseProfile({
@@ -7081,10 +7036,8 @@ export class ModalManager {
             },
             delivery_date: deliveryVal,
             custom_parts: parts,
-            showcase_photo_ids: pinnedIds,
-            pinned_photo_ids: (profile.pinned_photo_ids || [])
-              .filter((id) => pinnedIds.includes(id))
-              .slice(0, 3),
+            showcase_photo_ids: existingShowcasePhotoIds,
+            pinned_photo_ids: existingPinnedPhotoIds,
             uploaded_photos: existingUploadedPhotos,
             photo_positions: profile.photo_positions || {},
             photo_dates: profile.photo_dates || {},
@@ -7098,7 +7051,7 @@ export class ModalManager {
             await onSave({
               showcase_profile: nextProfile,
               displacement_cc: dispVal,
-              ...(!isRental ? { owned_start_date: deliveryVal } : {}),
+              ...(!isRental && !isWishlist ? { owned_start_date: deliveryVal } : {}),
             });
             this.close();
           } catch (err) {

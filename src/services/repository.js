@@ -5,7 +5,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=96';
+} from '../utils/bikeKnowledge.js?v=97';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
@@ -1038,17 +1038,73 @@ function normalizeRentalInfo(raw) {
   };
   const cleanNum = (v) =>
     v !== '' && v != null && Number.isFinite(Number(v)) ? Number(v) : null;
-  const out = {
-    start_date: cleanDate(src.start_date),
-    end_date: cleanDate(src.end_date),
-    shop_name: String(src.shop_name || '').trim(),
-    base_fee: cleanNum(src.base_fee),
-    start_odo: cleanNum(src.start_odo),
-    return_odo: cleanNum(src.return_odo),
-    distance_mode: src.distance_mode === 'manual' ? 'manual' : 'odo',
-    manual_distance: cleanNum(src.manual_distance),
-    memo: String(src.memo || '').trim(),
+  const cleanSession = (item, fallbackId) => {
+    const s = item && typeof item === 'object' ? item : {};
+    return {
+      id: String(s.id || fallbackId).trim() || fallbackId,
+      start_date: cleanDate(s.start_date),
+      end_date: cleanDate(s.end_date),
+      shop_name: String(s.shop_name || '').trim(),
+      base_fee: cleanNum(s.base_fee),
+      start_odo: cleanNum(s.start_odo),
+      return_odo: cleanNum(s.return_odo),
+      distance_mode: s.distance_mode === 'manual' ? 'manual' : 'odo',
+      manual_distance: cleanNum(s.manual_distance),
+      memo: String(s.memo || '').trim(),
+    };
   };
+
+  let out;
+  if (Array.isArray(src.sessions)) {
+    const normalizedSessions = src.sessions
+      .filter((item) => item && typeof item === 'object')
+      .map((item, idx) => cleanSession(item, `rs-${idx + 1}`))
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => {
+        const aStart = a.item.start_date || '';
+        const bStart = b.item.start_date || '';
+        if (aStart !== bStart) {
+          if (!aStart) return 1;
+          if (!bStart) return -1;
+          return bStart.localeCompare(aStart);
+        }
+        const aEnd = a.item.end_date || '';
+        const bEnd = b.item.end_date || '';
+        if (aEnd !== bEnd) {
+          if (!aEnd) return 1;
+          if (!bEnd) return -1;
+          return bEnd.localeCompare(aEnd);
+        }
+        return a.idx - b.idx;
+      })
+      .map((entry) => entry.item);
+
+    const latest = normalizedSessions[0] || cleanSession({}, 'rs-empty');
+    out = {
+      start_date: latest.start_date,
+      end_date: latest.end_date,
+      shop_name: latest.shop_name,
+      base_fee: latest.base_fee,
+      start_odo: latest.start_odo,
+      return_odo: latest.return_odo,
+      distance_mode: latest.distance_mode,
+      manual_distance: latest.manual_distance,
+      memo: latest.memo,
+      sessions: normalizedSessions,
+    };
+  } else {
+    out = {
+      start_date: cleanDate(src.start_date),
+      end_date: cleanDate(src.end_date),
+      shop_name: String(src.shop_name || '').trim(),
+      base_fee: cleanNum(src.base_fee),
+      start_odo: cleanNum(src.start_odo),
+      return_odo: cleanNum(src.return_odo),
+      distance_mode: src.distance_mode === 'manual' ? 'manual' : 'odo',
+      manual_distance: cleanNum(src.manual_distance),
+      memo: String(src.memo || '').trim(),
+    };
+  }
   // SQL未実行環境向けフォールバック値があれば保持
   const fallbackOwnedStart = cleanDate(src.owned_start_date);
   const fallbackOwnedEnd = cleanDate(src.owned_end_date);

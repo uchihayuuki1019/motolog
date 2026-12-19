@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=96';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=96';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=97';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=97';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=96';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=96';
+} from './services/offlineStore.js?v=97';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=97';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=96';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=96';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=96';
-import { ModalManager } from './ui/modals.js?v=96';
+} from './services/supabaseClient.js?v=97';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=97';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=97';
+import { ModalManager } from './ui/modals.js?v=97';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=96';
+} from './utils/bikeKnowledge.js?v=97';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=96';
+} from './utils/currency.js?v=97';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -66,13 +66,14 @@ import {
   calculateOverallSummary,
   calculateTripSettlement,
   calculateTripStats,
+  extractRentalSessions,
   getSpotPhotoPaths,
   getTripExpenseQuickAmounts,
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=96';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=96';
+} from './utils/fuelCalculator.js?v=97';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=97';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -205,7 +206,7 @@ const state = {
   justActivatedPillKey: null,
   settingsPreviewActiveId: 'ninja_h2',
   isEditingProfile: false,
-  isEditingRentalInfo: false,
+  editingRentalSessionId: null, // null | '__new__' | session.id
   profileDraftNickname: null,
   profileDraftAvatar: null, // { blob, dataUrl, ... } | null
   profileDraftRemoveAvatar: false,
@@ -1831,7 +1832,7 @@ function buildRentalMemoryHeroHtml(stats) {
 
   return `
     <div class="rental-memory-strip">
-      <span class="rental-memory-tag">🔑 RENTAL / 代車メモリ</span>
+      <span class="rental-memory-tag">🔑 RENTAL / 代車メモリ${r.count > 1 ? `（全 ${r.count} 回）` : ''}</span>
       <div class="rental-memory-grid">
         <span>📅 ${escapeHtml(periodStr)}${escapeHtml(daysStr)}</span>
         <span>🛣️ 走行 ${formatNumber(r.distance, 1)} km</span>
@@ -2093,7 +2094,7 @@ function buildGarageViewHtml() {
     ? `
     <div class="sub-tabs is-3col" role="tablist" aria-label="記録種別タブ">
       <button type="button" class="sub-tab-btn ${effectiveTab === 'showcase' ? 'is-active' : ''}" data-bike-tab="showcase" role="tab" aria-selected="${effectiveTab === 'showcase'}">
-        <span class="sub-tab-label"><span>愛車</span></span>
+        <span class="sub-tab-label"><span>${isRental ? '車両' : '愛車'}</span></span>
       </button>
       <button type="button" class="sub-tab-btn ${effectiveTab === 'fuel' ? 'is-active' : ''}" data-bike-tab="fuel" role="tab" aria-selected="${effectiveTab === 'fuel'}">
         <span class="sub-tab-label"><span>燃費記録</span></span>
@@ -2729,12 +2730,12 @@ function buildShowcaseTabHtml(bike, stats) {
     `
     : '';
 
-  // ② 相棒ヒストリーカード
+  // ② ヒストリーカード（所有車両: 相棒ヒストリー / レンタル: ヒストリー）
   const historyCardHtml = showHistoryCard
     ? `
       <section class="card showcase-card showcase-history-card">
         <div class="showcase-card-head">
-          <h4 class="showcase-card-title">相棒ヒストリー</h4>
+          <h4 class="showcase-card-title">${isRental ? 'ヒストリー' : '相棒ヒストリー'}</h4>
           ${partnerBadgeHtml}
         </div>
         <div class="showcase-history-grid">
@@ -2775,7 +2776,7 @@ function buildShowcaseTabHtml(bike, stats) {
     return `
       <section class="card showcase-card showcase-parts-card">
         <div class="showcase-card-head">
-          <h4 class="showcase-card-title">カスタム・装着パーツ</h4>
+          <h4 class="showcase-card-title">${isWishlistBike ? 'したいカスタム' : 'カスタム・装着パーツ'}</h4>
           <span class="field-hint">${totalCount}件</span>
         </div>
         <div class="showcase-parts-list">
@@ -2906,7 +2907,7 @@ function buildShowcaseTabHtml(bike, stats) {
     ? `
       <section class="card showcase-empty-cta">
         <div class="showcase-empty-cta-text">
-          <strong>愛車のスペックやカスタムを登録する</strong>
+          <strong>スペックやカスタムを登録する</strong>
           <p>出力・トルク・車両重量（パワーウェイトレシオ自動計算）や装着パーツ、お気に入り写真をまとめられます。</p>
         </div>
         <button type="button" class="btn btn-outline btn-sm" data-open-showcase-edit="${escapeHtml(bike.id)}">＋ 登録する</button>
@@ -2917,7 +2918,7 @@ function buildShowcaseTabHtml(bike, stats) {
   return `
     <div class="showcase-root">
       <div class="showcase-toolbar">
-        <span class="showcase-toolbar-title">愛車ショーケース</span>
+        <span class="showcase-toolbar-title">ショーケース</span>
         <button type="button" class="care-inline-edit" data-open-showcase-edit="${escapeHtml(bike.id)}">編集</button>
       </div>
       ${emptyGuideCardHtml}
@@ -3167,6 +3168,18 @@ async function syncLatestOdometerAcrossRecords({
       if (cleanDate && (!cur.start_date || cleanDate >= cur.start_date) && (!cur.end_date || cleanDate > cur.end_date)) {
         cur.end_date = cleanDate;
       }
+      if (Array.isArray(cur.sessions) && cur.sessions.length > 0) {
+        const nextSessions = cur.sessions.map((s) => ({ ...s }));
+        nextSessions[0].return_odo = odoVal;
+        if (
+          cleanDate &&
+          (!nextSessions[0].start_date || cleanDate >= nextSessions[0].start_date) &&
+          (!nextSessions[0].end_date || cleanDate > nextSessions[0].end_date)
+        ) {
+          nextSessions[0].end_date = cleanDate;
+        }
+        cur.sessions = nextSessions;
+      }
       try {
         await applyBikeCarePatch(bike.id, { rental_info: cur });
         syncedParts.push('レンタル返却ODO');
@@ -3218,252 +3231,285 @@ async function syncLatestOdometerAcrossRecords({
   return { syncedParts };
 }
 
+function buildRentalSessionFormHtml(session, bike, { isNew = false, canDelete = false } = {}) {
+  const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+  const s = session || {};
+  const distanceMode = s.distance_mode === 'manual' ? 'manual' : 'odo';
+  const sessionIdAttr = isNew ? '__new__' : String(s.id || '');
+  const titleText = isNew ? '🔑 新しいレンタル情報を追加' : '🔑 レンタル・代車情報を編集';
+  const submitLabel = isNew ? 'レンタルを追加' : 'レンタル情報を保存';
+
+  return `
+    <div class="care-card-header" style="margin-bottom:10px;">
+      <div>
+        <h3 class="care-card-title">${titleText}</h3>
+        <p class="settings-desc" style="margin-top:2px;">利用開始日だけで保存できます。</p>
+      </div>
+    </div>
+
+    <form id="rental-info-form" data-rental-session-id="${escapeHtml(sessionIdAttr)}" class="form-stack">
+      <div class="field-row">
+        <div class="field">
+          <label for="rtab-start-date">利用開始日 <span class="req">*</span></label>
+          <input id="rtab-start-date" name="start_date" type="date" required value="${escapeHtml(s.start_date || '')}" />
+        </div>
+        <div class="field">
+          <label for="rtab-end-date">返却日</label>
+          <input id="rtab-end-date" name="end_date" type="date" value="${escapeHtml(s.end_date || '')}" />
+        </div>
+      </div>
+
+      <div class="form-section-box">
+        <div class="form-section-title">🛣️ 走行距離</div>
+
+        <div class="segment-group" role="radiogroup" aria-label="走行距離の入力方式" style="margin-bottom:10px;">
+          <label class="segment-option">
+            <input type="radio" name="rental_distance_mode" value="odo" ${distanceMode === 'odo' ? 'checked' : ''} />
+            <span>ODOで入力</span>
+          </label>
+          <label class="segment-option">
+            <input type="radio" name="rental_distance_mode" value="manual" ${distanceMode === 'manual' ? 'checked' : ''} />
+            <span>走行距離で入力</span>
+          </label>
+        </div>
+
+        <div id="rental-distance-odo-panel" class="field-row" ${distanceMode === 'odo' ? '' : 'hidden'}>
+          <div class="field">
+            <label for="rtab-start-odo">レンタル ODO (km)</label>
+            <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
+              placeholder="例: 6200"
+              value="${s.start_odo ?? ''}" />
+          </div>
+          <div class="field">
+            <label for="rtab-return-odo">返却 ODO (km)</label>
+            <input id="rtab-return-odo" name="return_odo" type="number" inputmode="decimal" min="0" step="0.1"
+              placeholder="例: 6450"
+              value="${s.return_odo ?? ''}" />
+          </div>
+        </div>
+
+        <div id="rental-distance-manual-panel" class="form-stack" ${distanceMode === 'manual' ? '' : 'hidden'}>
+          <div class="field">
+            <label for="rtab-manual-distance">走行距離 (km)</label>
+            <input id="rtab-manual-distance" name="manual_distance" type="number" inputmode="decimal" min="0" step="0.1"
+              placeholder="例: 230.5"
+              value="${s.manual_distance ?? ''}" />
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="rtab-shop">レンタル会社・店舗名</label>
+        <input id="rtab-shop" name="shop_name" type="text" maxlength="60"
+          placeholder="例: レンタル819 お台場店 / トヨタレンタカー"
+          value="${escapeHtml(s.shop_name || '')}" />
+      </div>
+
+      <div class="field">
+        <label for="rtab-base-fee">レンタル基本料金 (${curr.symbol})</label>
+        <div class="input-prefix-wrap">
+          <span class="input-prefix">${curr.symbol}</span>
+          <input id="rtab-base-fee" name="base_fee" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
+            placeholder="例: ${curr.sampleRental}"
+            value="${(Number(s.base_fee) || 0) > 0 ? s.base_fee : ''}" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="rtab-memo">思い出・乗り味メモ</label>
+        <textarea id="rtab-memo" name="memo" rows="3" maxlength="300"
+          placeholder="走ったルート、乗りやすさ、次回借りたい装備など">${escapeHtml(s.memo || '')}</textarea>
+      </div>
+
+      <div class="form-actions">
+        ${
+          canDelete
+            ? `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-rental-session="${escapeHtml(sessionIdAttr)}">削除</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-secondary" id="cancel-rental-info-edit-btn">キャンセル</button>
+        <button type="submit" class="btn btn-primary btn-grow" id="rental-info-save-btn">${submitLabel}</button>
+      </div>
+    </form>
+  `;
+}
+
 function buildRentalTabHtml(bike, stats) {
   const r = stats.rentalSummary;
-  const curr = CURRENCIES[bike.currency] || CURRENCIES.JPY;
+  const sessions = Array.isArray(r.sessions) ? r.sessions : [];
   const totalTripCost = r.base_fee + stats.totalFuelCost;
-  const matchedTrip = findMatchingTripForRental(bike, r);
-  const canCreateTrip = Boolean(r.start_date && !state.tripTableMissing);
+  const isAddingNew = state.editingRentalSessionId === '__new__';
 
-  let tripLinkCardHtml = '';
-  if (!state.tripTableMissing) {
-    if (matchedTrip) {
-      const mPeriod = formatTripPeriod(matchedTrip.start_date, matchedTrip.end_date, null);
-      const mOdoText =
-        matchedTrip.start_odo != null || matchedTrip.end_odo != null
-          ? `ODO ${matchedTrip.start_odo != null ? formatNumber(matchedTrip.start_odo, 1) : '?'} → ${matchedTrip.end_odo != null ? formatNumber(matchedTrip.end_odo, 1) : '未定'} km`
-          : '';
-      tripLinkCardHtml = `
-        <section class="card rental-trip-link-card is-linked">
-          <div class="rental-trip-link-head">
-            <div>
-              <span class="rental-trip-badge is-linked">✓ 旅・お出かけログと自動連携中</span>
-              <h4 class="rental-trip-link-title">${escapeHtml(matchedTrip.title)}</h4>
-              <p class="rental-trip-link-sub">${escapeHtml(mPeriod)}${mOdoText ? ` ・ ${escapeHtml(mOdoText)}` : ''}</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-sm" data-open-trip-from-rental="${escapeHtml(matchedTrip.id)}">旅ログを開く →</button>
-          </div>
-          <p class="rental-trip-link-note">下の開始・返却ODOを保存すると、この旅ログのODO・日程も自動で同期されます。</p>
-        </section>
-      `;
-    } else if (canCreateTrip) {
-      const previewPeriod = r.end_date
-        ? `${r.start_date.replace(/-/g, '/')} 〜 ${r.end_date.replace(/-/g, '/')}`
-        : `${r.start_date.replace(/-/g, '/')} 〜（旅しながら追記OK）`;
-      const previewOdo =
-        r.distance_mode === 'manual' && r.manual_distance != null
-          ? `走行距離 ${formatNumber(r.manual_distance, 1)} km`
-          : r.start_odo != null && r.return_odo != null
-            ? `ODO ${formatNumber(r.start_odo, 1)} → ${formatNumber(r.return_odo, 1)} km`
-            : r.start_odo != null
-              ? `出発 ODO ${formatNumber(r.start_odo, 1)} km`
-              : r.return_odo != null
-                ? `返却 ODO ${formatNumber(r.return_odo, 1)} km`
-                : '';
-      tripLinkCardHtml = `
-        <section class="card rental-trip-link-card is-ready">
-          <div class="rental-trip-link-top">
-            <span class="rental-trip-badge">🗺️ 旅・お出かけログ自動連携</span>
-            <p class="rental-trip-link-sub">${escapeHtml(previewPeriod)}${previewOdo ? ` ・ ${escapeHtml(previewOdo)}` : ''}</p>
-          </div>
-          <button type="button" class="btn btn-primary btn-block btn-sm" data-action="create-trip-from-rental">
-            ＋ このレンタルから旅ログをワンタップ作成
-          </button>
-        </section>
-      `;
-    } else {
-      tripLinkCardHtml = `
-        <section class="card rental-trip-link-card is-hint">
-          <span class="rental-trip-badge is-muted">🗺️ 旅・お出かけログ連携</span>
-          <p class="rental-trip-link-note">下の「利用開始日」を保存すると、車両・日程がセットされた旅ログをワンタップで自動作成できます（ODOは未入力でもOK）。</p>
-        </section>
-      `;
-    }
-  }
+  const kpiDistanceSub =
+    sessions.length > 1
+      ? `全 ${sessions.length} 回の合計`
+      : r.distance_mode === 'manual' && r.manual_distance != null
+        ? '走行距離を直接入力'
+        : r.start_odo != null && r.return_odo != null
+          ? `${formatNumber(r.start_odo, 0)} → ${formatNumber(r.return_odo, 0)} km`
+          : r.start_odo != null
+            ? `出発 ${formatNumber(r.start_odo, 0)} km`
+            : '貸出・返却ODOまたは走行距離から算出';
 
-  const distanceMode = r.distance_mode === 'manual' ? 'manual' : 'odo';
-  const periodDisplay =
-    r.start_date && r.end_date
-      ? `${r.start_date.replace(/-/g, '/')} 〜 ${r.end_date.replace(/-/g, '/')}${r.days != null ? `（${r.days}日間）` : ''}`
-      : r.start_date
-        ? `${r.start_date.replace(/-/g, '/')} 〜`
-        : r.end_date
-          ? `〜 ${r.end_date.replace(/-/g, '/')}`
-          : '';
-  const distanceDetailDisplay =
-    distanceMode === 'manual' && r.manual_distance != null
-      ? `${formatNumber(r.manual_distance, 1)} km`
-      : r.start_odo != null && r.return_odo != null
-        ? `${formatNumber(r.start_odo, 1)} → ${formatNumber(r.return_odo, 1)} km（${formatNumber(r.distance, 1)} km）`
-        : r.start_odo != null
-          ? `出発 ${formatNumber(r.start_odo, 1)} km`
-          : r.return_odo != null
-            ? `返却 ${formatNumber(r.return_odo, 1)} km`
-            : '';
-  const hasAnyRentalDetail = Boolean(
-    periodDisplay || distanceDetailDisplay || r.shop_name || r.base_fee > 0 || r.memo
-  );
-
-  const rentalInfoCardBodyHtml = state.isEditingRentalInfo
+  const addButtonBarHtml = !isAddingNew
     ? `
-      <div class="care-card-header" style="margin-bottom:10px;">
-        <div>
-          <h3 class="care-card-title">🔑 レンタル・代車情報を編集</h3>
-          <p class="settings-desc" style="margin-top:2px;">利用開始日だけで保存できます。</p>
-        </div>
+      <div class="rental-sessions-toolbar">
+        <span class="rental-sessions-toolbar-label">レンタル履歴${sessions.length > 0 ? `（${sessions.length}件・新しい順）` : ''}</span>
+        <button type="button" class="btn btn-primary btn-sm" data-action="add-rental-session">＋ レンタルを追加</button>
       </div>
-
-      <form id="rental-info-form" class="form-stack">
-        <div class="field-row">
-          <div class="field">
-            <label for="rtab-start-date">利用開始日 <span class="req">*</span></label>
-            <input id="rtab-start-date" name="start_date" type="date" required value="${escapeHtml(r.start_date)}" />
-          </div>
-          <div class="field">
-            <label for="rtab-end-date">返却日</label>
-            <input id="rtab-end-date" name="end_date" type="date" value="${escapeHtml(r.end_date)}" />
-          </div>
-        </div>
-
-        <div class="form-section-box">
-          <div class="form-section-title">🛣️ 走行距離</div>
-
-          <div class="segment-group" role="radiogroup" aria-label="走行距離の入力方式" style="margin-bottom:10px;">
-            <label class="segment-option">
-              <input type="radio" name="rental_distance_mode" value="odo" ${distanceMode === 'odo' ? 'checked' : ''} />
-              <span>ODOで入力</span>
-            </label>
-            <label class="segment-option">
-              <input type="radio" name="rental_distance_mode" value="manual" ${distanceMode === 'manual' ? 'checked' : ''} />
-              <span>走行距離で入力</span>
-            </label>
-          </div>
-
-          <div id="rental-distance-odo-panel" class="field-row" ${distanceMode === 'odo' ? '' : 'hidden'}>
-            <div class="field">
-              <label for="rtab-start-odo">レンタル ODO (km)</label>
-              <input id="rtab-start-odo" name="start_odo" type="number" inputmode="decimal" min="0" step="0.1"
-                placeholder="例: 6200"
-                value="${r.start_odo ?? ''}" />
-            </div>
-            <div class="field">
-              <label for="rtab-return-odo">返却 ODO (km)</label>
-              <input id="rtab-return-odo" name="return_odo" type="number" inputmode="decimal" min="0" step="0.1"
-                placeholder="例: 6450"
-                value="${r.return_odo ?? ''}" />
-            </div>
-          </div>
-
-          <div id="rental-distance-manual-panel" class="form-stack" ${distanceMode === 'manual' ? '' : 'hidden'}>
-            <div class="field">
-              <label for="rtab-manual-distance">走行距離 (km)</label>
-              <input id="rtab-manual-distance" name="manual_distance" type="number" inputmode="decimal" min="0" step="0.1"
-                placeholder="例: 230.5"
-                value="${r.manual_distance ?? ''}" />
-            </div>
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="rtab-shop">レンタル会社・店舗名</label>
-          <input id="rtab-shop" name="shop_name" type="text" maxlength="60"
-            placeholder="例: レンタル819 お台場店 / トヨタレンタカー"
-            value="${escapeHtml(r.shop_name)}" />
-        </div>
-
-        <div class="field">
-          <label for="rtab-base-fee">レンタル基本料金 (${curr.symbol})</label>
-          <div class="input-prefix-wrap">
-            <span class="input-prefix">${curr.symbol}</span>
-            <input id="rtab-base-fee" name="base_fee" type="number" inputmode="decimal" min="0" step="${curr.decimals > 0 ? '0.01' : '1'}"
-              placeholder="例: ${curr.sampleRental}"
-              value="${r.base_fee > 0 ? r.base_fee : ''}" />
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="rtab-memo">思い出・乗り味メモ</label>
-          <textarea id="rtab-memo" name="memo" rows="3" maxlength="300"
-            placeholder="走ったルート、乗りやすさ、次回借りたい装備など">${escapeHtml(r.memo)}</textarea>
-        </div>
-
-        <div class="form-actions">
-          <button type="button" class="btn btn-secondary" id="cancel-rental-info-edit-btn">キャンセル</button>
-          <button type="submit" class="btn btn-primary btn-grow" id="rental-info-save-btn">レンタル情報を保存</button>
-        </div>
-      </form>
     `
-    : `
-      <div class="care-card-header">
-        <h3 class="care-card-title">🔑 レンタル・代車情報</h3>
-        <button type="button" class="btn btn-secondary btn-xs" id="open-rental-info-edit-btn">レンタル情報を編集</button>
-      </div>
-      ${
-        hasAnyRentalDetail
-          ? `
-        <div class="rental-info-summary-grid">
-          <div class="rental-info-summary-item">
-            <span class="rental-info-summary-label">利用期間</span>
-            <strong class="rental-info-summary-val">${escapeHtml(periodDisplay || '未設定')}</strong>
-          </div>
-          <div class="rental-info-summary-item">
-            <span class="rental-info-summary-label">${distanceMode === 'manual' ? '走行距離' : 'ODO / 走行距離'}</span>
-            <strong class="rental-info-summary-val">${escapeHtml(distanceDetailDisplay || '未設定')}</strong>
-          </div>
-          ${
-            r.shop_name
-              ? `
-            <div class="rental-info-summary-item is-full">
-              <span class="rental-info-summary-label">レンタル会社・店舗名</span>
-              <strong class="rental-info-summary-val">${escapeHtml(r.shop_name)}</strong>
-            </div>
-          `
-              : ''
-          }
-          ${
-            r.base_fee > 0
-              ? `
-            <div class="rental-info-summary-item">
-              <span class="rental-info-summary-label">レンタル基本料金</span>
-              <strong class="rental-info-summary-val">${formatCurrency(r.base_fee, bike.currency)}</strong>
-            </div>
-          `
-              : ''
-          }
-          ${
-            r.memo
-              ? `
-            <div class="rental-info-summary-memo">
-              <span class="rental-info-summary-label">思い出・乗り味メモ</span>
-              <p>${escapeHtml(r.memo)}</p>
-            </div>
-          `
-              : ''
-          }
-        </div>
-      `
-          : `
-        <p class="care-empty-desc" style="margin-top:8px;">まだレンタル情報が登録されていません。「レンタル情報を編集」から利用日・走行距離・店舗名などを記録できます。</p>
-      `
+    : '';
+
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const newSessionFormCardHtml = isAddingNew
+    ? `
+      <section class="card rental-info-card is-editing">
+        ${buildRentalSessionFormHtml(
+          {
+            start_date: todayStr,
+            end_date: '',
+            shop_name: r.shop_name || '',
+            base_fee: null,
+            start_odo: null,
+            return_odo: null,
+            distance_mode: 'odo',
+            manual_distance: null,
+            memo: '',
+          },
+          bike,
+          { isNew: true, canDelete: false }
+        )}
+      </section>
+    `
+    : '';
+
+  const sessionCardsHtml = sessions
+    .map((s, idx) => {
+      const isEditingThis = state.editingRentalSessionId === s.id;
+      if (isEditingThis) {
+        return `
+          <section class="card rental-info-card is-editing">
+            ${buildRentalSessionFormHtml(s, bike, { isNew: false, canDelete: true })}
+          </section>
+        `;
       }
-    `;
+
+      const distanceMode = s.distance_mode === 'manual' ? 'manual' : 'odo';
+      const periodDisplay =
+        s.start_date && s.end_date
+          ? `${s.start_date.replace(/-/g, '/')} 〜 ${s.end_date.replace(/-/g, '/')}${s.days != null ? `（${s.days}日間）` : ''}`
+          : s.start_date
+            ? `${s.start_date.replace(/-/g, '/')} 〜`
+            : s.end_date
+              ? `〜 ${s.end_date.replace(/-/g, '/')}`
+              : '';
+      const sessionDist =
+        sessions.length === 1 && s.distance === 0 && r.distance > 0 ? r.distance : s.distance;
+      const distanceDetailDisplay =
+        distanceMode === 'manual' && s.manual_distance != null
+          ? `${formatNumber(s.manual_distance, 1)} km`
+          : s.start_odo != null && s.return_odo != null
+            ? `${formatNumber(s.start_odo, 1)} → ${formatNumber(s.return_odo, 1)} km（${formatNumber(sessionDist, 1)} km）`
+            : s.start_odo != null
+              ? `出発 ${formatNumber(s.start_odo, 1)} km`
+              : s.return_odo != null
+                ? `返却 ${formatNumber(s.return_odo, 1)} km`
+                : '';
+
+      const ordinalNum = sessions.length - idx;
+      const cardTitleHtml =
+        sessions.length > 1
+          ? `🔑 第${ordinalNum}回レンタル${idx === 0 ? ' <span class="rental-latest-pill">最新</span>' : ''}`
+          : '🔑 レンタル・代車情報';
+
+      let tripFooterHtml = '';
+      if (!state.tripTableMissing) {
+        const matchedTrip = findMatchingTripForRental(bike, s);
+        if (matchedTrip) {
+          tripFooterHtml = `
+            <div class="rental-session-trip-row is-linked">
+              <span class="rental-session-trip-text">✓ 旅ログ「${escapeHtml(matchedTrip.title)}」と連携中</span>
+              <button type="button" class="btn btn-outline btn-xs" data-open-trip-from-rental="${escapeHtml(matchedTrip.id)}">旅ログを開く →</button>
+            </div>
+          `;
+        } else if (s.start_date) {
+          tripFooterHtml = `
+            <div class="rental-session-trip-row">
+              <span class="rental-session-trip-text">🗺️ この日程で旅ログを作成できます</span>
+              <button type="button" class="btn btn-secondary btn-xs" data-action="create-trip-from-rental" data-rental-session-id="${escapeHtml(s.id)}">＋ 旅ログ作成</button>
+            </div>
+          `;
+        }
+      }
+
+      return `
+        <section class="card rental-info-card">
+          <div class="care-card-header">
+            <h3 class="care-card-title">${cardTitleHtml}</h3>
+            <button type="button" class="btn btn-secondary btn-xs" data-edit-rental-session="${escapeHtml(s.id)}">編集</button>
+          </div>
+          <div class="rental-info-summary-grid">
+            <div class="rental-info-summary-item">
+              <span class="rental-info-summary-label">利用期間</span>
+              <strong class="rental-info-summary-val">${escapeHtml(periodDisplay || '未設定')}</strong>
+            </div>
+            <div class="rental-info-summary-item">
+              <span class="rental-info-summary-label">${distanceMode === 'manual' ? '走行距離' : 'ODO / 走行距離'}</span>
+              <strong class="rental-info-summary-val">${escapeHtml(distanceDetailDisplay || '未設定')}</strong>
+            </div>
+            ${
+              s.shop_name
+                ? `
+              <div class="rental-info-summary-item is-full">
+                <span class="rental-info-summary-label">レンタル会社・店舗名</span>
+                <strong class="rental-info-summary-val">${escapeHtml(s.shop_name)}</strong>
+              </div>
+            `
+                : ''
+            }
+            ${
+              (Number(s.base_fee) || 0) > 0
+                ? `
+              <div class="rental-info-summary-item">
+                <span class="rental-info-summary-label">レンタル基本料金</span>
+                <strong class="rental-info-summary-val">${formatCurrency(s.base_fee, bike.currency)}</strong>
+              </div>
+            `
+                : ''
+            }
+            ${
+              s.memo
+                ? `
+              <div class="rental-info-summary-memo">
+                <span class="rental-info-summary-label">思い出・乗り味メモ</span>
+                <p>${escapeHtml(s.memo)}</p>
+              </div>
+            `
+                : ''
+            }
+          </div>
+          ${tripFooterHtml}
+        </section>
+      `;
+    })
+    .join('');
+
+  const emptyCardHtml =
+    sessions.length === 0 && !isAddingNew
+      ? `
+      <section class="card rental-info-card">
+        <p class="care-empty-desc" style="margin:0;">まだレンタル情報が登録されていません。上の「＋ レンタルを追加」から利用日・走行距離・店舗名などを記録できます。</p>
+      </section>
+    `
+      : '';
 
   return `
     <div class="kpi-grid">
       <div class="kpi-card is-highlight">
         <div class="kpi-label">レンタル走行距離</div>
         <div class="kpi-value">${formatNumber(r.distance, 1)} <small>km</small></div>
-        <div class="kpi-sub">
-          ${
-            distanceMode === 'manual' && r.manual_distance != null
-              ? '走行距離を直接入力'
-              : r.start_odo != null && r.return_odo != null
-                ? `${formatNumber(r.start_odo, 0)} → ${formatNumber(r.return_odo, 0)} km`
-                : r.start_odo != null
-                  ? `出発 ${formatNumber(r.start_odo, 0)} km`
-                  : '貸出・返却ODOまたは走行距離から算出'
-          }
-        </div>
+        <div class="kpi-sub">${escapeHtml(kpiDistanceSub)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">レンタル総費用</div>
@@ -3472,11 +3518,10 @@ function buildRentalTabHtml(bike, stats) {
       </div>
     </div>
 
-    ${tripLinkCardHtml}
-
-    <section class="card rental-info-card">
-      ${rentalInfoCardBodyHtml}
-    </section>
+    ${addButtonBarHtml}
+    ${newSessionFormCardHtml}
+    ${sessionCardsHtml}
+    ${emptyCardHtml}
   `;
 }
 
@@ -4461,10 +4506,16 @@ function buildMonthlyCostSeriesForBike(bike, period = 'all') {
       addToMonth(log.recorded_at, 'maint', amt);
     }
   }
-  const rentalFee =
-    bike.ownership_type === 'rental' ? Number(bike.rental_info?.base_fee) || 0 : 0;
-  if (rentalFee > 0 && bike.rental_info?.start_date) {
-    addToMonth(bike.rental_info.start_date, 'maint', rentalFee);
+  let rentalFee = 0;
+  if (bike.ownership_type === 'rental') {
+    const sessions = extractRentalSessions(bike.rental_info);
+    for (const rs of sessions) {
+      const fee = Number(rs.base_fee) || 0;
+      rentalFee += fee;
+      if (fee > 0 && rs.start_date) {
+        addToMonth(rs.start_date, 'maint', fee);
+      }
+    }
   }
 
   const months = Array.from(bucketMap.values()).sort((a, b) => a.key.localeCompare(b.key));
@@ -7088,7 +7139,7 @@ function bindMainEvents() {
       }
       state.activeNav = nextNav;
       state.customTrackersOpen = false;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.settingsHomeCurrencyOpen = false;
       state.settingsRateOpen = false;
@@ -7110,7 +7161,7 @@ function bindMainEvents() {
       const nextTab = normalizeOwnershipCategory(btn.getAttribute('data-garage-ownership'));
       if (state.garageOwnershipTab === nextTab) return;
       state.garageOwnershipTab = nextTab;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       const resolvedId = resolveVehicleIdForCategory(nextTab);
       if (resolvedId) {
         state.activeBikeId = resolvedId;
@@ -7119,7 +7170,7 @@ function bindMainEvents() {
       }
       state.shouldEnsureSelectedPillVisible = true;
       state.customTrackersOpen = false;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.fuelHistoryShowAll = false;
       state.maintHistoryShowAll = false;
@@ -7143,7 +7194,7 @@ function bindMainEvents() {
       // 同一カテゴリ内で見えているチップをタップした際はスクロール位置を勝手に動かさない
       state.shouldEnsureSelectedPillVisible = false;
       state.customTrackersOpen = false;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.fuelHistoryShowAll = false;
       state.maintHistoryShowAll = false;
@@ -7165,7 +7216,7 @@ function bindMainEvents() {
       }
       state.shouldEnsureSelectedPillVisible = true;
       state.customTrackersOpen = false;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.fuelHistoryShowAll = false;
       state.maintHistoryShowAll = false;
@@ -7180,7 +7231,7 @@ function bindMainEvents() {
     btn.addEventListener('click', () => {
       state.activeBikeTab = btn.getAttribute('data-bike-tab');
       state.customTrackersOpen = false;
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.fuelHistoryShowAll = false;
       state.maintHistoryShowAll = false;
@@ -7856,7 +7907,10 @@ function bindMainEvents() {
     });
   });
   appRoot.querySelectorAll('[data-action="create-trip-from-rental"]').forEach((btn) => {
-    btn.addEventListener('click', () => createTripFromActiveRental());
+    btn.addEventListener('click', () => {
+      const sessionId = btn.getAttribute('data-rental-session-id') || '';
+      createTripFromActiveRental(sessionId);
+    });
   });
 
   // 車両共有モーダル起動・招待コードで車両を追加
@@ -7943,14 +7997,48 @@ function bindMainEvents() {
     });
   });
 
-  // レンタル情報タブ：閲覧表示 ⇄ 編集画面の切り替え
-  document.getElementById('open-rental-info-edit-btn')?.addEventListener('click', () => {
-    state.isEditingRentalInfo = true;
-    render();
+  // レンタル情報タブ：新規追加 / 各カードの編集 / 削除 / キャンセル
+  appRoot.querySelectorAll('[data-action="add-rental-session"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.editingRentalSessionId = '__new__';
+      render();
+    });
+  });
+  appRoot.querySelectorAll('[data-edit-rental-session]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sid = btn.getAttribute('data-edit-rental-session');
+      if (!sid) return;
+      state.editingRentalSessionId = sid;
+      render();
+    });
   });
   document.getElementById('cancel-rental-info-edit-btn')?.addEventListener('click', () => {
-    state.isEditingRentalInfo = false;
+    state.editingRentalSessionId = null;
     render();
+  });
+  appRoot.querySelectorAll('[data-delete-rental-session]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sid = btn.getAttribute('data-delete-rental-session');
+      const ctx = getActiveBikeAndStats();
+      if (!sid || !ctx) return;
+      if (!window.confirm('このレンタル情報を削除しますか？')) return;
+      try {
+        const curSessions = extractRentalSessions(ctx.bike.rental_info);
+        const nextSessions = curSessions.filter((s) => s.id !== sid);
+        const nextRentalInfo = {
+          ...(ctx.bike.rental_info && typeof ctx.bike.rental_info === 'object'
+            ? ctx.bike.rental_info
+            : {}),
+          sessions: nextSessions,
+        };
+        await applyBikeCarePatch(ctx.bike.id, { rental_info: nextRentalInfo });
+        state.editingRentalSessionId = null;
+        showToast('レンタル情報を削除しました');
+        render();
+      } catch (err) {
+        showToast(`削除エラー: ${err.message}`, 'error');
+      }
+    });
   });
 
   // レンタル情報タブの編集フォーム（ODOで入力 / 走行距離で入力 2タブ切替＋同期間旅ログ自動同期）
@@ -7971,6 +8059,8 @@ function bindMainEvents() {
     const ctx = getActiveBikeAndStats();
     if (!ctx) return;
     const btn = document.getElementById('rental-info-save-btn');
+    const targetSessionId = rentalInfoForm.getAttribute('data-rental-session-id') || '__new__';
+    const isNewSession = targetSessionId === '__new__';
     const fd = new FormData(rentalInfoForm);
     const startDate = String(fd.get('start_date') || '').trim();
     const endDate = String(fd.get('end_date') || '').trim();
@@ -8013,7 +8103,10 @@ function bindMainEvents() {
       return;
     }
 
-    const rental_info = {
+    const savedSession = {
+      id: isNewSession
+        ? `rs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        : targetSessionId,
       start_date: startDate,
       end_date: endDate,
       shop_name: String(fd.get('shop_name') || '').trim(),
@@ -8024,6 +8117,27 @@ function bindMainEvents() {
       manual_distance: manualDistance,
       memo: String(fd.get('memo') || '').trim(),
     };
+
+    const existingSessions = extractRentalSessions(ctx.bike.rental_info);
+    let nextSessions;
+    if (isNewSession) {
+      nextSessions = [savedSession, ...existingSessions];
+    } else {
+      const idx = existingSessions.findIndex((s) => s.id === targetSessionId);
+      if (idx >= 0) {
+        nextSessions = existingSessions.map((s) => (s.id === targetSessionId ? savedSession : s));
+      } else {
+        nextSessions = [savedSession, ...existingSessions];
+      }
+    }
+
+    const rental_info = {
+      ...(ctx.bike.rental_info && typeof ctx.bike.rental_info === 'object'
+        ? ctx.bike.rental_info
+        : {}),
+      sessions: nextSessions,
+    };
+
     if (btn) {
       btn.disabled = true;
       btn.textContent = '保存中...';
@@ -8035,15 +8149,15 @@ function bindMainEvents() {
       // 同期間の既存旅ログがあれば日程・ODOまたは走行距離を自動同期
       let syncedTripTitle = '';
       if (!state.tripTableMissing) {
-        const matchedTrip = findMatchingTripForRental(updatedBike, rental_info);
+        const matchedTrip = findMatchingTripForRental(updatedBike, savedSession);
         if (matchedTrip) {
           const tripPatch = {
-            start_date: rental_info.start_date,
-            end_date: rental_info.end_date || matchedTrip.end_date || rental_info.start_date,
+            start_date: savedSession.start_date,
+            end_date: savedSession.end_date || matchedTrip.end_date || savedSession.start_date,
           };
           if (distanceMode === 'odo') {
-            if (rental_info.start_odo != null) tripPatch.start_odo = rental_info.start_odo;
-            if (rental_info.return_odo != null) tripPatch.end_odo = rental_info.return_odo;
+            if (savedSession.start_odo != null) tripPatch.start_odo = savedSession.start_odo;
+            if (savedSession.return_odo != null) tripPatch.end_odo = savedSession.return_odo;
           } else if (manualDistance != null) {
             tripPatch.start_odo = null;
             tripPatch.end_odo = null;
@@ -8066,20 +8180,17 @@ function bindMainEvents() {
         }
       }
 
-      state.isEditingRentalInfo = false;
+      state.editingRentalSessionId = null;
       const maxSavedOdo = Math.max(startOdo ?? -1, returnOdo ?? -1);
       if (syncedTripTitle) {
         showToast(
           `レンタル情報を保存し、旅ログ「${syncedTripTitle}」の${distanceMode === 'manual' ? '走行距離' : 'ODO'}も自動同期しました`,
           'success'
         );
-      } else if (!state.tripTableMissing) {
-        showToast(
-          maxSavedOdo > prevLatestOdo
-            ? `レンタル情報を保存し車両ODOを更新しました（上から旅ログ作成OK）`
-            : 'レンタル情報を保存しました（上のボタンから旅ログをワンタップ作成できます）',
-          'success'
-        );
+      } else if (isNewSession) {
+        showToast('新しいレンタル情報を追加しました', 'success');
+      } else if (!state.tripTableMissing && maxSavedOdo > prevLatestOdo) {
+        showToast('レンタル情報を保存し車両ODOを更新しました', 'success');
       } else {
         showToast('レンタル情報を保存しました', 'success');
       }
@@ -8088,7 +8199,7 @@ function bindMainEvents() {
       showToast(`保存エラー: ${err.message}`, 'error');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = 'レンタル情報を保存';
+        btn.textContent = isNewSession ? 'レンタルを追加' : 'レンタル情報を保存';
       }
     }
   });
@@ -9422,10 +9533,16 @@ function openAddFuelModal(overrideBikeId = null, overrideDefaultDate = '', fromT
   });
 }
 
-async function createTripFromActiveRental() {
+async function createTripFromActiveRental(sessionId = '') {
   const ctx = getActiveBikeAndStats();
   if (!ctx || !ctx.stats.isRental) return;
-  const r = ctx.stats.rentalSummary;
+  const sessions = Array.isArray(ctx.stats.rentalSummary.sessions)
+    ? ctx.stats.rentalSummary.sessions
+    : [];
+  const r =
+    (sessionId ? sessions.find((s) => s.id === sessionId) : null) ||
+    sessions[0] ||
+    ctx.stats.rentalSummary;
   if (!r.start_date) {
     showToast('先に「利用開始日」を保存してください', 'warn');
     return;
@@ -10249,14 +10366,12 @@ async function applyBikeCarePatch(bikeId, partial) {
 
 function openBikeShowcaseEditor(bike) {
   if (!bike) return;
-  const candidatePhotos = collectBikeShowcasePhotos(bike);
   modals.openBikeShowcaseModal({
     bike,
-    candidatePhotos,
     onSave: async (patch) => {
       const updated = await applyBikeCarePatch(bike.id, patch);
       const offlineSuffix = updated?._offlineQueued ? '（オフライン保存済）' : '';
-      showToast(`「${bike.name}」の愛車ショーケースを保存しました${offlineSuffix}`, 'success');
+      showToast(`「${bike.name}」のショーケースを保存しました${offlineSuffix}`, 'success');
       render();
     },
   });

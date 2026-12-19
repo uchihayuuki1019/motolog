@@ -5,6 +5,102 @@ import {
 } from './currency.js';
 
 /**
+ * レンタル情報の単一／複数セッションを統一的に抽出し、新しい順（利用開始日降順）で返す
+ * - 旧データ（sessions 配列未保持）でもトップレベル値から1件として自動復元する
+ */
+export function extractRentalSessions(rawRental) {
+  const src = rawRental && typeof rawRental === 'object' ? rawRental : {};
+  const cleanDate = (v) => {
+    const s = String(v || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const cleanNum = (v) =>
+    v !== '' && v != null && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : null;
+
+  const normalizeOne = (item, fallbackId) => {
+    const s = item && typeof item === 'object' ? item : {};
+    const start_date = cleanDate(s.start_date);
+    const end_date = cleanDate(s.end_date);
+    let days = null;
+    if (start_date && end_date) {
+      const [sy, sm, sd] = start_date.split('-').map(Number);
+      const [ey, em, ed] = end_date.split('-').map(Number);
+      const diff = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+      if (diff >= 0) days = diff + 1;
+    }
+    const distance_mode = s.distance_mode === 'manual' ? 'manual' : 'odo';
+    const start_odo = cleanNum(s.start_odo);
+    const return_odo = cleanNum(s.return_odo);
+    const manual_distance = cleanNum(s.manual_distance);
+    const base_fee = cleanNum(s.base_fee) ?? 0;
+    const shop_name = String(s.shop_name || '').trim();
+    const memo = String(s.memo || '').trim();
+    const distance =
+      distance_mode === 'manual' && manual_distance != null
+        ? manual_distance
+        : start_odo != null && return_odo != null && return_odo >= start_odo
+          ? return_odo - start_odo
+          : 0;
+    return {
+      id: String(s.id || fallbackId).trim() || fallbackId,
+      start_date,
+      end_date,
+      days,
+      shop_name,
+      base_fee,
+      start_odo,
+      return_odo,
+      distance_mode,
+      manual_distance,
+      memo,
+      distance,
+    };
+  };
+
+  let list = [];
+  if (Array.isArray(src.sessions)) {
+    list = src.sessions
+      .filter((item) => item && typeof item === 'object')
+      .map((item, idx) => normalizeOne(item, `rs-${idx + 1}`));
+  } else {
+    const hasLegacy = Boolean(
+      cleanDate(src.start_date) ||
+        cleanDate(src.end_date) ||
+        String(src.shop_name || '').trim() ||
+        (cleanNum(src.base_fee) ?? 0) > 0 ||
+        cleanNum(src.start_odo) != null ||
+        cleanNum(src.return_odo) != null ||
+        cleanNum(src.manual_distance) != null ||
+        String(src.memo || '').trim()
+    );
+    if (hasLegacy) {
+      list = [normalizeOne(src, 'rs-primary')];
+    }
+  }
+
+  return list
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const aStart = a.item.start_date || '';
+      const bStart = b.item.start_date || '';
+      if (aStart !== bStart) {
+        if (!aStart) return 1;
+        if (!bStart) return -1;
+        return bStart.localeCompare(aStart);
+      }
+      const aEnd = a.item.end_date || '';
+      const bEnd = b.item.end_date || '';
+      if (aEnd !== bEnd) {
+        if (!aEnd) return 1;
+        if (!bEnd) return -1;
+        return bEnd.localeCompare(aEnd);
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
+/**
  * メンテナンス記録が「エンジンオイル交換トラッカー」の連動対象かを判定する。
  * - synced_trackers.engine_oil が boolean で明示されている場合（新形式）はその値を最優先する。
  * - 旧記録（engine_oil キー未保存）は後方互換として category === 'oil' を対象にするが、
@@ -298,31 +394,21 @@ export function calculateBikeStats(
   // レンタル/代車情報
   const isRental = bike.ownership_type === 'rental';
   const rawRental = bike.rental_info && typeof bike.rental_info === 'object' ? bike.rental_info : {};
-  const rentalStartOdo =
-    rawRental.start_odo !== '' && rawRental.start_odo != null && Number.isFinite(Number(rawRental.start_odo))
-      ? Number(rawRental.start_odo)
-      : null;
-  const rentalReturnOdo =
-    rawRental.return_odo !== '' && rawRental.return_odo != null && Number.isFinite(Number(rawRental.return_odo))
-      ? Number(rawRental.return_odo)
-      : null;
-  const rentalDistanceMode = rawRental.distance_mode === 'manual' ? 'manual' : 'odo';
-  const rentalManualDistance =
-    rawRental.manual_distance !== '' &&
-    rawRental.manual_distance != null &&
-    Number.isFinite(Number(rawRental.manual_distance))
-      ? Math.max(0, Number(rawRental.manual_distance))
-      : null;
-  const rentalBaseFee =
-    rawRental.base_fee !== '' && rawRental.base_fee != null && Number.isFinite(Number(rawRental.base_fee))
-      ? Math.max(0, Number(rawRental.base_fee))
-      : 0;
+  const rentalSessions = extractRentalSessions(rawRental);
+  const latestRental = rentalSessions[0] || null;
+  const rentalStartOdo = latestRental ? latestRental.start_odo : null;
+  const rentalReturnOdo = latestRental ? latestRental.return_odo : null;
+  const rentalDistanceMode = latestRental ? latestRental.distance_mode : 'odo';
+  const rentalManualDistance = latestRental ? latestRental.manual_distance : null;
+  const rentalBaseFee = rentalSessions.reduce((sum, s) => sum + (Number(s.base_fee) || 0), 0);
 
-  // 最新オドメーター（初期値、全給油、全メンテ、レンタルODO、旅ログODOの最大値）
+  // 最新オドメーター（初期値、全給油、全メンテ、全レンタルODO、旅ログODOの最大値）
   const initialOdo = Number(bike.initial_odometer) || 0;
   let latestOdometer = initialOdo;
-  if (rentalStartOdo != null && rentalStartOdo > latestOdometer) latestOdometer = rentalStartOdo;
-  if (rentalReturnOdo != null && rentalReturnOdo > latestOdometer) latestOdometer = rentalReturnOdo;
+  for (const rs of rentalSessions) {
+    if (rs.start_odo != null && rs.start_odo > latestOdometer) latestOdometer = rs.start_odo;
+    if (rs.return_odo != null && rs.return_odo > latestOdometer) latestOdometer = rs.return_odo;
+  }
   for (const f of bikeFuel) {
     if (hasValidOdo(f) && Number(f.odometer) > latestOdometer) latestOdometer = Number(f.odometer);
   }
@@ -340,36 +426,29 @@ export function calculateBikeStats(
 
   const baseOdoForDistance = isRental && rentalStartOdo != null ? rentalStartOdo : initialOdo;
   const rentalDistance =
-    rentalDistanceMode === 'manual' && rentalManualDistance != null
-      ? rentalManualDistance
-      : rentalStartOdo != null && rentalReturnOdo != null && rentalReturnOdo >= rentalStartOdo
-        ? rentalReturnOdo - rentalStartOdo
-        : Math.max(0, latestOdometer - baseOdoForDistance);
+    rentalSessions.length > 1
+      ? rentalSessions.reduce((sum, s) => sum + (Number(s.distance) || 0), 0)
+      : rentalDistanceMode === 'manual' && rentalManualDistance != null
+        ? rentalManualDistance
+        : rentalStartOdo != null && rentalReturnOdo != null && rentalReturnOdo >= rentalStartOdo
+          ? rentalReturnOdo - rentalStartOdo
+          : Math.max(0, latestOdometer - baseOdoForDistance);
   const totalDistance = isRental ? rentalDistance : Math.max(0, latestOdometer - initialOdo);
 
-  // レンタル利用日数
-  let rentalDays = null;
-  const rStart = String(rawRental.start_date || '').trim();
-  const rEnd = String(rawRental.end_date || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(rStart) && /^\d{4}-\d{2}-\d{2}$/.test(rEnd)) {
-    const [sy, sm, sd] = rStart.split('-').map(Number);
-    const [ey, em, ed] = rEnd.split('-').map(Number);
-    const diff = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
-    if (diff >= 0) rentalDays = diff + 1;
-  }
-
   const rentalSummary = {
-    start_date: rStart,
-    end_date: rEnd,
-    days: rentalDays,
-    shop_name: String(rawRental.shop_name || '').trim(),
+    start_date: latestRental ? latestRental.start_date : '',
+    end_date: latestRental ? latestRental.end_date : '',
+    days: latestRental ? latestRental.days : null,
+    shop_name: latestRental ? latestRental.shop_name : '',
     base_fee: rentalBaseFee,
     start_odo: rentalStartOdo,
     return_odo: rentalReturnOdo,
     distance_mode: rentalDistanceMode,
     manual_distance: rentalManualDistance,
-    memo: String(rawRental.memo || '').trim(),
+    memo: latestRental ? latestRental.memo : '',
     distance: rentalDistance,
+    sessions: rentalSessions,
+    count: rentalSessions.length,
   };
   const totalFuelCost = bikeFuel.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
   const totalFuelLiters = bikeFuel.reduce((sum, l) => sum + (Number(l.liters) || 0), 0);
@@ -1479,8 +1558,11 @@ export function buildOdoCandidatesForBike({
   };
 
   if (bike.ownership_type === 'rental') {
-    pushDated(rawRental.start_odo, rawRental.start_date, '開始ODO', 'rental_start', mode === 'trip_start' ? 0 : 1);
-    pushDated(rawRental.return_odo, rawRental.end_date, '返却ODO', 'rental_return', mode === 'trip_end' ? 0 : 1);
+    const sessions = extractRentalSessions(rawRental);
+    for (const rs of sessions) {
+      pushDated(rs.start_odo, rs.start_date, '開始ODO', 'rental_start', mode === 'trip_start' ? 0 : 1);
+      pushDated(rs.return_odo, rs.end_date, '返却ODO', 'rental_return', mode === 'trip_end' ? 0 : 1);
+    }
   }
 
   const bikeTrips = (tripLogs || []).filter((t) => t.bike_id === bike.id);
