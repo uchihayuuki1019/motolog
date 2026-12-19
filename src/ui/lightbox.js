@@ -7,6 +7,10 @@ import { escapeHtml } from '../utils/currency.js';
  */
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
+const SLIDE_GAP_PX = 18;
+const EDGE_RUBBER_FACTOR = 0.28;
+const SLIDE_ANIM_MS = 300;
+const SLIDE_ANIM_REDUCED_MS = 100;
 
 export class PhotoLightbox {
   constructor() {
@@ -23,7 +27,14 @@ export class PhotoLightbox {
     this._lastGestureEndAt = 0;
     this._busyAction = false;
     this._dateEditorOpen = false;
+    this._isSliding = false;
+    this._slideTimer = null;
     this._onKeyDown = this._handleKeyDown.bind(this);
+    this._onResize = () => {
+      if (this.el?.classList.contains('is-open') && !this._isSliding) {
+        this._positionTrack(0, false);
+      }
+    };
   }
 
   _syncBodyScrollLock() {
@@ -53,12 +64,20 @@ export class PhotoLightbox {
     this._render();
     this._applyTransform(false);
     this.el.classList.add('is-open');
+    this._positionTrack(0, false);
+    requestAnimationFrame(() => this._positionTrack(0, false));
     this._syncBodyScrollLock();
     document.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('resize', this._onResize);
   }
 
   close() {
     if (!this.el) return;
+    if (this._slideTimer) {
+      clearTimeout(this._slideTimer);
+      this._slideTimer = null;
+    }
+    this._isSliding = false;
     this._resetSwipeVisuals();
     this._resetZoom(false);
     this.options = null;
@@ -67,6 +86,7 @@ export class PhotoLightbox {
     this.el.classList.remove('is-open');
     this._syncBodyScrollLock();
     document.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('resize', this._onResize);
   }
 
   refreshToolbar() {
@@ -86,6 +106,33 @@ export class PhotoLightbox {
     this._render();
   }
 
+  _getSlideDurationMs() {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return SLIDE_ANIM_REDUCED_MS;
+    }
+    return SLIDE_ANIM_MS;
+  }
+
+  _getSlideStepPx() {
+    const stage = this.el?.querySelector('.lightbox-stage');
+    const w = stage?.clientWidth || window.innerWidth || 375;
+    return w + SLIDE_GAP_PX;
+  }
+
+  _positionTrack(offsetPx = 0, animate = false) {
+    const track = this.el?.querySelector('.lightbox-carousel-track');
+    if (!track) return;
+    const base = -this._getSlideStepPx();
+    const x = base + offsetPx;
+    if (animate) {
+      const ms = this._getSlideDurationMs();
+      track.style.transition = `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    } else {
+      track.style.transition = 'none';
+    }
+    track.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
+  }
+
   _resetSwipeVisuals() {
     if (!this.el) return;
     this.el.classList.remove('is-dragging');
@@ -96,6 +143,7 @@ export class PhotoLightbox {
       imgWrap.style.transform = '';
       imgWrap.style.opacity = '';
     }
+    this._positionTrack(0, false);
   }
 
   _resetZoom(animate = false) {
@@ -176,7 +224,17 @@ export class PhotoLightbox {
       <div class="lightbox-stage">
         <button type="button" class="lightbox-nav prev" data-action="prev" aria-label="前の写真">‹</button>
         <div class="lightbox-img-wrap">
-          <img class="lightbox-img" src="" alt="拡大写真" draggable="false" />
+          <div class="lightbox-carousel-track">
+            <div class="lightbox-slide is-prev">
+              <img class="lightbox-slide-img" data-slot="prev" src="" alt="" decoding="async" draggable="false" />
+            </div>
+            <div class="lightbox-slide is-curr">
+              <img class="lightbox-img" data-slot="curr" src="" alt="拡大写真" decoding="async" draggable="false" />
+            </div>
+            <div class="lightbox-slide is-next">
+              <img class="lightbox-slide-img" data-slot="next" src="" alt="" decoding="async" draggable="false" />
+            </div>
+          </div>
         </div>
         <button type="button" class="lightbox-nav next" data-action="next" aria-label="次の写真">›</button>
       </div>
@@ -299,31 +357,37 @@ export class PhotoLightbox {
       if (
         e.target === el ||
         e.target.classList.contains('lightbox-stage') ||
-        e.target.classList.contains('lightbox-img-wrap')
+        e.target.classList.contains('lightbox-img-wrap') ||
+        e.target.classList.contains('lightbox-carousel-track') ||
+        e.target.classList.contains('lightbox-slide')
       ) {
         this.close();
       }
     });
 
-    const img = el.querySelector('.lightbox-img');
-    // シングルタップ・ダブルタップによるズーム切替は完全無効（背景閉じ誤爆のみ抑止）
-    img.addEventListener('click', (e) => {
-      e.stopPropagation();
-    });
-    img.addEventListener('dblclick', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    img.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
+    el.querySelectorAll('.lightbox-img, .lightbox-slide-img').forEach((imgNode) => {
+      // シングルタップ・ダブルタップによるズーム切替は完全無効（背景閉じ誤爆のみ抑止）
+      imgNode.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+      imgNode.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      imgNode.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+      });
     });
 
     const stage = el.querySelector('.lightbox-stage');
     const imgWrap = el.querySelector('.lightbox-img-wrap');
     let gesture = 'idle'; // 'idle' | 'pending' | 'horizontal' | 'vertical' | 'pinch' | 'pan'
     let dragOriginY = 0;
+    let dragOriginX = 0;
     let currentDy = 0;
+    let currentDx = 0;
     let samples = [];
+    let hSamples = [];
 
     // ピンチ・パン用状態
     let pinchStartDist = 1;
@@ -346,7 +410,7 @@ export class PhotoLightbox {
     };
 
     const startPinch = (t1, t2) => {
-      if (gesture === 'vertical') {
+      if (gesture === 'vertical' || gesture === 'horizontal') {
         this._resetSwipeVisuals();
       }
       const { cx, cy } = getStageCenter();
@@ -388,9 +452,31 @@ export class PhotoLightbox {
       return dt > 0 ? (latest.y - ref.y) / dt : 0;
     };
 
+    const recordHorizontalSample = (x) => {
+      const now = performance.now();
+      hSamples.push({ x, t: now });
+      const cutoff = now - 120;
+      while (hSamples.length > 2 && hSamples[0].t < cutoff) {
+        hSamples.shift();
+      }
+    };
+
+    const getHorizontalVelocity = () => {
+      if (hSamples.length < 2) return 0;
+      const latest = hSamples[hSamples.length - 1];
+      let ref = hSamples[0];
+      for (let i = hSamples.length - 2; i >= 0; i -= 1) {
+        ref = hSamples[i];
+        if (latest.t - ref.t >= 35) break;
+      }
+      const dt = latest.t - ref.t;
+      return dt > 0 ? (latest.x - ref.x) / dt : 0;
+    };
+
     stage.addEventListener(
       'touchstart',
       (e) => {
+        if (this._isSliding) return;
         if (e.touches.length === 2) {
           if (e.cancelable) e.preventDefault();
           startPinch(e.touches[0], e.touches[1]);
@@ -406,7 +492,9 @@ export class PhotoLightbox {
           this.touchStartY = touch.clientY;
           gesture = 'pending';
           currentDy = 0;
+          currentDx = 0;
           samples = [];
+          hSamples = [];
         } else {
           gesture = 'idle';
         }
@@ -469,10 +557,28 @@ export class PhotoLightbox {
             recordSample(touch.clientY);
             el.classList.add('is-dragging');
             imgWrap.classList.remove('is-snapping-back', 'is-dismissing');
-          } else {
+          } else if (Math.abs(dx) >= Math.abs(dy)) {
             gesture = 'horizontal';
+            dragOriginX = touch.clientX;
+            currentDx = 0;
+            hSamples = [];
+            recordHorizontalSample(touch.clientX);
+            el.classList.add('is-dragging');
+          } else {
             return;
           }
+        }
+
+        if (gesture === 'horizontal') {
+          if (e.cancelable) e.preventDefault();
+          currentDx = touch.clientX - dragOriginX;
+          recordHorizontalSample(touch.clientX);
+          const atStartEdge = this.index === 0 && currentDx > 0;
+          const atEndEdge = this.index >= this.photos.length - 1 && currentDx < 0;
+          const isEdgeResisted = this.photos.length <= 1 || atStartEdge || atEndEdge;
+          const effectiveDx = isEdgeResisted ? currentDx * EDGE_RUBBER_FACTOR : currentDx;
+          this._positionTrack(effectiveDx, false);
+          return;
         }
 
         if (gesture === 'vertical') {
@@ -556,11 +662,36 @@ export class PhotoLightbox {
         return;
       }
 
-      if (gesture === 'horizontal' && !cancelled && e.changedTouches.length === 1) {
-        const dx = e.changedTouches[0].clientX - this.touchStartX;
-        if (Math.abs(dx) > 45) {
-          this._step(dx < 0 ? 1 : -1);
+      if (gesture === 'horizontal') {
+        const vx = getHorizontalVelocity();
+        const dx = currentDx;
+        gesture = 'idle';
+        currentDx = 0;
+        hSamples = [];
+        el.classList.remove('is-dragging');
+        this._lastGestureEndAt = performance.now();
+
+        const stageW = stage.clientWidth || window.innerWidth || 375;
+        const canGoNext = this.index < this.photos.length - 1;
+        const canGoPrev = this.index > 0;
+        const wantsNext = dx < 0;
+        const wantsPrev = dx > 0;
+        const passedDistance = Math.abs(dx) > stageW * 0.26;
+        const passedFlick = Math.abs(vx) >= 0.38 && Math.abs(dx) >= 32;
+
+        if (!cancelled && (passedDistance || passedFlick)) {
+          if (wantsNext && canGoNext) {
+            this._animateSlideTo(1);
+            return;
+          }
+          if (wantsPrev && canGoPrev) {
+            this._animateSlideTo(-1);
+            return;
+          }
         }
+        // 端のゴムバンド抵抗またはしきい値未満 → 滑らかに現在位置へ戻す（ループ禁止）
+        this._positionTrack(0, true);
+        return;
       }
       gesture = 'idle';
     };
@@ -623,12 +754,36 @@ export class PhotoLightbox {
     this.el = el;
   }
 
-  _step(delta) {
-    if (this.photos.length <= 1) return;
+  _animateSlideTo(delta) {
+    const nextIndex = this.index + delta;
+    if (nextIndex < 0 || nextIndex >= this.photos.length) return;
+    if (this._isSliding) return;
+
+    this._isSliding = true;
     this._dateEditorOpen = false;
-    this.index = (this.index + delta + this.photos.length) % this.photos.length;
     this._resetZoom(false);
-    this._render();
+
+    const stepPx = this._getSlideStepPx();
+    const targetOffset = delta > 0 ? -stepPx : stepPx;
+    this._positionTrack(targetOffset, true);
+
+    const ms = this._getSlideDurationMs();
+    if (this._slideTimer) clearTimeout(this._slideTimer);
+    this._slideTimer = setTimeout(() => {
+      this._slideTimer = null;
+      this.index = nextIndex;
+      this._render();
+      this._positionTrack(0, false);
+      this._isSliding = false;
+    }, ms + 16);
+  }
+
+  _step(delta) {
+    if (this.photos.length <= 1 || this._isSliding) return;
+    const nextIndex = this.index + delta;
+    // 先頭・末尾でのループ完全禁止
+    if (nextIndex < 0 || nextIndex >= this.photos.length) return;
+    this._animateSlideTo(delta);
   }
 
   _openDateEditor() {
@@ -753,19 +908,49 @@ export class PhotoLightbox {
   }
 
   _render() {
-    const url = this.photos[this.index];
+    const url = this.photos[this.index] || '';
+    const prevUrl = this.index > 0 ? this.photos[this.index - 1] : '';
+    const nextUrl = this.index < this.photos.length - 1 ? this.photos[this.index + 1] : '';
     const img = this.el.querySelector('.lightbox-img');
+    const prevImg = this.el.querySelector('.lightbox-slide-img[data-slot="prev"]');
+    const nextImg = this.el.querySelector('.lightbox-slide-img[data-slot="next"]');
     const counter = this.el.querySelector('.lightbox-counter');
     const prevBtn = this.el.querySelector('.lightbox-nav.prev');
     const nextBtn = this.el.querySelector('.lightbox-nav.next');
 
-    img.src = url;
+    if (img) img.src = url;
+    if (prevImg) {
+      if (prevUrl) {
+        prevImg.src = prevUrl;
+        prevImg.hidden = false;
+      } else {
+        prevImg.removeAttribute('src');
+        prevImg.hidden = true;
+      }
+    }
+    if (nextImg) {
+      if (nextUrl) {
+        nextImg.src = nextUrl;
+        nextImg.hidden = false;
+      } else {
+        nextImg.removeAttribute('src');
+        nextImg.hidden = true;
+      }
+    }
+
     this._applyTransform(false);
+    this._positionTrack(0, false);
     counter.textContent = `${this.index + 1} / ${this.photos.length}`;
 
     const showNav = this.photos.length > 1;
     prevBtn.style.display = showNav ? 'flex' : 'none';
     nextBtn.style.display = showNav ? 'flex' : 'none';
+    const isAtStart = this.index <= 0;
+    const isAtEnd = this.index >= this.photos.length - 1;
+    prevBtn.disabled = !showNav || isAtStart;
+    nextBtn.disabled = !showNav || isAtEnd;
+    prevBtn.classList.toggle('is-edge-disabled', isAtStart);
+    nextBtn.classList.toggle('is-edge-disabled', isAtEnd);
 
     this._renderToolbarAndCaption();
   }

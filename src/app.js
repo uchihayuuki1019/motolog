@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=111';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=111';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=112';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=112';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=111';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=111';
+} from './services/offlineStore.js?v=112';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=112';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=111';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=111';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=111';
-import { ModalManager } from './ui/modals.js?v=111';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=111';
+} from './services/supabaseClient.js?v=112';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=112';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=112';
+import { ModalManager } from './ui/modals.js?v=112';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=112';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=111';
+} from './utils/bikeKnowledge.js?v=112';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=111';
+} from './utils/currency.js?v=112';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,9 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=111';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=111';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=111';
+} from './utils/fuelCalculator.js?v=112';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=112';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=112';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=112';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -10680,9 +10681,33 @@ function bindMainEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, {
+      const myProfile = getProfileDisplay(state.user?.id, state.user?.email || '');
+      const profScope = `profile:${state.user?.id || 'demo'}`;
+      const existingList =
+        !state.profileDraftRemoveAvatar && myProfile.rawAvatarPath
+          ? [{ path: myProfile.rawAvatarPath, url: myProfile.avatarUrl || '' }]
+          : [];
+      const inFormHashes = state.profileDraftAvatar?.dedupeHash ? [state.profileDraftAvatar.dedupeHash] : [];
+      const dedupe = await filterDuplicatePhotoFiles([file], {
+        scopeKey: profScope,
+        existingPhotos: existingList,
+        inFormHashes,
+      });
+      if (dedupe.accepted.length === 0) {
+        showToast(dedupe.notificationMessage || '同じ写真がすでに設定されています', 'warn');
+        return;
+      }
+      const item = dedupe.accepted[0];
+      const compressed = await compressImageFile(item.file, {
         maxDimension: 512,
         quality: 0.82,
+      });
+      compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
+      await rememberPhotoFingerprint({
+        scopeKey: profScope,
+        sha256: item.sha256,
+        dhash: item.dhash,
+        fileSize: item.fileSize,
       });
       state.profileDraftAvatar = compressed;
       state.profileDraftRemoveAvatar = false;
@@ -12578,11 +12603,33 @@ function openTripSpotEditor(trip, spot) {
         url: getResolvedPhotoUrl(path) || (path.startsWith('data:') ? path : ''),
       }))
     : [];
+  const { spots: allTripSpots, coverMeta: tripCoverMeta } = splitTripSpotsAndExpenses(trip);
+  const existingTripPhotoMap = new Map();
+  if (tripCoverMeta?.photo_path) {
+    const cp = String(tripCoverMeta.photo_path).trim();
+    existingTripPhotoMap.set(cp, {
+      path: cp,
+      url: getResolvedPhotoUrl(cp) || (cp.startsWith('data:') ? cp : ''),
+    });
+  }
+  for (const s of allTripSpots || []) {
+    for (const p of getSpotPhotoPaths(s)) {
+      if (!existingTripPhotoMap.has(p)) {
+        existingTripPhotoMap.set(p, {
+          path: p,
+          url: getResolvedPhotoUrl(p) || (p.startsWith('data:') ? p : ''),
+        });
+      }
+    }
+  }
+  const existingTripPhotos = Array.from(existingTripPhotoMap.values());
 
   modals.openTripSpotModal({
     trip,
     spot,
     existingPhotos,
+    existingTripPhotos,
+    onNotify: (msg, type = 'warn') => showToast(msg, type),
     onSave: async (item, photoOptions = {}) => {
       const latestTrip = state.tripLogs.find((t) => t.id === tripId) || trip;
       const { spots: list, expenses, linkedFuels, tripOnlyFuels, costOverrides, distanceMeta, coverMeta } =
@@ -13340,14 +13387,40 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
 async function uploadShowcaseGalleryPhotos(bike, files) {
   const latest = state.bikes.find((b) => b.id === bike.id) || bike;
   const selected = files.slice(0, 6);
-  showToast(`写真 ${selected.length} 枚を圧縮・保存中...`, 'info');
+  const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
+  const galleryScopeKey = `bike_gallery:${latest.id}`;
+  const existingGalleryPhotos = [
+    ...(profile.uploaded_photos || []).map((item) => ({
+      path: item?.path || '',
+      url: item?.path ? getResolvedPhotoUrl(item.path) || (String(item.path).startsWith('data:') ? item.path : '') : '',
+      sha256: item?.sha256 || '',
+      dhash: item?.dhash || '',
+    })),
+    ...(latest.photo_url
+      ? [{ path: latest.photo_url, url: getKeyCachedPhotoUrl(latest.photo_url) || getResolvedPhotoUrl(latest.photo_url) }]
+      : []),
+  ];
+
+  const dedupe = await filterDuplicatePhotoFiles(selected, {
+    scopeKey: galleryScopeKey,
+    existingPhotos: existingGalleryPhotos,
+  });
+  if (dedupe.accepted.length === 0) {
+    showToast(dedupe.notificationMessage || '同じ写真がすでに追加されています', 'warn');
+    return;
+  }
+  if (dedupe.notificationMessage) {
+    showToast(dedupe.notificationMessage, 'warn');
+  }
+
+  showToast(`写真 ${dedupe.accepted.length} 枚を圧縮・保存中...`, 'info');
   try {
     const compressed = [];
     const extractedDates = [];
-    for (const file of selected) {
+    for (const item of dedupe.accepted) {
       // Canvas 圧縮前に元の File から EXIF 撮影日を抽出（フォールバック: lastModified → 当日）
-      const takenDate = await extractPhotoDateFromFile(file);
-      const c = await compressImageFile(file);
+      const takenDate = await extractPhotoDateFromFile(item.file);
+      const c = await compressImageFile(item.file);
       compressed.push(c);
       extractedDates.push(takenDate);
     }
@@ -13355,14 +13428,31 @@ async function uploadShowcaseGalleryPhotos(bike, files) {
     if (!uploadedPaths.length) return;
     const nowDate = new Date();
     const todayStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
-    const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
     const ts = Date.now();
-    const newEntries = uploadedPaths.map((p, idx) => ({
-      id: repo.isSupabase() ? p : `sc-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      path: p,
-      date: extractedDates[idx] || todayStr,
-      caption: latest.name || 'ベストショット',
-    }));
+    const newEntries = uploadedPaths.map((p, idx) => {
+      const meta = dedupe.accepted[idx] || {};
+      return {
+        id: repo.isSupabase() ? p : `sc-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        path: p,
+        date: extractedDates[idx] || todayStr,
+        caption: latest.name || 'ベストショット',
+        ...(meta.sha256 ? { sha256: meta.sha256 } : {}),
+        ...(meta.dhash ? { dhash: meta.dhash } : {}),
+        ...(meta.fileSize ? { file_size: meta.fileSize } : {}),
+      };
+    });
+    for (let idx = 0; idx < uploadedPaths.length; idx += 1) {
+      const meta = dedupe.accepted[idx];
+      if (meta) {
+        await rememberPhotoFingerprint({
+          scopeKey: galleryScopeKey,
+          path: uploadedPaths[idx],
+          sha256: meta.sha256,
+          dhash: meta.dhash,
+          fileSize: meta.fileSize,
+        });
+      }
+    }
     const nextUploaded = [...newEntries, ...(profile.uploaded_photos || [])].slice(0, 60);
 
     // 署名付きURL（またはデモ DataURL）を即座にキャッシュ反映

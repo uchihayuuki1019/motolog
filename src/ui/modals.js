@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=111';
+} from '../utils/bikeKnowledge.js?v=112';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,13 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=111';
+} from '../utils/fuelCalculator.js?v=112';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=112';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=111';
+} from '../utils/mapsRouteUtils.js?v=112';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -1803,18 +1804,42 @@ export class ModalManager {
           errEl.hidden = true;
           statusEl.hidden = false;
           statusEl.className = 'compression-status is-working';
-          statusEl.textContent = 'カバー画像を圧縮しています...';
+          statusEl.textContent = '重複チェックとカバー画像の圧縮を行っています...';
 
           try {
-            const compressed = await compressImageFile(file, {
+            const bikeScopeKey = bike?.id ? `bike_cover:${bike.id}` : 'bike_cover:new';
+            const existingCoverList =
+              !removeExistingPhoto && bike?.photo_url
+                ? [{ path: bike.photo_url, url: existingPhotoUrl || '' }]
+                : [];
+            const inFormHashes = newCompressedPhoto?.dedupeHash ? [newCompressedPhoto.dedupeHash] : [];
+            const dedupe = await filterDuplicatePhotoFiles([file], {
+              scopeKey: bikeScopeKey,
+              existingPhotos: existingCoverList,
+              inFormHashes,
+            });
+            if (dedupe.accepted.length === 0) {
+              statusEl.className = 'compression-status is-done';
+              statusEl.textContent = dedupe.notificationMessage || '同じ写真がすでに設定されています';
+              return;
+            }
+            const item = dedupe.accepted[0];
+            const compressed = await compressImageFile(item.file, {
               maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
               quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
             });
+            compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
             newCompressedPhoto = compressed;
             removeExistingPhoto = false;
             posX = 50;
             posY = 50;
             photoScale = 1;
+            await rememberPhotoFingerprint({
+              scopeKey: bikeScopeKey,
+              sha256: item.sha256,
+              dhash: item.dhash,
+              fileSize: item.fileSize,
+            });
             statusEl.className = 'compression-status is-done';
             statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
           } catch (err) {
@@ -3076,22 +3101,46 @@ export class ModalManager {
           errEl.hidden = true;
           statusEl.hidden = false;
           statusEl.className = 'compression-status is-working';
-          statusEl.textContent = `${files.length}枚の写真を圧縮しています...`;
+          statusEl.textContent = `${files.length}枚の写真を重複チェック・圧縮しています...`;
 
           const summaries = [];
           try {
-            for (const file of files) {
-              const compressed = await compressImageFile(file, {
+            const maintScopeKey = `maint:${bike?.id || 'bike'}:${log?.id || 'new'}`;
+            const existingMaintPhotos = keptPhotoPaths.map((p) => ({
+              path: p,
+              url: existingPhotoUrls[p] || '',
+            }));
+            const inFormHashes = newlyCompressed.map((c) => c.dedupeHash).filter(Boolean);
+            const dedupe = await filterDuplicatePhotoFiles(files, {
+              scopeKey: maintScopeKey,
+              existingPhotos: existingMaintPhotos,
+              inFormHashes,
+            });
+            if (dedupe.accepted.length === 0) {
+              statusEl.className = 'compression-status is-done';
+              statusEl.textContent = dedupe.notificationMessage || '同じ写真がすでに追加されています';
+              return;
+            }
+            for (const item of dedupe.accepted) {
+              const compressed = await compressImageFile(item.file, {
                 maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
                 quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
               });
+              compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
               newlyCompressed.push(compressed);
+              await rememberPhotoFingerprint({
+                scopeKey: maintScopeKey,
+                sha256: item.sha256,
+                dhash: item.dhash,
+                fileSize: item.fileSize,
+              });
               summaries.push(
                 `${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`
               );
             }
+            const skipHint = dedupe.notificationMessage ? `（※${dedupe.notificationMessage}）` : '';
             statusEl.className = 'compression-status is-done';
-            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${escapeHtml(summaries.join(' / '))}`;
+            statusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${escapeHtml(summaries.join(' / '))}${escapeHtml(skipHint)}`;
           } catch (err) {
             statusEl.hidden = true;
             errEl.textContent = err.message || '写真の圧縮に失敗しました。';
@@ -4133,18 +4182,46 @@ export class ModalManager {
           errEl.hidden = true;
           coverStatusEl.hidden = false;
           coverStatusEl.className = 'compression-status is-working';
-          coverStatusEl.textContent = 'カバー画像を圧縮しています...';
+          coverStatusEl.textContent = '重複チェックとカバー画像の圧縮を行っています...';
 
           try {
-            const compressed = await compressImageFile(file, {
+            const tripCoverScope = trip?.id ? `trip_cover:${trip.id}` : 'trip_cover:new';
+            const existingList = [];
+            if (!removeCover && selectedExistingCoverPath) {
+              const activeUrl =
+                selectedExistingCoverPath === existingCoverPath
+                  ? existingCoverUrl
+                  : timelinePhotos.find((p) => p.photo_path === selectedExistingCoverPath)?.url || '';
+              existingList.push({ path: selectedExistingCoverPath, url: activeUrl });
+            }
+            const inFormHashes = newCompressedCover?.dedupeHash ? [newCompressedCover.dedupeHash] : [];
+            const dedupe = await filterDuplicatePhotoFiles([file], {
+              scopeKey: tripCoverScope,
+              existingPhotos: existingList,
+              inFormHashes,
+            });
+            if (dedupe.accepted.length === 0) {
+              coverStatusEl.className = 'compression-status is-done';
+              coverStatusEl.textContent = dedupe.notificationMessage || '同じ写真がすでに設定されています';
+              return;
+            }
+            const item = dedupe.accepted[0];
+            const compressed = await compressImageFile(item.file, {
               maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
               quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
             });
+            compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
             newCompressedCover = compressed;
             removeCover = false;
             coverPosX = 50;
             coverPosY = 50;
             coverScale = 1;
+            await rememberPhotoFingerprint({
+              scopeKey: tripCoverScope,
+              sha256: item.sha256,
+              dhash: item.dhash,
+              fileSize: item.fileSize,
+            });
             coverStatusEl.className = 'compression-status is-done';
             coverStatusEl.innerHTML = `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalSize)}) → ${compressed.width}×${compressed.height} (${formatBytes(compressed.compressedSize)}, -${compressed.reductionPercent}%)`;
           } catch (err) {
@@ -5125,7 +5202,9 @@ export class ModalManager {
     trip,
     spot = null,
     existingPhotos = [],
+    existingTripPhotos = [],
     existingPhotoUrl = '',
+    onNotify = null,
     onSave,
     onDelete,
   }) {
@@ -5312,28 +5391,58 @@ export class ModalManager {
           errEl.hidden = true;
           statusEl.hidden = false;
           statusEl.className = 'compression-status is-working';
+          statusEl.textContent = '写真の重複をチェックしています...';
 
           try {
+            const tripScopeKey = `trip:${trip?.id || 'trip'}`;
+            const scopeExisting = [
+              ...(Array.isArray(existingTripPhotos) ? existingTripPhotos : []),
+              ...keptPhotos,
+            ];
+            const inFormHashes = newCompressedPhotos.map((p) => p.dedupeHash).filter(Boolean);
+            const dedupe = await filterDuplicatePhotoFiles(targetFiles, {
+              scopeKey: tripScopeKey,
+              existingPhotos: scopeExisting,
+              inFormHashes,
+            });
+            if (dedupe.notificationMessage && typeof onNotify === 'function') {
+              onNotify(dedupe.notificationMessage, 'warn');
+            }
+            if (dedupe.accepted.length === 0) {
+              statusEl.className = 'compression-status is-done';
+              statusEl.textContent = dedupe.notificationMessage || '同じ写真がすでに追加されています';
+              return;
+            }
+
             const compressedList = [];
-            for (let i = 0; i < targetFiles.length; i += 1) {
+            for (let i = 0; i < dedupe.accepted.length; i += 1) {
+              const item = dedupe.accepted[i];
               statusEl.textContent =
-                targetFiles.length > 1
-                  ? `写真を圧縮しています... (${i + 1}/${targetFiles.length}枚)`
+                dedupe.accepted.length > 1
+                  ? `写真を圧縮しています... (${i + 1}/${dedupe.accepted.length}枚)`
                   : '写真を圧縮しています...';
-              const exifMeta = await extractPhotoExifFromFile(targetFiles[i]).catch(() => ({
+              const exifMeta = await extractPhotoExifFromFile(item.file).catch(() => ({
                 date: '',
                 takenAt: '',
                 gps: null,
               }));
-              const compressed = await compressImageFile(targetFiles[i], {
+              const compressed = await compressImageFile(item.file, {
                 maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
                 quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
               });
+              const dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
               compressedList.push({
                 ...compressed,
+                dedupeHash,
                 exifGps: exifMeta?.gps || null,
                 takenAt: exifMeta?.takenAt || '',
                 exifDate: exifMeta?.date || '',
+              });
+              await rememberPhotoFingerprint({
+                scopeKey: tripScopeKey,
+                sha256: item.sha256,
+                dhash: item.dhash,
+                fileSize: item.fileSize,
               });
             }
 
@@ -5345,14 +5454,15 @@ export class ModalManager {
             const gpsDetectedCount = newCompressedPhotos.filter((p) => Boolean(p.exifGps)).length;
             const gpsHint =
               gpsDetectedCount > 0 ? ` ・ 📍位置情報 ${gpsDetectedCount}枚検出` : '';
+            const skipHint = dedupe.notificationMessage ? `（※${dedupe.notificationMessage}）` : '';
             const totalOrig = newCompressedPhotos.reduce((s, p) => s + (p.originalSize || 0), 0);
             const totalComp = newCompressedPhotos.reduce((s, p) => s + (p.compressedSize || 0), 0);
             const pct = totalOrig > 0 ? Math.max(0, Math.round((1 - totalComp / totalOrig) * 100)) : 0;
             statusEl.className = 'compression-status is-done';
             statusEl.innerHTML =
               newCompressedPhotos.length > 1
-                ? `<strong>${newCompressedPhotos.length}枚の圧縮完了:</strong> ${formatBytes(totalOrig)} → <strong>${formatBytes(totalComp)}</strong> (-${pct}%)${gpsHint}`
-                : `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${newCompressedPhotos[0].originalWidth}×${newCompressedPhotos[0].originalHeight} (${formatBytes(newCompressedPhotos[0].originalSize)}) → ${newCompressedPhotos[0].width}×${newCompressedPhotos[0].height} (${formatBytes(newCompressedPhotos[0].compressedSize)}, -${newCompressedPhotos[0].reductionPercent}%)${gpsHint}`;
+                ? `<strong>${newCompressedPhotos.length}枚の圧縮完了:</strong> ${formatBytes(totalOrig)} → <strong>${formatBytes(totalComp)}</strong> (-${pct}%)${gpsHint}${escapeHtml(skipHint)}`
+                : `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${newCompressedPhotos[0].originalWidth}×${newCompressedPhotos[0].originalHeight} (${formatBytes(newCompressedPhotos[0].originalSize)}) → ${newCompressedPhotos[0].width}×${newCompressedPhotos[0].height} (${formatBytes(newCompressedPhotos[0].compressedSize)}, -${newCompressedPhotos[0].reductionPercent}%)${gpsHint}${escapeHtml(skipHint)}`;
           } catch (err) {
             statusEl.hidden = true;
             errEl.textContent = err.message || '写真の圧縮に失敗しました。';
