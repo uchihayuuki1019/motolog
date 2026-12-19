@@ -120,15 +120,17 @@ function isSubstantiveMapsPageUrl(urlObj: URL): boolean {
   if (isShortMapsHost(urlObj.hostname) || isDisallowedMapsAssetPath(urlObj)) {
     return false;
   }
-  const p = urlObj.pathname || '';
+  const p = urlObj.pathname || '/';
   if (/\/maps\/(place|dir)\//i.test(p)) return true;
+  const isMapsRootOrPath = p === '/' || p === '' || /^\/maps(?:\/|$)/i.test(p);
   if (
-    urlObj.searchParams.has('q') ||
-    urlObj.searchParams.has('query') ||
-    urlObj.searchParams.has('ftid') ||
-    urlObj.searchParams.has('cid') ||
-    urlObj.searchParams.has('origin') ||
-    urlObj.searchParams.has('destination')
+    isMapsRootOrPath &&
+    (urlObj.searchParams.has('q') ||
+      urlObj.searchParams.has('query') ||
+      urlObj.searchParams.has('ftid') ||
+      urlObj.searchParams.has('cid') ||
+      urlObj.searchParams.has('origin') ||
+      urlObj.searchParams.has('destination'))
   ) {
     return true;
   }
@@ -235,9 +237,9 @@ export function extractCandidateMapsUrlFromHtml(html: string, baseUrl: string): 
   );
   if (ogUrlMatch?.[1]) candidates.push(decodeHtmlEntities(ogUrlMatch[1]));
 
-  // 3. 厳格フィルタ済みページ URL のみ（/maps/place/・/maps/dir/・/maps?q=）
+  // 3. 厳格フィルタ済みページ URL のみ（/maps/place/・/maps/dir/・/maps?q=・maps.google.com?q=）
   const strictInlineMatches = sanitizedHtml.match(
-    /https:\/\/(?:www\.google\.(?:com|co\.jp)|google\.(?:com|co\.jp)|maps\.google\.com)\/(?:maps\/(?:place|dir)\/[^\s"'<>\\]+|maps\?[^\s"'<>\\]*\bq=[^\s"'<>\\]+)/gi
+    /https:\/\/(?:www\.google\.(?:com|co\.jp)|google\.(?:com|co\.jp)|maps\.google\.com)(?:\/maps\/(?:place|dir)\/[^\s"'<>\\]+|\/maps\?[^\s"'<>\\]*\bq=[^\s"'<>\\]+|\/?\?[^\s"'<>\\]*\bq=[^\s"'<>\\]+)/gi
   );
   if (strictInlineMatches) {
     for (const m of strictInlineMatches.slice(0, 6)) {
@@ -285,12 +287,25 @@ function toHalfWidthDigitsAndHyphen(s: string): string {
 const JP_PREF_RE = /(北海道|東京都|(?:京都|大阪)府|[^\s、,]{2,3}県)/;
 const JP_CITY_RE =
   /([^\s、,都道府県]{1,8}(?:市|特別区|区|郡[^\s、,]{1,6}(?:町|村)|町|村))/;
+const JP_PREF_TO_JIS_CODE: Record<string, string> = {
+  北海道: '01', 青森県: '02', 岩手県: '03', 宮城県: '04', 秋田県: '05',
+  山形県: '06', 福島県: '07', 茨城県: '08', 栃木県: '09', 群馬県: '10',
+  埼玉県: '11', 千葉県: '12', 東京都: '13', 神奈川県: '14', 新潟県: '15',
+  富山県: '16', 石川県: '17', 福井県: '18', 山梨県: '19', 長野県: '20',
+  岐阜県: '21', 静岡県: '22', 愛知県: '23', 三重県: '24', 滋賀県: '25',
+  京都府: '26', 大阪府: '27', 兵庫県: '28', 奈良県: '29', 和歌山県: '30',
+  鳥取県: '31', 島根県: '32', 岡山県: '33', 広島県: '34', 山口県: '35',
+  徳島県: '36', 香川県: '37', 愛媛県: '38', 高知県: '39', 福岡県: '40',
+  佐賀県: '41', 長崎県: '42', 熊本県: '43', 大分県: '44', 宮崎県: '45',
+  鹿児島県: '46', 沖縄県: '47',
+};
 
 export function extractJapaneseAdminParts(text: string): {
   prefecture: string;
   municipality: string;
   subWard: string;
   stationName: string;
+  withoutPrefecture: string;
 } {
   const cleaned = toHalfWidthDigitsAndHyphen(String(text || ''))
     .replace(/〒\s*\d{3}-?\d{4}/g, ' ')
@@ -300,26 +315,45 @@ export function extractJapaneseAdminParts(text: string): {
   const prefecture = prefMatch ? prefMatch[1] : '';
   let municipality = '';
   let subWard = '';
+  let afterPref = cleaned;
+  let afterAdmin = cleaned;
+
   if (prefMatch && prefMatch.index != null) {
-    const afterPref = cleaned.slice(prefMatch.index + prefecture.length).trim();
+    afterPref = cleaned.slice(prefMatch.index + prefecture.length).trim();
+    afterAdmin = afterPref;
     const cityMatch = afterPref.match(
       /^([^\s、,0-9]{1,8}(?:市|区|郡[^\s、,0-9]{1,6}(?:町|村)|町|村))/
     );
     if (cityMatch) {
       municipality = cityMatch[1];
       const afterCity = afterPref.slice(municipality.length);
+      afterAdmin = afterCity.trim();
       const wardMatch = afterCity.match(/^([^\s、,0-9]{1,6}区)/);
       if (municipality.endsWith('市') && wardMatch) {
         subWard = wardMatch[1];
+        afterAdmin = afterCity.slice(subWard.length).trim();
       }
     }
   } else {
     const cityMatch = cleaned.match(JP_CITY_RE);
-    if (cityMatch) municipality = cityMatch[1];
+    if (cityMatch) {
+      municipality = cityMatch[1];
+      if (cityMatch.index != null) {
+        afterAdmin = cleaned.slice(cityMatch.index + municipality.length).trim();
+      }
+    }
   }
-  const stationMatch = cleaned.match(/([^\s、,「」()（）]{2,20}駅)/);
+
+  // 都道府県・市区町村を除いた文字列から駅名を抽出する（「神奈川県片瀬江ノ島駅」→「片瀬江ノ島駅」）
+  const stationSource = (prefMatch && prefMatch.index === 0 ? afterAdmin : cleaned)
+    .replace(JP_PREF_RE, ' ')
+    .trim();
+  const stationMatch = stationSource.match(/([^\s、,「」()（）]{2,20}駅)/);
   const stationName = stationMatch ? stationMatch[1] : '';
-  return { prefecture, municipality, subWard, stationName };
+  const withoutPrefecture =
+    prefMatch && prefMatch.index === 0 ? afterPref : cleaned;
+
+  return { prefecture, municipality, subWard, stationName, withoutPrefecture };
 }
 
 export function parseAddressAndPlaceLabel(rawQuery: string): {
@@ -366,7 +400,7 @@ export function parseAddressAndPlaceLabel(rawQuery: string): {
 
   let placeLabel = fullClean.slice(0, 80);
 
-  // 都道府県から始まる住所部分（郵便番号・施設名・駅名を除いた「都道府県〜番地」）を最優先抽出
+  // 1) 都道府県＋市区町村を含む住所がある場合、郵便番号・駅名を除いた「都道府県〜番地」を最優先
   const prefMatch = normalizedFull.match(JP_PREF_RE);
   if (prefMatch && prefMatch.index != null) {
     const beforePref = normalizedFull.slice(0, prefMatch.index).trim();
@@ -375,15 +409,22 @@ export function parseAddressAndPlaceLabel(rawQuery: string): {
     const addrHead = fromPrefTokens[0] || '';
     const trailingLabel = fromPrefTokens.slice(1).join(' ').trim();
 
-    // 住所トークン（都道府県＋市区町村以上を含むもののみ）を最優先
-    if (addrHead && addrHead !== admin.prefecture && (admin.municipality ? addrHead.includes(admin.municipality) : addrHead.length > admin.prefecture.length + 2)) {
+    if (admin.municipality && addrHead && addrHead.includes(admin.municipality)) {
       pushUnique(addrHead);
       const hyphenated = addrHead.replace(/(\d+)丁目/g, '$1-');
       if (hyphenated !== addrHead) pushUnique(hyphenated);
       // 番地末尾の枝番を削った町丁目レベルまで（市区町村は絶対に削らない）
       const chomeOnly = addrHead.replace(/(\d+丁目).*$/, '$1');
-      if (chomeOnly !== addrHead && (!admin.municipality || chomeOnly.includes(admin.municipality))) {
+      if (chomeOnly !== addrHead && chomeOnly.includes(admin.municipality)) {
         pushUnique(chomeOnly);
+      }
+    } else if (!admin.municipality && admin.withoutPrefecture && admin.withoutPrefecture !== normalizedFull) {
+      // 「神奈川県片瀬江ノ島駅」のように先頭に都道府県＋直結で施設名／駅名が続くケース
+      // expectedPref を保持したまま、都道府県を除いた名称を最優先候補として生成する
+      pushUnique(admin.withoutPrefecture);
+      pushUnique(`${admin.prefecture} ${admin.withoutPrefecture}`);
+      if (!beforePref) {
+        placeLabel = admin.withoutPrefecture.slice(0, 80);
       }
     }
 
@@ -394,11 +435,15 @@ export function parseAddressAndPlaceLabel(rawQuery: string): {
     }
   }
 
-  // 駅名が含まれる場合（住所が空の駅名単体リンク等）は駅名候補を追加
+  // 2) 駅名が含まれる場合は駅名候補を追加
   if (admin.stationName) {
-    pushUnique(admin.prefecture ? `${admin.prefecture}${admin.municipality}${admin.stationName}` : admin.stationName);
     pushUnique(admin.stationName);
-    if (placeLabel === fullClean.slice(0, 80) && !prefMatch) {
+    if (admin.prefecture && admin.municipality) {
+      pushUnique(`${admin.prefecture}${admin.municipality}${admin.stationName}`);
+    } else if (admin.prefecture) {
+      pushUnique(`${admin.prefecture} ${admin.stationName}`);
+    }
+    if (!admin.municipality && !prefMatch) {
       placeLabel = admin.stationName.slice(0, 80);
     }
   }
@@ -420,6 +465,7 @@ export function parseAddressAndPlaceLabel(rawQuery: string): {
 /**
  * ジオコーディング候補がクエリの都道府県・市区町村・駅名と矛盾しないか厳格チェックする
  * - 例: 「神奈川県藤沢市...」を検索して「横浜市」や「神奈川県」だけの代表点が返った場合は必ず拒否する
+ * - 例: 「神奈川県片瀬江ノ島駅」では addressCode 先頭2桁（14=神奈川県）＋駅名一致を正確に採用する
  */
 export function isGeocodeCandidateConsistent(
   candidateLabel: string,
@@ -429,7 +475,13 @@ export function isGeocodeCandidateConsistent(
     expectedSubWard?: string;
     stationName?: string;
   },
-  extraFields: { region?: string; county?: string; locality?: string; name?: string } = {}
+  extraFields: {
+    region?: string;
+    county?: string;
+    locality?: string;
+    name?: string;
+    addressCode?: string;
+  } = {}
 ): { ok: boolean; score: number; reason?: string } {
   const label = String(candidateLabel || '').trim();
   const combined = [
@@ -447,6 +499,7 @@ export function isGeocodeCandidateConsistent(
   const expCity = String(expected.expectedCity || '').trim();
   const expSubWard = String(expected.expectedSubWard || '').trim();
   const expStation = String(expected.stationName || '').trim();
+  const addressCode = String(extraFields.addressCode || '').trim();
 
   // 候補側が県名だけ（例: "神奈川県" のみ）の広域代表点は拒否
   if (expPref && (label === expPref || label === `${expPref} `)) {
@@ -454,10 +507,15 @@ export function isGeocodeCandidateConsistent(
   }
 
   const candAdmin = extractJapaneseAdminParts(combined);
+  const expPrefJis = expPref ? JP_PREF_TO_JIS_CODE[expPref] || '' : '';
+  const candPrefJis = /^\d{2}/.test(addressCode) ? addressCode.slice(0, 2) : '';
 
-  // 都道府県の矛盾チェック（候補に別の都道府県名が入っていたら即拒否）
+  // 都道府県の矛盾チェック（テキストまたは JIS addressCode で別都道府県なら即拒否）
   if (expPref && candAdmin.prefecture && candAdmin.prefecture !== expPref) {
     return { ok: false, score: 0, reason: `PREF_MISMATCH:${candAdmin.prefecture}` };
+  }
+  if (expPrefJis && candPrefJis && candPrefJis !== expPrefJis) {
+    return { ok: false, score: 0, reason: `PREF_CODE_MISMATCH:${candPrefJis}` };
   }
 
   // 市区町村の厳格チェック（最重要: 藤沢市検索で横浜市が返る等の誤マッチを完全阻止）
@@ -468,14 +526,11 @@ export function isGeocodeCandidateConsistent(
       return { ok: false, score: 0, reason: `CITY_MISMATCH:${candAdmin.municipality}` };
     }
     if (!hasExactCity) {
-      // 英語ラベル（Stadia 等）で日本語市区町村が出ない場合でも、別都市名が含まれていれば拒否
-      // 日本語ラベルなのに期待市区町村が含まれていない場合も誤マッチとして拒否
       const hasJapaneseChars = /[\u3040-\u30ff\u4e00-\u9faf]/.test(combined);
       if (hasJapaneseChars && !(expStation && combined.includes(expStation))) {
         return { ok: false, score: 0, reason: `CITY_MISSING:${expCity}` };
       }
       if (!hasJapaneseChars && cityCore.length >= 2) {
-        // 英語応答で市区町村が検証不能な広域県代表点（locality/county 無し）は拒否
         if (!extraFields.locality && !extraFields.county) {
           return { ok: false, score: 0, reason: 'BROAD_REGION_ONLY' };
         }
@@ -490,10 +545,11 @@ export function isGeocodeCandidateConsistent(
 
   let score = 10;
   if (expPref && combined.includes(expPref)) score += 10;
+  if (expPrefJis && candPrefJis && candPrefJis === expPrefJis) score += 15;
   if (expCity && combined.includes(expCity)) score += 25;
   if (expSubWard && combined.includes(expSubWard)) score += 15;
-  if (expStation && combined.includes(expStation)) score += 40;
-  if (expStation && label === expStation) score += 20;
+  if (expStation && combined.includes(expStation)) score += 45;
+  if (expStation && label === expStation) score += 25;
   // 番地・丁目レベルまで一致していればさらに加点
   if (/[0-9０-９一二三四五六七八九十]+(?:丁目|番)/.test(label)) score += 10;
 
@@ -511,8 +567,11 @@ export function selectBestGsiCandidate(
 ): { lat: number; lng: number; matchedLabel: string } | null {
   if (!Array.isArray(list) || list.length === 0) return null;
   let best: { lat: number; lng: number; matchedLabel: string; score: number } | null = null;
-  for (const item of list.slice(0, 12)) {
-    const rec = item as { geometry?: { coordinates?: unknown[] }; properties?: { title?: string } };
+  for (const item of list.slice(0, 15)) {
+    const rec = item as {
+      geometry?: { coordinates?: unknown[] };
+      properties?: { title?: string; addressCode?: string };
+    };
     const coords = rec?.geometry?.coordinates;
     if (!Array.isArray(coords) || coords.length < 2) continue;
     const lng = Number(coords[0]);
@@ -529,7 +588,8 @@ export function selectBestGsiCandidate(
       continue;
     }
     const title = String(rec?.properties?.title || '').trim();
-    const verdict = isGeocodeCandidateConsistent(title, expected);
+    const addressCode = String(rec?.properties?.addressCode || '').trim();
+    const verdict = isGeocodeCandidateConsistent(title, expected, { addressCode });
     if (!verdict.ok) continue;
     if (!best || verdict.score > best.score) {
       best = {
@@ -630,11 +690,13 @@ async function geocodeFallbackFromQuery(rawQuery: string): Promise<GeocodeOutcom
   };
 
   let lastError = '';
+  let lastQueryAttempted: string | null = null;
   let sawRejectedMismatch = false;
 
   // 1. 日本の住所・駅名なら国土地理院住所検索 API を段階的に試行（全候補から整合チェック付き最適選択）
   if (isJapaneseAddress) {
     for (const candidate of addressCandidates) {
+      lastQueryAttempted = candidate.slice(0, 120);
       try {
         const gsiUrl = `https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(candidate)}`;
         const res = await fetchWithTimeout(gsiUrl, { method: 'GET' }, GEOCODE_TIMEOUT_MS);
@@ -682,7 +744,7 @@ async function geocodeFallbackFromQuery(rawQuery: string): Promise<GeocodeOutcom
           : 'api_key_missing',
       geocodeProvider: null,
       geocodeMatchedLabel: null,
-      geocodeQueryUsed: null,
+      geocodeQueryUsed: lastQueryAttempted,
       geocodeError:
         lastError ||
         (sawRejectedMismatch
@@ -695,6 +757,7 @@ async function geocodeFallbackFromQuery(rawQuery: string): Promise<GeocodeOutcom
 
   const stadiaCandidates = [...new Set([...addressCandidates, fullClean].filter(Boolean))];
   for (const candidate of stadiaCandidates) {
+    lastQueryAttempted = candidate.slice(0, 120);
     try {
       const stadiaUrl = `https://api.stadiamaps.com/geocoding/v1/search?text=${encodeURIComponent(candidate)}&size=5&api_key=${encodeURIComponent(stadiaKey)}`;
       const res = await fetchWithTimeout(stadiaUrl, { method: 'GET' }, GEOCODE_TIMEOUT_MS);
@@ -744,7 +807,7 @@ async function geocodeFallbackFromQuery(rawQuery: string): Promise<GeocodeOutcom
     geocodeStatus: sawRejectedMismatch ? 'rejected_mismatch' : 'no_match',
     geocodeProvider: null,
     geocodeMatchedLabel: null,
-    geocodeQueryUsed: null,
+    geocodeQueryUsed: lastQueryAttempted,
     geocodeError: lastError || (sawRejectedMismatch ? 'CANDIDATE_MISMATCH' : 'NO_GEOCODE_RESULT'),
   };
 }
@@ -867,6 +930,11 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
           }
           const nextCheck = validateAllowedMapsUrl(nextUrlStr);
           if (!nextCheck.ok) {
+            // すでに有効な場所ページ URL（maps.google.com?q=... 等）または ?q= を確保済みなら
+            // consent 画面やアセット URL へのリダイレクトで失敗させず、そのまま確定してジオコード補完へ進む
+            if (!isShortHost && (isSubstantiveMapsPageUrl(check.url) || Boolean(capturedQuery))) {
+              break;
+            }
             return jsonResponse(req, 400, {
               ok: false,
               code: nextCheck.code,

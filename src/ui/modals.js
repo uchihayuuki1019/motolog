@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=107';
+} from '../utils/bikeKnowledge.js?v=108';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,13 +49,13 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=107';
+} from '../utils/fuelCalculator.js?v=108';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=107';
+} from '../utils/mapsRouteUtils.js?v=108';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -7361,6 +7361,7 @@ export class ModalManager {
 
           let targetUrl = check.url;
           let resolvedPlace = null;
+          let resolvedMeta = null;
           if (check.needsExpand) {
             isWorking = true;
             parseBtn.disabled = true;
@@ -7373,6 +7374,11 @@ export class ModalManager {
               }
               targetUrl = resolved.resolvedUrl;
               resolvedPlace = resolved.resolvedPlace || null;
+              resolvedMeta = {
+                geocodeStatus: resolved.geocodeStatus || '',
+                geocodeQueryUsed: resolved.geocodeQueryUsed || '',
+                geocodeError: resolved.geocodeError || '',
+              };
             } finally {
               isWorking = false;
               parseBtn.disabled = false;
@@ -7382,7 +7388,20 @@ export class ModalManager {
 
           const parsed = parseGoogleMapsUrl(targetUrl, resolvedPlace);
           if (!parsed.ok) {
-            showError(parsed.message);
+            let errMsg = parsed.message;
+            if (resolvedMeta && !resolvedPlace) {
+              const diagParts = [];
+              if (resolvedMeta.geocodeStatus) diagParts.push(`status: ${resolvedMeta.geocodeStatus}`);
+              if (resolvedMeta.geocodeQueryUsed) {
+                diagParts.push(`query: ${String(resolvedMeta.geocodeQueryUsed).slice(0, 40)}`);
+              } else if (resolvedMeta.geocodeError) {
+                diagParts.push(`detail: ${String(resolvedMeta.geocodeError).slice(0, 40)}`);
+              }
+              if (diagParts.length > 0) {
+                errMsg = `${parsed.message}（${diagParts.join(' / ')}）`;
+              }
+            }
+            showError(errMsg);
             return;
           }
           renderPreview(parsed);

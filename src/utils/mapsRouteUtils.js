@@ -293,13 +293,20 @@ export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
     };
   }
 
-  // 2. スポット共有（/maps/place/ / /@lat,lng / ?q=lat,lng）
+  // 2. スポット共有（/maps/place/ / maps.google.com?q=... / /@lat,lng / ?q=lat,lng）
   let placeLabel = '';
   const placeMatch = pathname.match(/\/maps\/place\/([^/]+)/i);
   if (placeMatch && placeMatch[1]) {
     const candidate = safeDecodeLabel(placeMatch[1]);
     if (candidate && !parseCoordString(candidate)) {
       placeLabel = candidate;
+    }
+  }
+  if (!placeLabel) {
+    const rawQ = searchParams.get('q') || searchParams.get('query') || '';
+    const decodedQ = safeDecodeLabel(rawQ);
+    if (decodedQ && !parseCoordString(decodedQ)) {
+      placeLabel = decodedQ;
     }
   }
 
