@@ -5,6 +5,22 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- 0. updated_at 自動更新トリガー関数（冪等定義・他マイグレーション非依存）
+-- ----------------------------------------------------------------------------
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+revoke all on function public.set_updated_at() from public;
+
+-- ----------------------------------------------------------------------------
 -- 1. public.profiles.username カラム追加・制約・大文字小文字無視ユニークインデックス
 -- ----------------------------------------------------------------------------
 alter table public.profiles
