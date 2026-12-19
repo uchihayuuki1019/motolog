@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=95';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=95';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=96';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=96';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=95';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=95';
+} from './services/offlineStore.js?v=96';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=96';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,10 +14,10 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=95';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=95';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=95';
-import { ModalManager } from './ui/modals.js?v=95';
+} from './services/supabaseClient.js?v=96';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=96';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=96';
+import { ModalManager } from './ui/modals.js?v=96';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -36,7 +36,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=95';
+} from './utils/bikeKnowledge.js?v=96';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -57,7 +57,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=95';
+} from './utils/currency.js?v=96';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -71,8 +71,8 @@ import {
   normalizeSplitConfig,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=95';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=95';
+} from './utils/fuelCalculator.js?v=96';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=96';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -102,6 +102,37 @@ function applyVehiclePillStyle(style) {
   const normalized = style === 'underline' ? 'underline' : 'border-bg';
   document.documentElement.dataset.pillStyle = normalized;
   return normalized;
+}
+
+const LAST_VEHICLE_BY_CATEGORY_KEY = 'motolog_last_vehicle_by_category_v1';
+
+function normalizeOwnershipCategory(val) {
+  if (val === 'rental') return 'rental';
+  if (val === 'wishlist') return 'wishlist';
+  return 'owned';
+}
+
+function loadLastSelectedVehiclesByCategory() {
+  try {
+    const raw = localStorage.getItem(LAST_VEHICLE_BY_CATEGORY_KEY);
+    if (!raw) return { owned: null, rental: null, wishlist: null };
+    const parsed = JSON.parse(raw);
+    return {
+      owned: typeof parsed?.owned === 'string' && parsed.owned ? parsed.owned : null,
+      rental: typeof parsed?.rental === 'string' && parsed.rental ? parsed.rental : null,
+      wishlist: typeof parsed?.wishlist === 'string' && parsed.wishlist ? parsed.wishlist : null,
+    };
+  } catch {
+    return { owned: null, rental: null, wishlist: null };
+  }
+}
+
+function saveLastSelectedVehiclesByCategory(map) {
+  try {
+    localStorage.setItem(LAST_VEHICLE_BY_CATEGORY_KEY, JSON.stringify(map || {}));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const repo = new MotoRepository();
@@ -144,7 +175,10 @@ const state = {
   showcaseGallerySelectMode: false,
   showcaseGallerySelectedIds: new Set(),
   showcasePartsExpandedIds: new Set(),
-  garageOwnershipTab: 'owned', // 'owned' | 'rental'
+  garageOwnershipTab: 'owned', // 'owned' | 'rental' | 'wishlist'
+  lastSelectedVehicleIdByCategory: loadLastSelectedVehiclesByCategory(),
+  bikeSwitcherScrollLeftByCategory: { owned: 0, rental: 0, wishlist: 0 },
+  shouldEnsureSelectedPillVisible: true,
   tripFilterBikeId: 'all', // 'all' | bike.id
   activeTripId: null,
   activeTripDetailTab: 'memories', // 'memories' | 'cost'
@@ -798,19 +832,44 @@ function getBikeCoverUrl(bike) {
   return getKeyCachedPhotoUrl(raw);
 }
 
+function rememberSelectedVehicleForCategory(category, bikeId) {
+  const cat = normalizeOwnershipCategory(category);
+  const id = bikeId ? String(bikeId) : null;
+  if (!id) return;
+  state.lastSelectedVehicleIdByCategory[cat] = id;
+  saveLastSelectedVehiclesByCategory(state.lastSelectedVehicleIdByCategory);
+}
+
+function resolveVehicleIdForCategory(category) {
+  const cat = normalizeOwnershipCategory(category);
+  const list = getVehiclesByOwnership(cat);
+  if (list.length === 0) return null;
+  const remembered = state.lastSelectedVehicleIdByCategory?.[cat];
+  if (remembered && list.some((b) => b.id === remembered)) {
+    return remembered;
+  }
+  return list[0].id;
+}
+
 function ensureActiveBikeSelected() {
-  const garageBikes = getGarageBikes().filter((b) => b.ownership_type !== 'wishlist');
-  if (garageBikes.length === 0) {
+  const allGarageBikes = getGarageBikes();
+  if (allGarageBikes.length === 0) {
     state.activeBikeId = null;
     return;
   }
-  let active = garageBikes.find((b) => b.id === state.activeBikeId);
+  let active = allGarageBikes.find((b) => b.id === state.activeBikeId);
   if (!active) {
-    active = garageBikes[0];
+    const fallbackId =
+      resolveVehicleIdForCategory('owned') ||
+      resolveVehicleIdForCategory('rental') ||
+      resolveVehicleIdForCategory('wishlist');
+    active = allGarageBikes.find((b) => b.id === fallbackId) || allGarageBikes[0];
     state.activeBikeId = active.id;
     localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
   }
-  state.garageOwnershipTab = active.ownership_type === 'rental' ? 'rental' : 'owned';
+  const cat = normalizeOwnershipCategory(active.ownership_type);
+  state.garageOwnershipTab = cat;
+  rememberSelectedVehicleForCategory(cat, active.id);
 }
 
 function applyLoadedDataToState(data) {
@@ -1493,6 +1552,15 @@ function renderAuthScreen() {
 }
 
 function renderMainApp() {
+  // 再描画前に車両チップバーの現在スクロール位置をカテゴリ別に退避
+  const prevGarageSwitcher = appRoot.querySelector('.bike-switcher-wrap[data-switcher-scope="garage"]');
+  if (prevGarageSwitcher) {
+    const prevCat = normalizeOwnershipCategory(
+      prevGarageSwitcher.getAttribute('data-switcher-cat') || state.garageOwnershipTab
+    );
+    state.bikeSwitcherScrollLeftByCategory[prevCat] = prevGarageSwitcher.scrollLeft;
+  }
+
   const syncMeta = getSyncPillMeta();
 
   let mainContentHtml = '';
@@ -1512,12 +1580,15 @@ function renderMainApp() {
   const activeBikeForFab =
     garageTabVehicles.find((b) => b.id === state.activeBikeId) || garageTabVehicles[0] || null;
   const isRentalActive = activeBikeForFab?.ownership_type === 'rental';
+  const isWishlistActive = activeBikeForFab?.ownership_type === 'wishlist';
   const effectiveBikeTab =
-    isRentalActive && state.activeBikeTab === 'maintenance'
-      ? 'rental'
-      : !isRentalActive && state.activeBikeTab === 'rental'
-        ? 'maintenance'
-        : state.activeBikeTab;
+    isWishlistActive
+      ? 'showcase'
+      : isRentalActive && state.activeBikeTab === 'maintenance'
+        ? 'rental'
+        : !isRentalActive && state.activeBikeTab === 'rental'
+          ? 'maintenance'
+          : state.activeBikeTab;
 
   let showFab = false;
   let fabLabel = '';
@@ -1531,6 +1602,7 @@ function renderMainApp() {
   } else if (
     state.activeNav === 'garage' &&
     Boolean(activeBikeForFab) &&
+    !isWishlistActive &&
     effectiveBikeTab !== 'rental'
   ) {
     showFab = true;
@@ -1637,6 +1709,42 @@ function renderMainApp() {
   `;
 
   bindMainEvents();
+
+  // 車両チップバーの横スクロール位置をカテゴリ別に復元（画面外にある場合のみ控えめにフォロー）
+  const nextGarageSwitcher = appRoot.querySelector('.bike-switcher-wrap[data-switcher-scope="garage"]');
+  if (nextGarageSwitcher) {
+    const curCat = normalizeOwnershipCategory(
+      nextGarageSwitcher.getAttribute('data-switcher-cat') || state.garageOwnershipTab
+    );
+    const savedLeft = Number(state.bikeSwitcherScrollLeftByCategory[curCat]) || 0;
+    nextGarageSwitcher.scrollLeft = savedLeft;
+
+    if (state.shouldEnsureSelectedPillVisible) {
+      const activePill = nextGarageSwitcher.querySelector('.bike-pill.is-active');
+      if (activePill) {
+        const pad = 12;
+        const pillLeft = activePill.offsetLeft;
+        const pillRight = pillLeft + activePill.offsetWidth;
+        const viewLeft = nextGarageSwitcher.scrollLeft;
+        const viewRight = viewLeft + nextGarageSwitcher.clientWidth;
+        if (pillLeft < viewLeft) {
+          nextGarageSwitcher.scrollLeft = Math.max(0, pillLeft - pad);
+        } else if (pillRight > viewRight) {
+          nextGarageSwitcher.scrollLeft = Math.max(0, pillRight - nextGarageSwitcher.clientWidth + pad);
+        }
+        state.bikeSwitcherScrollLeftByCategory[curCat] = nextGarageSwitcher.scrollLeft;
+      }
+      state.shouldEnsureSelectedPillVisible = false;
+    }
+
+    nextGarageSwitcher.addEventListener(
+      'scroll',
+      () => {
+        state.bikeSwitcherScrollLeftByCategory[curCat] = nextGarageSwitcher.scrollLeft;
+      },
+      { passive: true }
+    );
+  }
 }
 
 function getNavTitle(nav) {
@@ -1771,16 +1879,26 @@ function buildGarageViewHtml() {
 
   const ownedVehicles = getVehiclesByOwnership('owned');
   const rentalVehicles = getVehiclesByOwnership('rental');
-  const isRentalTab = state.garageOwnershipTab === 'rental';
-  const tabVehicles = isRentalTab ? rentalVehicles : ownedVehicles;
+  const wishlistVehicles = getVehiclesByOwnership('wishlist');
+  const activeOwnershipTab = normalizeOwnershipCategory(state.garageOwnershipTab);
+  const isRentalTab = activeOwnershipTab === 'rental';
+  const isWishlistTab = activeOwnershipTab === 'wishlist';
+  const tabVehicles = isRentalTab
+    ? rentalVehicles
+    : isWishlistTab
+      ? wishlistVehicles
+      : ownedVehicles;
 
   const ownershipTabsHtml = `
-    <div class="summary-ownership-tabs" role="tablist" aria-label="所有車両とレンタル・代車の切り替え">
-      <button type="button" class="summary-ownership-btn ${!isRentalTab ? 'is-active' : ''}" data-garage-ownership="owned" role="tab" aria-selected="${!isRentalTab}">
+    <div class="summary-ownership-tabs is-3col" role="tablist" aria-label="所有車両・レンタル・気になる車両の切り替え">
+      <button type="button" class="summary-ownership-btn ${activeOwnershipTab === 'owned' ? 'is-active' : ''}" data-garage-ownership="owned" role="tab" aria-selected="${activeOwnershipTab === 'owned'}">
         所有車両 (${ownedVehicles.length})
       </button>
       <button type="button" class="summary-ownership-btn ${isRentalTab ? 'is-active' : ''}" data-garage-ownership="rental" role="tab" aria-selected="${isRentalTab}">
-        レンタル / 代車 (${rentalVehicles.length})
+        レンタル (${rentalVehicles.length})
+      </button>
+      <button type="button" class="summary-ownership-btn ${isWishlistTab ? 'is-active' : ''}" data-garage-ownership="wishlist" role="tab" aria-selected="${isWishlistTab}">
+        気になる (${wishlistVehicles.length})
       </button>
     </div>
   `;
@@ -1798,26 +1916,48 @@ function buildGarageViewHtml() {
   }
 
   if (tabVehicles.length === 0) {
+    const emptyIcon = isWishlistTab ? '✨' : isRentalTab ? '🔑' : '🏍️';
+    const emptyTitle = isWishlistTab
+      ? '気になる車両がまだありません'
+      : isRentalTab
+        ? 'レンタル / 代車がまだありません'
+        : '所有車両がまだありません';
+    const emptyDesc = isWishlistTab
+      ? '購入検討中のバイクや車を登録して、スペックやカラーテーマ・Photo Log を楽しめます。'
+      : isRentalTab
+        ? '旅行先で借りたバイクや代車を登録すると、燃費や利用日・走行距離を思い出カードとして残せます。'
+        : '愛車（バイク・車）を登録すると、燃費計算や整備・消耗品トラッカーを利用できます。';
+    const emptyCta = isWishlistTab
+      ? '気になる車両を登録'
+      : isRentalTab
+        ? 'レンタル / 代車を登録'
+        : '所有車両を登録';
     return `
       ${ownershipTabsHtml}
       <div class="empty-state">
-        <div class="empty-state-icon">${isRentalTab ? '🔑' : '🏍️'}</div>
-        <h3>${isRentalTab ? 'レンタル / 代車がまだありません' : '所有車両がまだありません'}</h3>
-        <p>${isRentalTab ? '旅行先で借りたバイクや代車を登録すると、燃費や利用日・走行距離を思い出カードとして残せます。' : '愛車（バイク・車）を登録すると、燃費計算や整備・消耗品トラッカーを利用できます。'}</p>
-        <button type="button" class="btn btn-primary" data-action="add-bike">＋ ${isRentalTab ? 'レンタル / 代車を登録' : '所有車両を登録'}</button>
+        <div class="empty-state-icon">${emptyIcon}</div>
+        <h3>${emptyTitle}</h3>
+        <p>${emptyDesc}</p>
+        <button type="button" class="btn btn-primary" data-action="add-bike">＋ ${emptyCta}</button>
       </div>
     `;
   }
 
-  const activeBike = tabVehicles.find((b) => b.id === state.activeBikeId) || tabVehicles[0];
+  const resolvedIdForTab = resolveVehicleIdForCategory(activeOwnershipTab);
+  const activeBike =
+    tabVehicles.find((b) => b.id === state.activeBikeId) ||
+    tabVehicles.find((b) => b.id === resolvedIdForTab) ||
+    tabVehicles[0];
   const stats = calculateBikeStats(activeBike, state.fuelLogs, state.maintenanceLogs, state.tripLogs);
   const isRental = stats.isRental;
+  const isWishlist = activeBike.ownership_type === 'wishlist';
   const coverUrl = getBikeCoverUrl(activeBike);
-  const plateHtml = buildHeroPlateHtml(activeBike);
-  const rentalMemoryHtml = isRental ? buildRentalMemoryHeroHtml(stats) : '';
+  const plateHtml = !isWishlist ? buildHeroPlateHtml(activeBike) : '';
+  const rentalMemoryHtml = isRental && !isWishlist ? buildRentalMemoryHeroHtml(stats) : '';
 
-  const effectiveTab =
-    isRental && state.activeBikeTab === 'maintenance'
+  const effectiveTab = isWishlist
+    ? 'showcase'
+    : isRental && state.activeBikeTab === 'maintenance'
       ? 'rental'
       : !isRental && state.activeBikeTab === 'rental'
         ? 'maintenance'
@@ -1853,7 +1993,7 @@ function buildGarageViewHtml() {
           : buildMaintenanceTabHtml(activeBike, stats);
 
   const urgentDeadlineHtml =
-    !isRental && stats.urgentDeadlines.length > 0
+    !isRental && !isWishlist && stats.urgentDeadlines.length > 0
       ? `
       <button type="button" class="urgent-deadline-strip ${stats.urgentDeadlines.some((d) => d.countdown.status === 'expired') ? 'is-expired' : ''}" data-jump-deadlines>
         <span class="urgent-deadline-text">
@@ -1867,7 +2007,16 @@ function buildGarageViewHtml() {
 
   const heroOdoLabel = isRental ? '走行距離' : 'ODO';
   const heroOdoValue = isRental ? stats.rentalSummary.distance : stats.latestOdometer;
-  const ownedPeriodText = formatOwnershipPeriodDisplay(activeBike);
+  const ownedPeriodText = !isWishlist ? formatOwnershipPeriodDisplay(activeBike) : '';
+  const heroOdoBlockHtml = !isWishlist
+    ? `
+            <div class="bike-hero-odo">
+              <span class="bike-hero-odo-label">${heroOdoLabel}</span>
+              <div class="bike-hero-odo-val">${formatNumber(heroOdoValue, 1)} <small>km</small></div>
+              ${ownedPeriodText ? `<div class="bike-hero-period">${escapeHtml(ownedPeriodText)}</div>` : ''}
+            </div>
+    `
+    : '';
 
   const heroMetaBadgesHtml =
     activeBike.displacement_cc || activeBike.default_fuel_type
@@ -1899,11 +2048,7 @@ function buildGarageViewHtml() {
               ${heroMetaBadgesHtml}
               ${inlinePlateHtml}
             </div>
-            <div class="bike-hero-odo">
-              <span class="bike-hero-odo-label">${heroOdoLabel}</span>
-              <div class="bike-hero-odo-val">${formatNumber(heroOdoValue, 1)} <small>km</small></div>
-              ${ownedPeriodText ? `<div class="bike-hero-period">${escapeHtml(ownedPeriodText)}</div>` : ''}
-            </div>
+            ${heroOdoBlockHtml}
           </div>
           ${rentalMemoryHtml}
           ${belowRentalPlateHtml}
@@ -1920,11 +2065,7 @@ function buildGarageViewHtml() {
             ${heroMetaBadgesHtml}
             ${inlinePlateHtml}
           </div>
-          <div class="bike-hero-odo">
-            <span class="bike-hero-odo-label">${heroOdoLabel}</span>
-            <div class="bike-hero-odo-val">${formatNumber(heroOdoValue, 1)} <small>km</small></div>
-            ${ownedPeriodText ? `<div class="bike-hero-period">${escapeHtml(ownedPeriodText)}</div>` : ''}
-          </div>
+          ${heroOdoBlockHtml}
         </div>
         ${rentalMemoryHtml}
         ${belowRentalPlateHtml}
@@ -1948,16 +2089,8 @@ function buildGarageViewHtml() {
       </button>
     `;
 
-  return `
-    ${ownershipTabsHtml}
-    <div class="bike-switcher-wrap" aria-label="車両切り替え">
-      ${pillsHtml}
-      <button type="button" class="bike-pill bike-pill-add" data-action="add-bike">＋ 追加</button>
-    </div>
-
-    ${heroSectionHtml}
-    ${urgentDeadlineHtml}
-
+  const subTabsHtml = !isWishlist
+    ? `
     <div class="sub-tabs is-3col" role="tablist" aria-label="記録種別タブ">
       <button type="button" class="sub-tab-btn ${effectiveTab === 'showcase' ? 'is-active' : ''}" data-bike-tab="showcase" role="tab" aria-selected="${effectiveTab === 'showcase'}">
         <span class="sub-tab-label"><span>愛車</span></span>
@@ -1968,6 +2101,19 @@ function buildGarageViewHtml() {
       </button>
       ${secondTabHtml}
     </div>
+  `
+    : '';
+
+  return `
+    ${ownershipTabsHtml}
+    <div class="bike-switcher-wrap" data-switcher-scope="garage" data-switcher-cat="${escapeHtml(activeOwnershipTab)}" aria-label="車両切り替え">
+      ${pillsHtml}
+      <button type="button" class="bike-pill bike-pill-add" data-action="add-bike">＋ 追加</button>
+    </div>
+
+    ${heroSectionHtml}
+    ${urgentDeadlineHtml}
+    ${subTabsHtml}
 
     ${tabBodyHtml}
   `;
@@ -2458,15 +2604,17 @@ function buildShowcaseTabHtml(bike, stats) {
     specs.signature_tags.length > 0 ||
     specs.feature_tags.length > 0 ||
     (hasProfileEntry && dispCc != null);
+  const isWishlistBike = bike?.ownership_type === 'wishlist';
   const showHistoryCard =
-    Boolean(partnerBadgeHtml) ||
-    historyDistance > 0 ||
-    bikeTrips.length > 0 ||
-    bestFuelVal != null ||
-    candidatePhotos.length > 0;
+    !isWishlistBike &&
+    (Boolean(partnerBadgeHtml) ||
+      historyDistance > 0 ||
+      bikeTrips.length > 0 ||
+      bestFuelVal != null ||
+      candidatePhotos.length > 0);
   const showPartsCard = profile.custom_parts.length > 0;
   const showBestShotsCard = shelfPhotos.length > 0;
-  const showTripsCard = bikeTrips.length > 0;
+  const showTripsCard = !isWishlistBike && bikeTrips.length > 0;
   const showNotesCard = Boolean(profile.notes);
 
   // ① スペック & 機構カード（下段は最高出力｜最大トルク｜車両重量の最大3列、排気量は上部ヘッダー帯へ）
@@ -6935,6 +7083,9 @@ function bindMainEvents() {
         state.showcaseGallerySelectMode = false;
         state.showcaseGallerySelectedIds.clear();
       }
+      if (nextNav === 'garage' && state.activeNav !== 'garage') {
+        state.shouldEnsureSelectedPillVisible = true;
+      }
       state.activeNav = nextNav;
       state.customTrackersOpen = false;
       state.isEditingRentalInfo = false;
@@ -6953,18 +7104,20 @@ function bindMainEvents() {
     });
   });
 
-  // 記録タブ「所有車両 / レンタル・代車」切替
+  // 記録タブ「所有車両 / レンタル / 気になる」切替
   appRoot.querySelectorAll('[data-garage-ownership]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const nextTab = btn.getAttribute('data-garage-ownership') === 'rental' ? 'rental' : 'owned';
+      const nextTab = normalizeOwnershipCategory(btn.getAttribute('data-garage-ownership'));
       if (state.garageOwnershipTab === nextTab) return;
       state.garageOwnershipTab = nextTab;
       state.isEditingRentalInfo = false;
-      const list = getVehiclesByOwnership(nextTab);
-      if (list.length > 0 && !list.some((b) => b.id === state.activeBikeId)) {
-        state.activeBikeId = list[0].id;
-        localStorage.setItem(SELECTED_BIKE_KEY, state.activeBikeId);
+      const resolvedId = resolveVehicleIdForCategory(nextTab);
+      if (resolvedId) {
+        state.activeBikeId = resolvedId;
+        localStorage.setItem(SELECTED_BIKE_KEY, resolvedId);
+        rememberSelectedVehicleForCategory(nextTab, resolvedId);
       }
+      state.shouldEnsureSelectedPillVisible = true;
       state.customTrackersOpen = false;
       state.isEditingRentalInfo = false;
       state.careTipsOpen = false;
@@ -6983,8 +7136,12 @@ function bindMainEvents() {
       state.justActivatedPillKey = nextBikeId ? `garage:${nextBikeId}` : null;
       const picked = state.bikes.find((b) => b.id === state.activeBikeId);
       if (picked) {
-        state.garageOwnershipTab = picked.ownership_type === 'rental' ? 'rental' : 'owned';
+        const pickedCat = normalizeOwnershipCategory(picked.ownership_type);
+        state.garageOwnershipTab = pickedCat;
+        rememberSelectedVehicleForCategory(pickedCat, picked.id);
       }
+      // 同一カテゴリ内で見えているチップをタップした際はスクロール位置を勝手に動かさない
+      state.shouldEnsureSelectedPillVisible = false;
       state.customTrackersOpen = false;
       state.isEditingRentalInfo = false;
       state.careTipsOpen = false;
@@ -7002,8 +7159,11 @@ function bindMainEvents() {
       state.activeBikeId = btn.getAttribute('data-open-bike');
       const picked = state.bikes.find((b) => b.id === state.activeBikeId);
       if (picked) {
-        state.garageOwnershipTab = picked.ownership_type === 'rental' ? 'rental' : 'owned';
+        const pickedCat = normalizeOwnershipCategory(picked.ownership_type);
+        state.garageOwnershipTab = pickedCat;
+        rememberSelectedVehicleForCategory(pickedCat, picked.id);
       }
+      state.shouldEnsureSelectedPillVisible = true;
       state.customTrackersOpen = false;
       state.isEditingRentalInfo = false;
       state.careTipsOpen = false;
@@ -8605,11 +8765,15 @@ function openBikeEditor(bike, defaults = {}) {
         upsertById(state.bikes, updated);
         if (updated.ownership_type === 'wishlist') {
           state.bikesManageTab = 'wishlist';
-          if (updated.id === state.activeBikeId) {
-            ensureActiveBikeSelected();
+          rememberSelectedVehicleForCategory('wishlist', updated.id);
+          if (updated.id === state.activeBikeId && state.activeNav === 'garage') {
+            state.garageOwnershipTab = 'wishlist';
+            state.shouldEnsureSelectedPillVisible = true;
           }
         } else if (updated.id === state.activeBikeId) {
-          state.garageOwnershipTab = updated.ownership_type === 'rental' ? 'rental' : 'owned';
+          const updatedCat = normalizeOwnershipCategory(updated.ownership_type);
+          state.garageOwnershipTab = updatedCat;
+          rememberSelectedVehicleForCategory(updatedCat, updated.id);
         }
         await hydratePhotoUrls();
         persistCurrentStateToIndexedDb();
@@ -8626,10 +8790,20 @@ function openBikeEditor(bike, defaults = {}) {
         upsertById(state.bikes, created);
         if (created.ownership_type === 'wishlist') {
           state.bikesManageTab = 'wishlist';
+          rememberSelectedVehicleForCategory('wishlist', created.id);
+          if (state.activeNav === 'garage') {
+            state.garageOwnershipTab = 'wishlist';
+            state.activeBikeId = created.id;
+            localStorage.setItem(SELECTED_BIKE_KEY, created.id);
+            state.shouldEnsureSelectedPillVisible = true;
+          }
         } else {
+          const createdCat = normalizeOwnershipCategory(created.ownership_type);
           state.activeBikeId = created.id;
-          state.garageOwnershipTab = created.ownership_type === 'rental' ? 'rental' : 'owned';
+          state.garageOwnershipTab = createdCat;
+          rememberSelectedVehicleForCategory(createdCat, created.id);
           localStorage.setItem(SELECTED_BIKE_KEY, created.id);
+          state.shouldEnsureSelectedPillVisible = true;
         }
         await hydratePhotoUrls();
         persistCurrentStateToIndexedDb();

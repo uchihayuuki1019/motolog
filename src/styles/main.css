@@ -1087,6 +1087,19 @@ button {
   border-radius: 12px;
 }
 
+.summary-ownership-tabs.is-3col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.summary-ownership-tabs.is-3col .summary-ownership-btn {
+  padding: 8px 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .summary-ownership-btn {
   border: none;
   background: transparent;
