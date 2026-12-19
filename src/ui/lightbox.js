@@ -197,6 +197,9 @@ export class PhotoLightbox {
             <button type="button" class="lightbox-date-btn is-save" data-action="save-date">保存</button>
           </div>
         </div>
+        <div class="lightbox-custom-action-row" hidden>
+          <button type="button" class="lightbox-custom-action-btn" data-action="footer-custom"></button>
+        </div>
       </div>
     `;
 
@@ -224,6 +227,17 @@ export class PhotoLightbox {
           e.stopPropagation();
           this._dateEditorOpen = false;
           this._renderToolbarAndCaption();
+          return;
+        }
+        if (action === 'footer-custom' && typeof this.options?.footerAction?.onClick === 'function' && !this._busyAction) {
+          e.stopPropagation();
+          this._busyAction = true;
+          try {
+            await this.options.footerAction.onClick(this.index);
+          } finally {
+            this._busyAction = false;
+            this.refreshToolbar();
+          }
           return;
         }
         if (action === 'save-date' && this.options?.onUpdateDate && !this._busyAction) {
@@ -645,6 +659,19 @@ export class PhotoLightbox {
     const pinBtn = this.el.querySelector('.lightbox-pin-btn');
     const adjustBtn = this.el.querySelector('.lightbox-adjust-btn');
     const delBtn = this.el.querySelector('.lightbox-delete-btn');
+    const customRow = this.el.querySelector('.lightbox-custom-action-row');
+    const customBtn = this.el.querySelector('.lightbox-custom-action-btn');
+
+    if (customRow && customBtn) {
+      const fa = this.options?.footerAction;
+      if (fa && fa.label && typeof fa.onClick === 'function') {
+        customBtn.textContent = String(fa.label);
+        customBtn.classList.toggle('is-danger', Boolean(fa.danger));
+        customRow.hidden = false;
+      } else {
+        customRow.hidden = true;
+      }
+    }
 
     const dynamicCaption =
       typeof this.options?.getCaption === 'function'

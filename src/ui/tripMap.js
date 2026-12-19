@@ -782,40 +782,34 @@ export class TripRouteMapController {
     wrap.className = 'trip-map-popup';
 
     const photos = this._getWaypointPhotoUrls(wp);
-    const buildPhotoCard = (ph, isSingle) => {
-      const box = document.createElement('div');
-      box.className = isSingle ? 'trip-map-popup-photo-wrap is-single' : 'trip-map-popup-photo-wrap';
+    const buildPhotoCard = (ph, photoIdx, isSingle) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = isSingle
+        ? 'trip-map-popup-photo-btn is-single'
+        : 'trip-map-popup-photo-btn';
+      btn.setAttribute('aria-label', `${wp.label || 'スポット'}の写真を拡大表示`);
       const img = document.createElement('img');
       img.className = isSingle ? 'trip-map-popup-img' : 'trip-map-popup-thumb';
       img.src = ph.url;
       img.alt = wp.label || 'スポット写真';
-      box.appendChild(img);
-      if (typeof this.callbacks.onDetachPhoto === 'function') {
-        const detachBtn = document.createElement('button');
-        detachBtn.type = 'button';
-        detachBtn.className = 'trip-map-popup-detach-btn';
-        detachBtn.textContent = '× 解除';
-        detachBtn.setAttribute('aria-label', 'この写真の紐付けを解除して未配置に戻す');
-        detachBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (this.activePopup) {
-            this.activePopup.remove();
-            this.activePopup = null;
-          }
-          this.callbacks.onDetachPhoto(wp, ph.id);
-        });
-        box.appendChild(detachBtn);
-      }
-      return box;
+      img.draggable = false;
+      btn.appendChild(img);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks.onOpenPhoto?.(wp, photoIdx);
+      });
+      return btn;
     };
 
     if (photos.length === 1) {
-      wrap.appendChild(buildPhotoCard(photos[0], true));
+      wrap.appendChild(buildPhotoCard(photos[0], 0, true));
     } else if (photos.length > 1) {
       const strip = document.createElement('div');
       strip.className = 'trip-map-popup-strip';
-      for (const ph of photos.slice(0, 6)) {
-        strip.appendChild(buildPhotoCard(ph, false));
+      for (let i = 0; i < Math.min(photos.length, 6); i += 1) {
+        strip.appendChild(buildPhotoCard(photos[i], i, false));
       }
       wrap.appendChild(strip);
     }

@@ -1042,18 +1042,50 @@ export function normalizeTripRouteData(raw, bike = null) {
       : null;
 
   const map_style = TRIP_MAP_STYLES.includes(src.map_style) ? src.map_style : 'positron';
+  const keepGeo = waypoints.length >= 2 && Boolean(route_geojson);
+  const route_dirty = waypoints.length >= 2 ? Boolean(src.route_dirty) : false;
 
   return {
     id: String(src.id || 'trip-route-meta'),
     entry_type: 'route_meta',
     waypoints,
-    route_geojson,
+    route_geojson: keepGeo ? route_geojson : null,
     route_profile,
     avoid_highways,
-    route_distance_km,
-    route_duration_min,
+    route_distance_km: keepGeo ? route_distance_km : null,
+    route_duration_min: keepGeo ? route_duration_min : null,
     map_style,
+    route_dirty,
   };
+}
+
+/**
+ * ルート編集時に既存の道路沿いルート線（route_geojson）を保持したまま「未計算の変更あり（route_dirty: true）」へ更新する
+ * - 地点数が 2 地点未満になった場合のみ route_geojson をクリア
+ */
+export function markRouteDirtyKeepingGeoJson(currentRoute, patch = {}, { bike = null } = {}) {
+  const base = normalizeTripRouteData(currentRoute, bike);
+  const merged = { ...base, ...patch };
+  const nextWps = Array.isArray(merged.waypoints) ? merged.waypoints : base.waypoints;
+  if (nextWps.length < 2) {
+    return normalizeTripRouteData(
+      {
+        ...merged,
+        route_geojson: null,
+        route_distance_km: null,
+        route_duration_min: null,
+        route_dirty: false,
+      },
+      bike
+    );
+  }
+  return normalizeTripRouteData(
+    {
+      ...merged,
+      route_dirty: true,
+    },
+    bike
+  );
 }
 
 /**
@@ -1062,7 +1094,7 @@ export function normalizeTripRouteData(raw, bike = null) {
 export function addWaypointsToRoute(
   currentRoute,
   incomingWaypoints = [],
-  { insertAt = null, sortByTakenAt = false, bike = null, clearRouteGeojson = true } = {}
+  { insertAt = null, sortByTakenAt = false, bike = null, clearRouteGeojson = false } = {}
 ) {
   const base = normalizeTripRouteData(currentRoute, bike);
   const list = Array.isArray(incomingWaypoints) ? incomingWaypoints : [incomingWaypoints];
@@ -1103,13 +1135,15 @@ export function addWaypointsToRoute(
   }
 
   const reindexed = merged.map((wp, idx) => ({ ...wp, order: idx }));
+  const keepPrevGeo = !clearRouteGeojson && reindexed.length >= 2 && Boolean(base.route_geojson);
   return normalizeTripRouteData(
     {
       ...base,
       waypoints: reindexed,
-      route_geojson: clearRouteGeojson ? null : base.route_geojson,
-      route_distance_km: clearRouteGeojson ? null : base.route_distance_km,
-      route_duration_min: clearRouteGeojson ? null : base.route_duration_min,
+      route_geojson: keepPrevGeo ? base.route_geojson : null,
+      route_distance_km: keepPrevGeo ? base.route_distance_km : null,
+      route_duration_min: keepPrevGeo ? base.route_duration_min : null,
+      route_dirty: reindexed.length >= 2,
     },
     bike
   );

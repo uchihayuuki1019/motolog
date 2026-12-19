@@ -11675,3 +11675,80 @@ input[type="number"] {
   background: var(--theme-ink-on-light, #2563eb);
   pointer-events: none;
 }
+
+/* 閲覧・編集モード分離＆ライトボックス下部解除ボタン＆ポップアップ写真ボタン */
+.trip-map-play-row {
+  display: flex;
+}
+
+.trip-map-list-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.trip-map-edit-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 10px 0 6px;
+  padding: 9px;
+  border-radius: 11px;
+  background: #f8fafc;
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.trip-map-edit-add-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.trip-map-edit-add-row .btn.is-mode-active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.trip-map-popup-photo-btn {
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  display: block;
+  flex-shrink: 0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.trip-map-popup-photo-btn.is-single {
+  width: 100%;
+}
+
+.lightbox-custom-action-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.lightbox-custom-action-row[hidden] {
+  display: none;
+}
+
+.lightbox-custom-action-btn {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 8px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.lightbox-custom-action-btn.is-danger {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(220, 38, 38, 0.28);
+  color: #fee2e2;
+}
