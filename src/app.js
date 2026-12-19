@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=109';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=109';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=110';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=110';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=109';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=109';
+} from './services/offlineStore.js?v=110';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=110';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=109';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=109';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=109';
-import { ModalManager } from './ui/modals.js?v=109';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=109';
+} from './services/supabaseClient.js?v=110';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=110';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=110';
+import { ModalManager } from './ui/modals.js?v=110';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=110';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=109';
+} from './utils/bikeKnowledge.js?v=110';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=109';
+} from './utils/currency.js?v=110';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,9 +83,9 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=109';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=109';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=109';
+} from './utils/fuelCalculator.js?v=110';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=110';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=110';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1082,7 +1082,7 @@ async function runFriendLookup(rawQuery) {
     } else if (res?.reason === 'SELF') {
       state.friendSearchError = '自分自身のユーザーIDは検索できません。';
     } else if (res?.reason === 'INVALID_FORMAT') {
-      state.friendSearchError = 'ユーザーIDは半角英小文字・数字・アンダースコア（3〜20文字）で入力してください。';
+      state.friendSearchError = '3〜20文字の半角英数字・_・.（先頭/末尾の.と連続..は不可）で入力してください。';
     } else if (res?.reason === 'MIGRATION_MISSING') {
       state.friendsOverview = { ...state.friendsOverview, missingMigration: true };
       state.friendSearchError = 'フレンド機能の DB マイグレーションが未適用です。';
@@ -7664,7 +7664,7 @@ function buildFriendsViewHtml() {
         chkText = '✕ 予約語のため使用できません';
       } else if (chk.reason === 'INVALID_LENGTH' || chk.reason === 'INVALID_FORMAT') {
         chkCls = 'is-ng';
-        chkText = '✕ 半角英小文字・数字・_ の3〜20文字で入力してください';
+        chkText = '✕ 3〜20文字の半角英数字・_・.（先頭/末尾の.と連続..は不可）';
       } else if (chk.reason === 'MIGRATION_MISSING') {
         chkCls = 'is-ng';
         chkText = '✕ DB マイグレーション未適用です';
@@ -7691,7 +7691,7 @@ function buildFriendsViewHtml() {
       <div class="friends-card-head">
         <div>
           <h3 class="settings-title">自分のユーザーID</h3>
-          <p class="settings-desc">フレンド検索に使う一意のID（半角英小文字・数字・_ / 3〜20文字）</p>
+          <p class="settings-desc">3〜20文字の半角英数字・_・.（先頭/末尾の.と連続..は不可）</p>
         </div>
         ${
           !state.friendUsernameEditing
@@ -10895,7 +10895,7 @@ function bindMainEvents() {
       } else if (localVal.reason === 'RESERVED') {
         setInlineStatus('is-ng', '✕ 予約語のため使用できません', false);
       } else {
-        setInlineStatus('is-ng', '✕ 半角英小文字・数字・_ の3〜20文字で入力してください', false);
+        setInlineStatus('is-ng', '✕ 3〜20文字の半角英数字・_・.（先頭/末尾の.と連続..は不可）', false);
       }
       return;
     }

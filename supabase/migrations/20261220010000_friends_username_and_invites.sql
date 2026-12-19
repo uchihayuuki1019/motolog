@@ -36,7 +36,10 @@ alter table public.profiles
   drop constraint if exists profiles_username_format_check;
 alter table public.profiles
   add constraint profiles_username_format_check
-  check (username is null or username ~ '^[a-z0-9_]{3,20}$');
+  check (
+    username is null
+    or (char_length(username) between 3 and 20 and username ~ '^[a-z0-9_]+(\.[a-z0-9_]+)*$')
+  );
 
 create unique index if not exists profiles_username_lower_key
   on public.profiles (lower(username))
@@ -181,7 +184,7 @@ begin
   if char_length(v_norm) < 3 or char_length(v_norm) > 20 then
     return jsonb_build_object('ok', false, 'normalized', v_norm, 'reason', 'INVALID_LENGTH');
   end if;
-  if v_norm !~ '^[a-z0-9_]{3,20}$' then
+  if v_norm !~ '^[a-z0-9_]+(\.[a-z0-9_]+)*$' then
     return jsonb_build_object('ok', false, 'normalized', v_norm, 'reason', 'INVALID_FORMAT');
   end if;
   if v_norm = any(v_reserved) then
@@ -348,7 +351,7 @@ begin
   end if;
 
   v_norm := lower(regexp_replace(trim(coalesce(p_username, '')), '^@+', ''));
-  if v_norm = '' or v_norm !~ '^[a-z0-9_]{3,20}$' then
+  if v_norm = '' or char_length(v_norm) < 3 or char_length(v_norm) > 20 or v_norm !~ '^[a-z0-9_]+(\.[a-z0-9_]+)*$' then
     return jsonb_build_object('found', false, 'reason', 'INVALID_FORMAT');
   end if;
 
@@ -422,7 +425,7 @@ begin
   end if;
 
   v_norm := lower(regexp_replace(trim(coalesce(p_username, '')), '^@+', ''));
-  if v_norm = '' or v_norm !~ '^[a-z0-9_]{3,20}$' then
+  if v_norm = '' or char_length(v_norm) < 3 or char_length(v_norm) > 20 or v_norm !~ '^[a-z0-9_]+(\.[a-z0-9_]+)*$' then
     return jsonb_build_object('ok', false, 'code', 'INVALID_FORMAT');
   end if;
 

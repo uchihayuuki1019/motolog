@@ -5,14 +5,14 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=109';
+} from '../utils/bikeKnowledge.js?v=110';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=109';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=110';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -4893,7 +4893,7 @@ export function normalizeAndValidateUsername(raw, { allowReserved = false } = {}
   if (normalized.length < 3 || normalized.length > 20) {
     return { ok: false, normalized, reason: 'INVALID_LENGTH' };
   }
-  if (!/^[a-z0-9_]{3,20}$/.test(normalized)) {
+  if (!/^[a-z0-9_]+(\.[a-z0-9_]+)*$/.test(normalized)) {
     return { ok: false, normalized, reason: 'INVALID_FORMAT' };
   }
   if (!allowReserved && RESERVED_USERNAMES.has(normalized)) {
