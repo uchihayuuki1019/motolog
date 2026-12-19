@@ -303,7 +303,7 @@ export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
     }
   }
 
-  // !3d<lat>!4d<lng> が実際のピン座標（/@ はカメラ中心のため !3d!4d を最優先）
+  // !3d<lat>!4d<lng> が実際のピン座標（/@ はカメラ中心のため、ピン実座標・?q=lat,lng・検証済み resolvedPlace を優先）
   let spotCoord = null;
   const pin3d4d = fullUrl.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
   if (pin3d4d) {
@@ -314,16 +314,6 @@ export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
     }
   }
   if (!spotCoord) {
-    const atMatch = fullUrl.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
-    if (atMatch) {
-      const lat = Number(atMatch[1]);
-      const lng = Number(atMatch[2]);
-      if (isValidCoordPair(lat, lng)) {
-        spotCoord = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
-      }
-    }
-  }
-  if (!spotCoord) {
     const qParam = searchParams.get('q') || searchParams.get('query') || searchParams.get('ll') || '';
     const qCoord = parseCoordString(qParam);
     if (qCoord) {
@@ -331,25 +321,7 @@ export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
     }
   }
 
-  if (spotCoord) {
-    return {
-      ok: true,
-      kind: 'place',
-      waypoints: [
-        {
-          lat: spotCoord.lat,
-          lng: spotCoord.lng,
-          label: placeLabel || 'Googleマップ地点',
-          kind: 'spot',
-          source: 'gmaps_place',
-        },
-      ],
-      unplacedLabels: [],
-      resolvedUrl: fullUrl,
-    };
-  }
-
-  // 2-b. 展開先が ?q=<住所+施設名>&ftid=... 等で URL 自体に座標が無い場合、resolve-maps-url が補完した resolvedPlace を使用
+  // ピン実座標が無い場合、resolve-maps-url が整合検証済みで補完した resolvedPlace をカメラ中心 @ より優先
   if (!spotCoord && resolvedPlace && typeof resolvedPlace === 'object') {
     const pLat = Number(resolvedPlace.lat);
     const pLng = Number(resolvedPlace.lng);
@@ -371,6 +343,38 @@ export function parseGoogleMapsUrl(rawUrl, resolvedPlace = null) {
         resolvedUrl: fullUrl,
       };
     }
+  }
+
+  // @lat,lng はカメラ中心のため、ズーム指定が極端に広域（10z以下）な場合は誤座標リスクを避けて採用しない
+  if (!spotCoord) {
+    const atMatch = fullUrl.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?)z)?/);
+    if (atMatch) {
+      const lat = Number(atMatch[1]);
+      const lng = Number(atMatch[2]);
+      const zoomVal = atMatch[3] != null ? Number(atMatch[3]) : null;
+      const isTooBroadZoom = zoomVal != null && Number.isFinite(zoomVal) && zoomVal <= 10;
+      if (isValidCoordPair(lat, lng) && !isTooBroadZoom) {
+        spotCoord = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+      }
+    }
+  }
+
+  if (spotCoord) {
+    return {
+      ok: true,
+      kind: 'place',
+      waypoints: [
+        {
+          lat: spotCoord.lat,
+          lng: spotCoord.lng,
+          label: placeLabel || 'Googleマップ地点',
+          kind: 'spot',
+          source: 'gmaps_place',
+        },
+      ],
+      unplacedLabels: [],
+      resolvedUrl: fullUrl,
+    };
   }
 
   // 3. 非対応形式（cid のみ / place_id のみ等）

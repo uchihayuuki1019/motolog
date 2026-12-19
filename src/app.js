@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=106';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=106';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=107';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=107';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=106';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=106';
+} from './services/offlineStore.js?v=107';
+import { MotoRepository, loadCachedSettings } from './services/repository.js?v=107';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=106';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=106';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=106';
-import { ModalManager } from './ui/modals.js?v=106';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=106';
+} from './services/supabaseClient.js?v=107';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=107';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=107';
+import { ModalManager } from './ui/modals.js?v=107';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=107';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=106';
+} from './utils/bikeKnowledge.js?v=107';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=106';
+} from './utils/currency.js?v=107';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,15 +83,24 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=106';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=106';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=106';
+} from './utils/fuelCalculator.js?v=107';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=107';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=107';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
 const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
 const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
 const GARAGE_DEFAULT_TAB_KEY = 'motolog_garage_default_tab_v1';
+const TRIP_MAP_SHOW_NUMBERS_KEY = 'motolog_trip_map_show_numbers_v1';
+
+function loadTripMapShowNumbers() {
+  try {
+    return localStorage.getItem(TRIP_MAP_SHOW_NUMBERS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 function loadGarageDefaultTab() {
   try {
@@ -209,6 +218,7 @@ const state = {
   tripMapEditMode: false,
   tripMapComputingRoute: false,
   tripMapFullscreenOpen: false,
+  tripMapShowNumbers: loadTripMapShowNumbers(),
   tripMapInsertViaContext: null, // { insertAt, prevWp, nextWp } | null
   tripMapAutoStartTrace: false,
   tripCostSubTab: 'summary', // 'summary' | 'records' | 'split'
@@ -6233,6 +6243,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
   const isPaused = Boolean(state.tripMapTracePaused);
   const isEditMode = !isPlaying && Boolean(state.tripMapEditMode);
   const isFullscreenOpen = Boolean(state.tripMapFullscreenOpen);
+  const showMapNumbers = state.tripMapShowNumbers !== false;
   const tapMode = state.tripMapTapMode;
   const assignPhoto = state.tripMapAssignPhoto;
   const insertViaCtx = state.tripMapInsertViaContext;
@@ -6535,6 +6546,9 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               ${stylePillsHtml}
             </div>
             <div class="trip-map-fs-header-actions">
+              <button type="button" class="trip-map-num-toggle-btn ${showMapNumbers ? 'is-active' : ''}" data-trip-map-toggle-numbers aria-pressed="${showMapNumbers ? 'true' : 'false'}" title="ルート地点の番号表示を切替">
+                ${showMapNumbers ? '番号 ON' : '番号 OFF'}
+              </button>
               <button type="button" class="trip-map-fit-btn" data-trip-map-fs-fit ${waypoints.length === 0 ? 'disabled' : ''}>全体表示</button>
               <button type="button" class="trip-map-fs-close-btn" data-trip-map-close-fullscreen aria-label="閉じる">✕ 閉じる</button>
             </div>
@@ -6544,7 +6558,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
         }
 
         <div class="trip-map-fs-stage">
-          <div id="trip-route-map-fullscreen-canvas" class="trip-map-canvas" aria-label="拡大ルートマップ"></div>
+          <div id="trip-route-map-fullscreen-canvas" class="trip-map-canvas ${showMapNumbers ? '' : 'is-numbers-hidden'}" aria-label="拡大ルートマップ"></div>
           <div id="trip-map-fs-loading" class="trip-map-overlay-state">地図を読み込み中...</div>
           <div id="trip-map-fs-fallback" class="trip-map-overlay-state is-error" hidden>
             <div class="trip-map-fallback-msg" id="trip-map-fs-fallback-msg">地図を読み込めませんでした。</div>
@@ -6600,7 +6614,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
         </div>
 
         <div class="trip-map-stage is-inline-static">
-          <div id="trip-route-map-canvas" class="trip-map-canvas is-static-pan-y" aria-label="旅ルート全体マップ"></div>
+          <div id="trip-route-map-canvas" class="trip-map-canvas is-static-pan-y ${showMapNumbers ? '' : 'is-numbers-hidden'}" aria-label="旅ルート全体マップ"></div>
           <div id="trip-map-loading" class="trip-map-overlay-state">地図を読み込み中...</div>
           <div id="trip-map-fallback" class="trip-map-overlay-state is-error" hidden>
             <div class="trip-map-fallback-msg" id="trip-map-fallback-msg">地図を読み込めませんでした。</div>
@@ -8438,6 +8452,23 @@ function bindMainEvents() {
   });
   appRoot.querySelector('[data-trip-map-fs-fit]')?.addEventListener('click', () => {
     tripMapModalController.fitToRoute();
+  });
+  appRoot.querySelector('[data-trip-map-toggle-numbers]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    state.tripMapShowNumbers = !(state.tripMapShowNumbers !== false);
+    try {
+      localStorage.setItem(TRIP_MAP_SHOW_NUMBERS_KEY, state.tripMapShowNumbers ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    const hideNumbers = !state.tripMapShowNumbers;
+    document.getElementById('trip-route-map-fullscreen-canvas')?.classList.toggle('is-numbers-hidden', hideNumbers);
+    document.getElementById('trip-route-map-canvas')?.classList.toggle('is-numbers-hidden', hideNumbers);
+    if (btn) {
+      btn.classList.toggle('is-active', state.tripMapShowNumbers);
+      btn.setAttribute('aria-pressed', state.tripMapShowNumbers ? 'true' : 'false');
+      btn.textContent = state.tripMapShowNumbers ? '番号 ON' : '番号 OFF';
+    }
   });
   document.getElementById('trip-map-retry-btn')?.addEventListener('click', () => {
     const mapEl = document.getElementById('trip-route-map-canvas');
