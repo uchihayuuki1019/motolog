@@ -11894,3 +11894,208 @@ input[type="number"] {
 .trip-map-wp-list.is-no-transition .trip-map-wp-card {
   transition: none !important;
 }
+
+
+/* ============================================================================
+   フレンド機能・ユーザーID・直接招待（スマホ幅 375px 最適化）
+   ============================================================================ */
+.friends-entry-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.friends-entry-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.friends-entry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.friends-entry-arrow {
+  font-size: 22px;
+  line-height: 1;
+  color: var(--text-muted, #94a3b8);
+  flex-shrink: 0;
+}
+
+.friends-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.friends-count-pill.is-alert {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.friends-subview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.friends-subview-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text, #0f172a);
+}
+
+.friends-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.friend-id-display-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.friend-id-value {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--text, #0f172a);
+  word-break: break-all;
+}
+
+.friend-id-copy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.friend-id-unset-hint {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-sub, #475569);
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.friend-id-status {
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 4px;
+  min-height: 18px;
+}
+
+.friend-id-status.is-checking {
+  color: #64748b;
+}
+
+.friend-id-status.is-ok {
+  color: #15803d;
+}
+
+.friend-id-status.is-ng {
+  color: #dc2626;
+}
+
+.friend-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.friend-search-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.friend-search-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.friends-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+}
+
+.friend-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.friend-invite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #f8fafc;
+}
+
+.friend-invite-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.friend-invite-target {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text, #0f172a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.friend-invite-meta {
+  font-size: 12px;
+  color: var(--text-sub, #475569);
+}

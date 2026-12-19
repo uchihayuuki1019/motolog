@@ -5,14 +5,14 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=108';
+} from '../utils/bikeKnowledge.js?v=109';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=108';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=109';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -4443,7 +4443,7 @@ export class MotoRepository {
       }
     );
 
-    // 車両・給油・整備・旅・共有メンバー・プロフィールは RLS により安全に配信される
+    // 車両・給油・整備・旅・共有メンバー・プロフィール・フレンド・招待は RLS により安全に配信される
     const sharedTables = [
       'bikes',
       'fuel_logs',
@@ -4452,6 +4452,8 @@ export class MotoRepository {
       'bike_members',
       'trip_members',
       'profiles',
+      'friendships',
+      'invitations',
     ];
     for (const table of sharedTables) {
       channel.on(
@@ -4508,7 +4510,567 @@ export class MotoRepository {
   resetDemoData() {
     const fresh = createInitialDemoData();
     writeDemoDb(fresh);
+    try {
+      localStorage.removeItem(DEMO_FRIENDS_STORE_KEY);
+    } catch {
+      // ignore
+    }
     this._notifyDemoBroadcast('*');
     return fresh;
   }
+
+  // ===== ユーザーID（username）・フレンド・直接招待 RPC =====
+
+  _isMissingFriendRpcError(err) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || err?.details || '');
+    return (
+      code === '42883' ||
+      code === 'PGRST202' ||
+      code === '42P01' ||
+      /Could not find the function|does not exist|schema cache/i.test(msg)
+    );
+  }
+
+  async listFriendsOverview() {
+    if (this.mode !== 'supabase') {
+      if (typeof window !== 'undefined' && window.__MOTOLOG_FORCE_FRIENDS_MIGRATION_MISSING__) {
+        return createEmptyFriendsOverview(true);
+      }
+      return buildDemoFriendsOverview(readDemoFriendsStore(), readDemoDb());
+    }
+    const client = await getSupabaseClient();
+    if (!client) return createEmptyFriendsOverview(false);
+    const { data, error } = await client.rpc('list_friends_overview');
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return createEmptyFriendsOverview(true);
+      }
+      throw error;
+    }
+    return normalizeFriendsOverviewResponse(data);
+  }
+
+  async checkUsernameAvailable(username) {
+    const localVal = normalizeAndValidateUsername(username);
+    if (!localVal.ok) {
+      return { available: false, normalized: localVal.normalized, reason: localVal.reason };
+    }
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      if (store.my_username && store.my_username.toLowerCase() === localVal.normalized) {
+        return { available: true, normalized: localVal.normalized, reason: 'CURRENT_OWN' };
+      }
+      const taken = store.directory.some(
+        (u) => u.username && u.username.toLowerCase() === localVal.normalized
+      );
+      return {
+        available: !taken,
+        normalized: localVal.normalized,
+        reason: taken ? 'USERNAME_TAKEN' : 'AVAILABLE',
+      };
+    }
+    const client = await getSupabaseClient();
+    if (!client) {
+      return { available: false, normalized: localVal.normalized, reason: 'OFFLINE' };
+    }
+    const { data, error } = await client.rpc('check_username_available', {
+      p_username: localVal.normalized,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { available: false, normalized: localVal.normalized, reason: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { available: false, normalized: localVal.normalized, reason: 'UNKNOWN' };
+  }
+
+  async setMyUsername(username) {
+    const localVal = normalizeAndValidateUsername(username);
+    if (!localVal.ok) {
+      return { ok: false, code: localVal.reason, normalized: localVal.normalized };
+    }
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      if (store.my_username && store.my_username.toLowerCase() === localVal.normalized) {
+        return { ok: true, username: localVal.normalized, unchanged: true };
+      }
+      const taken = store.directory.some(
+        (u) => u.username && u.username.toLowerCase() === localVal.normalized
+      );
+      if (taken) {
+        return { ok: false, code: 'USERNAME_TAKEN', normalized: localVal.normalized };
+      }
+      store.my_username = localVal.normalized;
+      writeDemoFriendsStore(store);
+      this._notifyDemoBroadcast('profiles');
+      return { ok: true, username: localVal.normalized, unchanged: false };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('set_my_username', {
+      p_username: localVal.normalized,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  async lookupFriendByUsername(username) {
+    const localVal = normalizeAndValidateUsername(username, { allowReserved: true });
+    if (!localVal.ok) {
+      return { found: false, reason: 'INVALID_FORMAT' };
+    }
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      if (store.my_username && store.my_username.toLowerCase() === localVal.normalized) {
+        return { found: false, reason: 'SELF' };
+      }
+      const target = store.directory.find(
+        (u) => u.username && u.username.toLowerCase() === localVal.normalized
+      );
+      if (!target) return { found: false, reason: 'NOT_FOUND' };
+      const fs = store.friendships.find((f) => f.other_id === target.id && (f.status === 'accepted' || f.status === 'pending'));
+      let rel = 'none';
+      if (fs?.status === 'accepted') rel = 'accepted';
+      else if (fs?.status === 'pending') rel = fs.direction === 'outgoing' ? 'pending_outgoing' : 'pending_incoming';
+      return {
+        found: true,
+        user: {
+          id: target.id,
+          display_name: target.display_name,
+          avatar_url: target.avatar_url || '',
+          username: target.username,
+        },
+        relation_status: rel,
+        friendship_id: fs ? fs.id : null,
+      };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { found: false, reason: 'OFFLINE' };
+    const { data, error } = await client.rpc('lookup_friend_by_username', {
+      p_username: localVal.normalized,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { found: false, reason: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { found: false, reason: 'NOT_FOUND' };
+  }
+
+  async sendFriendRequest(username) {
+    const localVal = normalizeAndValidateUsername(username, { allowReserved: true });
+    if (!localVal.ok) {
+      return { ok: false, code: 'INVALID_FORMAT' };
+    }
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      if (store.my_username && store.my_username.toLowerCase() === localVal.normalized) {
+        return { ok: false, code: 'SELF' };
+      }
+      const target = store.directory.find(
+        (u) => u.username && u.username.toLowerCase() === localVal.normalized
+      );
+      if (!target) return { ok: false, code: 'NOT_FOUND' };
+      const existing = store.friendships.find((f) => f.other_id === target.id);
+      if (existing) {
+        if (existing.status === 'accepted') {
+          return { ok: true, status: 'already_friends', friendship_id: existing.id };
+        }
+        if (existing.status === 'pending') {
+          return {
+            ok: true,
+            status: existing.direction === 'outgoing' ? 'already_sent' : 'incoming_pending',
+            friendship_id: existing.id,
+          };
+        }
+        existing.status = 'pending';
+        existing.direction = 'outgoing';
+        existing.created_at = new Date().toISOString();
+        existing.responded_at = null;
+        writeDemoFriendsStore(store);
+        return { ok: true, status: 'requested', friendship_id: existing.id };
+      }
+      const id = `demo-fs-${Date.now()}`;
+      store.friendships.push({
+        id,
+        other_id: target.id,
+        status: 'pending',
+        direction: 'outgoing',
+        created_at: new Date().toISOString(),
+        responded_at: null,
+      });
+      writeDemoFriendsStore(store);
+      return { ok: true, status: 'requested', friendship_id: id };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('send_friend_request', {
+      p_username: localVal.normalized,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  async respondFriendRequest(friendshipId, action) {
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      const fs = store.friendships.find((f) => f.id === friendshipId);
+      if (!fs || fs.status !== 'pending') return { ok: false, code: 'NOT_FOUND' };
+      if (action === 'cancel' && fs.direction !== 'outgoing') return { ok: false, code: 'FORBIDDEN' };
+      if ((action === 'accept' || action === 'decline') && fs.direction !== 'incoming') {
+        return { ok: false, code: 'FORBIDDEN' };
+      }
+      fs.status = action === 'accept' ? 'accepted' : action === 'decline' ? 'declined' : 'cancelled';
+      fs.responded_at = new Date().toISOString();
+      writeDemoFriendsStore(store);
+      return { ok: true, status: fs.status, friendship_id: fs.id };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('respond_friend_request', {
+      p_friendship_id: friendshipId,
+      p_action: action,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  async removeFriend(friendId) {
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      const fs = store.friendships.find((f) => f.other_id === friendId && f.status === 'accepted');
+      if (!fs) return { ok: false, code: 'NOT_FRIENDS' };
+      fs.status = 'cancelled';
+      fs.responded_at = new Date().toISOString();
+      writeDemoFriendsStore(store);
+      return { ok: true, status: 'removed', friendship_id: fs.id };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('remove_friend', {
+      p_friend_id: friendId,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  async sendDirectInvitation(kind, targetId, inviteeId, role = 'editor') {
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      const db = readDemoDb();
+      const isFriend = store.friendships.some((f) => f.other_id === inviteeId && f.status === 'accepted');
+      if (!isFriend) return { ok: false, code: 'NOT_FRIENDS' };
+      const existing = store.invitations.find(
+        (inv) =>
+          inv.kind === kind &&
+          String(inv.target_id) === String(targetId) &&
+          String(inv.invitee_id) === String(inviteeId) &&
+          inv.status === 'pending'
+      );
+      if (existing) {
+        return { ok: true, status: 'already_invited', invitation_id: existing.id };
+      }
+      const targetLabel =
+        kind === 'bike'
+          ? db.bikes.find((b) => String(b.id) === String(targetId))?.name || '車両'
+          : (db.trip_logs || []).find((t) => String(t.id) === String(targetId))?.title || '旅の記録';
+      const id = `demo-inv-${Date.now()}`;
+      store.invitations.push({
+        id,
+        kind,
+        target_id: targetId,
+        target_label: targetLabel,
+        role,
+        direction: 'outgoing',
+        inviter_id: 'demo-user',
+        invitee_id: inviteeId,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      });
+      writeDemoFriendsStore(store);
+      return { ok: true, status: 'invited', invitation_id: id, target_label: targetLabel };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('send_direct_invitation', {
+      p_kind: kind,
+      p_target_id: targetId,
+      p_invitee_id: inviteeId,
+      p_role: role,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  async respondDirectInvitation(invitationId, action) {
+    if (this.mode !== 'supabase') {
+      const store = readDemoFriendsStore();
+      const inv = store.invitations.find((x) => x.id === invitationId);
+      if (!inv || inv.status !== 'pending') return { ok: false, code: 'NOT_FOUND' };
+      if (action === 'cancel' && inv.direction !== 'outgoing') return { ok: false, code: 'FORBIDDEN' };
+      if ((action === 'accept' || action === 'decline') && inv.direction !== 'incoming') {
+        return { ok: false, code: 'FORBIDDEN' };
+      }
+      inv.status = action === 'accept' ? 'accepted' : action === 'decline' ? 'declined' : 'cancelled';
+      inv.responded_at = new Date().toISOString();
+      writeDemoFriendsStore(store);
+      return {
+        ok: true,
+        status: inv.status,
+        kind: inv.kind,
+        target_id: inv.target_id,
+        target_label: inv.target_label,
+        invitation_id: inv.id,
+      };
+    }
+    const client = await getSupabaseClient();
+    if (!client) return { ok: false, code: 'OFFLINE' };
+    const { data, error } = await client.rpc('respond_direct_invitation', {
+      p_invitation_id: invitationId,
+      p_action: action,
+    });
+    if (error) {
+      if (this._isMissingFriendRpcError(error)) {
+        return { ok: false, code: 'MIGRATION_MISSING' };
+      }
+      throw error;
+    }
+    return data || { ok: false, code: 'UNKNOWN' };
+  }
+}
+
+export const RESERVED_USERNAMES = new Set([
+  'admin',
+  'administrator',
+  'motolog',
+  'official',
+  'support',
+  'system',
+  'root',
+  'help',
+  'null',
+  'undefined',
+  'me',
+  'api',
+  'settings',
+  'friends',
+]);
+
+export function normalizeAndValidateUsername(raw, { allowReserved = false } = {}) {
+  const normalized = String(raw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  if (!normalized) return { ok: false, normalized: '', reason: 'EMPTY' };
+  if (normalized.length < 3 || normalized.length > 20) {
+    return { ok: false, normalized, reason: 'INVALID_LENGTH' };
+  }
+  if (!/^[a-z0-9_]{3,20}$/.test(normalized)) {
+    return { ok: false, normalized, reason: 'INVALID_FORMAT' };
+  }
+  if (!allowReserved && RESERVED_USERNAMES.has(normalized)) {
+    return { ok: false, normalized, reason: 'RESERVED' };
+  }
+  return { ok: true, normalized, reason: 'OK' };
+}
+
+function createEmptyFriendsOverview(missingMigration = false) {
+  return {
+    missingMigration: Boolean(missingMigration),
+    my_username: null,
+    friends: [],
+    incoming_requests: [],
+    outgoing_requests: [],
+    incoming_invites: [],
+    outgoing_invites: [],
+    pending_count: 0,
+  };
+}
+
+function normalizeFriendsOverviewResponse(data) {
+  const src = data && typeof data === 'object' ? data : {};
+  const incomingRequests = Array.isArray(src.incoming_requests) ? src.incoming_requests : [];
+  const incomingInvites = Array.isArray(src.incoming_invites) ? src.incoming_invites : [];
+  return {
+    missingMigration: false,
+    my_username: src.my_username || null,
+    friends: Array.isArray(src.friends) ? src.friends : [],
+    incoming_requests: incomingRequests,
+    outgoing_requests: Array.isArray(src.outgoing_requests) ? src.outgoing_requests : [],
+    incoming_invites: incomingInvites,
+    outgoing_invites: Array.isArray(src.outgoing_invites) ? src.outgoing_invites : [],
+    pending_count: Number.isFinite(Number(src.pending_count))
+      ? Number(src.pending_count)
+      : incomingRequests.length + incomingInvites.length,
+  };
+}
+
+const DEMO_FRIENDS_STORE_KEY = 'motolog_demo_friends_store_v1';
+
+function createInitialDemoFriendsStore() {
+  return {
+    my_username: null,
+    directory: [
+      {
+        id: 'demo-friend-auto-1',
+        display_name: '相棒ライダー（車両共有）',
+        avatar_url: '',
+        username: null, // 自動フレンド化（ID未設定）の模擬ユーザー
+        shared_bike_count: 1,
+        shared_trip_count: 1,
+      },
+      {
+        id: 'demo-friend-kenji',
+        display_name: 'ケンジ',
+        avatar_url: '',
+        username: 'kenji_r1',
+        shared_bike_count: 0,
+        shared_trip_count: 0,
+      },
+      {
+        id: 'demo-friend-hana',
+        display_name: 'ハナ',
+        avatar_url: '',
+        username: 'hana_cb400',
+        shared_bike_count: 0,
+        shared_trip_count: 0,
+      },
+    ],
+    friendships: [
+      {
+        id: 'demo-fs-auto-1',
+        other_id: 'demo-friend-auto-1',
+        status: 'accepted',
+        direction: 'auto',
+        created_at: '2026-12-01T00:00:00Z',
+        responded_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'demo-fs-in-1',
+        other_id: 'demo-friend-hana',
+        status: 'pending',
+        direction: 'incoming',
+        created_at: '2026-12-19T08:00:00Z',
+        responded_at: null,
+      },
+    ],
+    invitations: [
+      {
+        id: 'demo-inv-in-1',
+        kind: 'trip',
+        target_id: 'demo-trip-external-1',
+        target_label: '箱根ターンパイク早朝ツーリング',
+        role: 'editor',
+        direction: 'incoming',
+        inviter_id: 'demo-friend-auto-1',
+        invitee_id: 'demo-user',
+        status: 'pending',
+        created_at: '2026-12-19T10:00:00Z',
+      },
+    ],
+  };
+}
+
+function readDemoFriendsStore() {
+  try {
+    const raw = localStorage.getItem(DEMO_FRIENDS_STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.directory) && Array.isArray(parsed.friendships)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const init = createInitialDemoFriendsStore();
+  writeDemoFriendsStore(init);
+  return init;
+}
+
+function writeDemoFriendsStore(store) {
+  try {
+    localStorage.setItem(DEMO_FRIENDS_STORE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore
+  }
+}
+
+function buildDemoFriendsOverview(store) {
+  const byId = new Map((store.directory || []).map((u) => [u.id, u]));
+  const toUser = (uid) => {
+    const u = byId.get(uid);
+    return {
+      id: uid,
+      display_name: u?.display_name || 'ユーザー',
+      avatar_url: u?.avatar_url || '',
+      username: u?.username ?? null,
+    };
+  };
+  const friends = (store.friendships || [])
+    .filter((f) => f.status === 'accepted')
+    .map((f) => {
+      const u = byId.get(f.other_id);
+      return {
+        friendship_id: f.id,
+        id: f.other_id,
+        display_name: u?.display_name || 'ユーザー',
+        avatar_url: u?.avatar_url || '',
+        username: u?.username ?? null,
+        since: f.responded_at,
+        shared_bike_count: Number(u?.shared_bike_count || 0),
+        shared_trip_count: Number(u?.shared_trip_count || 0),
+      };
+    });
+  const incoming_requests = (store.friendships || [])
+    .filter((f) => f.status === 'pending' && f.direction === 'incoming')
+    .map((f) => ({ friendship_id: f.id, created_at: f.created_at, user: toUser(f.other_id) }));
+  const outgoing_requests = (store.friendships || [])
+    .filter((f) => f.status === 'pending' && f.direction === 'outgoing')
+    .map((f) => ({ friendship_id: f.id, created_at: f.created_at, user: toUser(f.other_id) }));
+  const incoming_invites = (store.invitations || [])
+    .filter((inv) => inv.status === 'pending' && inv.direction === 'incoming')
+    .map((inv) => ({ ...inv, inviter: toUser(inv.inviter_id) }));
+  const outgoing_invites = (store.invitations || [])
+    .filter((inv) => inv.status === 'pending' && inv.direction === 'outgoing')
+    .map((inv) => ({ ...inv, invitee: toUser(inv.invitee_id) }));
+
+  return {
+    missingMigration: false,
+    my_username: store.my_username || null,
+    friends,
+    incoming_requests,
+    outgoing_requests,
+    incoming_invites,
+    outgoing_invites,
+    pending_count: incoming_requests.length + incoming_invites.length,
+  };
 }

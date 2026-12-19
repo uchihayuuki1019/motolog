@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=108';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=108';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=109';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=109';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=108';
-import { MotoRepository, loadCachedSettings } from './services/repository.js?v=108';
+} from './services/offlineStore.js?v=109';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=109';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=108';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=108';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=108';
-import { ModalManager } from './ui/modals.js?v=108';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=108';
+} from './services/supabaseClient.js?v=109';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=109';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=109';
+import { ModalManager } from './ui/modals.js?v=109';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=109';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=108';
+} from './utils/bikeKnowledge.js?v=109';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=108';
+} from './utils/currency.js?v=109';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,9 +83,9 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=108';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=108';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=108';
+} from './utils/fuelCalculator.js?v=109';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=109';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=109';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -93,6 +93,25 @@ const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
 const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
 const GARAGE_DEFAULT_TAB_KEY = 'motolog_garage_default_tab_v1';
 const TRIP_MAP_SHOW_NUMBERS_KEY = 'motolog_trip_map_show_numbers_v1';
+const PENDING_FRIEND_LOOKUP_KEY = 'motolog_pending_friend_lookup_v1';
+
+// ?friend=username 招待リンクを初期起動時に記憶し、URL からクリーンアップ（認証後へ自動引き継ぎ）
+(function captureInitialFriendLinkParam() {
+  try {
+    const u = new URL(window.location.href);
+    const friendParam = u.searchParams.get('friend');
+    if (friendParam && friendParam.trim()) {
+      const cleaned = friendParam.trim().replace(/^@+/, '');
+      if (cleaned) {
+        sessionStorage.setItem(PENDING_FRIEND_LOOKUP_KEY, cleaned);
+      }
+      u.searchParams.delete('friend');
+      window.history.replaceState({}, document.title, u.pathname + u.search + u.hash);
+    }
+  } catch {
+    // ignore
+  }
+})();
 
 function loadTripMapShowNumbers() {
   try {
@@ -240,6 +259,27 @@ const state = {
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
   settingsSharingOpen: false,
+  settingsSubView: 'main', // 'main' | 'friends'
+  friendsOverview: {
+    missingMigration: false,
+    my_username: null,
+    friends: [],
+    incoming_requests: [],
+    outgoing_requests: [],
+    incoming_invites: [],
+    outgoing_invites: [],
+    pending_count: 0,
+  },
+  friendsLoaded: false,
+  friendUsernameEditing: false,
+  friendUsernameDraft: '',
+  friendUsernameCheck: { state: 'idle', available: false, reason: '', normalized: '' },
+  friendUsernameSaving: false,
+  friendUsernameError: '',
+  friendSearchQuery: '',
+  friendSearchBusy: false,
+  friendSearchResult: null,
+  friendSearchError: '',
   vehiclePillStyle: loadVehiclePillStyle(),
   justActivatedPillKey: null,
   settingsPreviewActiveId: 'ninja_h2',
@@ -987,6 +1027,76 @@ async function flushPendingOfflineQueue({ silent = false, announceSynced = false
   }
 }
 
+let friendUsernameCheckTimer = null;
+
+async function refreshFriendsOverview({ silent = true, rerender = false } = {}) {
+  try {
+    const overview = await repo.listFriendsOverview();
+    state.friendsOverview = overview;
+    state.friendsLoaded = true;
+    if (rerender) render();
+    return overview;
+  } catch (err) {
+    if (!silent) {
+      showToast(`フレンド情報の取得に失敗しました: ${err?.message || err}`, 'error');
+    }
+    return state.friendsOverview;
+  }
+}
+
+async function consumePendingFriendLinkIfAny() {
+  let pending = '';
+  try {
+    pending = sessionStorage.getItem(PENDING_FRIEND_LOOKUP_KEY) || '';
+    if (pending) sessionStorage.removeItem(PENDING_FRIEND_LOOKUP_KEY);
+  } catch {
+    return;
+  }
+  if (!pending) return;
+  state.activeNav = 'settings';
+  state.settingsSubView = 'friends';
+  state.friendSearchQuery = pending;
+  state.friendSearchResult = null;
+  state.friendSearchError = '';
+  render();
+  await runFriendLookup(pending);
+}
+
+async function runFriendLookup(rawQuery) {
+  const q = String(rawQuery || '').trim();
+  state.friendSearchQuery = q;
+  state.friendSearchError = '';
+  state.friendSearchResult = null;
+  if (!q) {
+    state.friendSearchError = '検索したい相手のユーザーIDを入力してください。';
+    render();
+    return;
+  }
+  state.friendSearchBusy = true;
+  render();
+  try {
+    const res = await repo.lookupFriendByUsername(q);
+    state.friendSearchBusy = false;
+    if (res?.found && res?.user) {
+      state.friendSearchResult = res;
+    } else if (res?.reason === 'SELF') {
+      state.friendSearchError = '自分自身のユーザーIDは検索できません。';
+    } else if (res?.reason === 'INVALID_FORMAT') {
+      state.friendSearchError = 'ユーザーIDは半角英小文字・数字・アンダースコア（3〜20文字）で入力してください。';
+    } else if (res?.reason === 'MIGRATION_MISSING') {
+      state.friendsOverview = { ...state.friendsOverview, missingMigration: true };
+      state.friendSearchError = 'フレンド機能の DB マイグレーションが未適用です。';
+    } else {
+      state.friendSearchError = '該当するユーザーが見つかりませんでした（完全一致で検索します）。';
+    }
+    render();
+  } catch (err) {
+    state.friendSearchBusy = false;
+    state.friendSearchError = `検索に失敗しました: ${err?.message || err}`;
+    render();
+  }
+}
+
 async function refreshAllData({
   silent = false,
   verifySession = false,
@@ -996,8 +1106,10 @@ async function refreshAllData({
   if (state.mode === 'demo') {
     const data = await repo.loadAllData();
     applyLoadedDataToState(data);
+    await refreshFriendsOverview({ silent: true });
     await hydratePhotoUrls();
     render();
+    await consumePendingFriendLinkIfAny();
     return;
   }
 
@@ -1060,8 +1172,10 @@ async function refreshAllData({
       const data = await repo.loadAllData();
       applyLoadedDataToState(data);
       persistCurrentStateToIndexedDb({ immediate: true });
+      await refreshFriendsOverview({ silent: true });
       await hydratePhotoUrls();
       render();
+      await consumePendingFriendLinkIfAny();
 
       // 3. Realtime 購読がまだ無ければ接続
       if (ensureRealtime || !repo.realtimeChannel) {
@@ -1217,6 +1331,11 @@ async function handleRealtimeEvent(evt) {
     !state.tripLogs.some((t) => String(t.id) === String(newRecord.trip_id))
   ) {
     refreshAllData({ silent: true }).catch(() => {});
+  }
+
+  if (table === 'friendships' || table === 'invitations') {
+    refreshFriendsOverview({ silent: true, rerender: true }).catch(() => {});
+    return;
   }
 
   persistCurrentStateToIndexedDb();
@@ -1741,7 +1860,17 @@ function renderMainApp() {
         <span>車両管理</span>
       </button>
       <button type="button" class="nav-item ${state.activeNav === 'settings' ? 'is-active' : ''}" data-nav="settings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          ${
+            (() => {
+              const pendingFriendsCnt = Number(state.friendsOverview?.pending_count || 0);
+              return pendingFriendsCnt > 0
+                ? `<span class="nav-badge-dot" aria-label="未処理のフレンド申請・招待が${pendingFriendsCnt}件あります">${pendingFriendsCnt > 9 ? '9+' : pendingFriendsCnt}</span>`
+                : '';
+            })()
+          }
+        </span>
         <span>設定</span>
       </button>
     </nav>
@@ -7496,7 +7625,341 @@ function getEffectiveRateEditPair(homeCurrencies = ['JPY']) {
 // ============================================================================
 // 4. 設定画面（生活拠点通貨・汎用為替レート設定[デフォルト折りたたみ]・同期管理）
 // ============================================================================
+function buildFriendMiniAvatarHtml(user) {
+  const displayName = user?.display_name || (user?.username ? `@${user.username}` : 'ユーザー');
+  const avatarUrl = user?.avatar_url ? getResolvedPhotoUrl(user.avatar_url) || user.avatar_url : '';
+  const initial = (displayName.slice(0, 1) || '?').toUpperCase();
+  if (avatarUrl) {
+    return `<span class="user-avatar is-sm"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}" /></span>`;
+  }
+  return `<span class="user-avatar is-sm is-placeholder" aria-hidden="true">${escapeHtml(initial)}</span>`;
+}
+
+function buildFriendsViewHtml() {
+  const ov = state.friendsOverview || {};
+  const missingMigration = Boolean(ov.missingMigration);
+  const myUsername = ov.my_username || null;
+  const friends = Array.isArray(ov.friends) ? ov.friends : [];
+  const incomingRequests = Array.isArray(ov.incoming_requests) ? ov.incoming_requests : [];
+  const outgoingRequests = Array.isArray(ov.outgoing_requests) ? ov.outgoing_requests : [];
+  const incomingInvites = Array.isArray(ov.incoming_invites) ? ov.incoming_invites : [];
+  const outgoingInvites = Array.isArray(ov.outgoing_invites) ? ov.outgoing_invites : [];
+
+  const chk = state.friendUsernameCheck || { state: 'idle', available: false, reason: '', normalized: '' };
+  let chkCls = '';
+  let chkText = '';
+  if (state.friendUsernameEditing) {
+    if (chk.state === 'checking') {
+      chkCls = 'is-checking';
+      chkText = '空き状況を確認中...';
+    } else if (chk.state === 'done') {
+      if (chk.available) {
+        chkCls = 'is-ok';
+        chkText = chk.reason === 'CURRENT_OWN' ? '✓ 現在のユーザーIDです' : `✓ @${chk.normalized} は使用できます`;
+      } else if (chk.reason === 'USERNAME_TAKEN') {
+        chkCls = 'is-ng';
+        chkText = '✕ すでに使われています';
+      } else if (chk.reason === 'RESERVED') {
+        chkCls = 'is-ng';
+        chkText = '✕ 予約語のため使用できません';
+      } else if (chk.reason === 'INVALID_LENGTH' || chk.reason === 'INVALID_FORMAT') {
+        chkCls = 'is-ng';
+        chkText = '✕ 半角英小文字・数字・_ の3〜20文字で入力してください';
+      } else if (chk.reason === 'MIGRATION_MISSING') {
+        chkCls = 'is-ng';
+        chkText = '✕ DB マイグレーション未適用です';
+      }
+    }
+  }
+  const canSaveUsername =
+    !missingMigration &&
+    !state.friendUsernameSaving &&
+    chk.state === 'done' &&
+    Boolean(chk.available);
+
+  const migrationBannerHtml = missingMigration
+    ? `
+      <div class="auth-notice" style="margin:0;">
+        <strong>フレンド機能の DB マイグレーションが未適用です</strong>
+        <span>Supabase の SQL Editor で <code>supabase/migrations/20261220010000_friends_username_and_invites.sql</code> を実行すると、ユーザーID設定・フレンド申請・直接招待が有効になります。</span>
+      </div>
+    `
+    : '';
+
+  const myUsernameCardHtml = `
+    <section class="card settings-group" id="friends-my-id-card">
+      <div class="friends-card-head">
+        <div>
+          <h3 class="settings-title">自分のユーザーID</h3>
+          <p class="settings-desc">フレンド検索に使う一意のID（半角英小文字・数字・_ / 3〜20文字）</p>
+        </div>
+        ${
+          !state.friendUsernameEditing
+            ? `<button type="button" class="btn btn-secondary btn-xs" id="friend-open-username-edit-btn" ${missingMigration ? 'disabled' : ''}>${myUsername ? '変更' : '設定'}</button>`
+            : ''
+        }
+      </div>
+
+      ${
+        state.friendUsernameEditing
+          ? `
+        <form id="friend-username-form" class="form-stack">
+          <div class="field">
+            <label for="friend-username-input">ユーザーID（先頭 @ 不要）</label>
+            <input id="friend-username-input" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="24"
+              placeholder="例: yuuki_r15" value="${escapeHtml(state.friendUsernameDraft)}" />
+            <div class="friend-id-status ${chkCls}" id="friend-username-status">${escapeHtml(chkText)}</div>
+            ${state.friendUsernameError ? `<div class="form-error" style="margin-top:4px;">${escapeHtml(state.friendUsernameError)}</div>` : ''}
+            <span class="field-hint">変更すると以前のIDは他の人が使えるようになります（フレンドや共有はそのまま残ります）。</span>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="friend-cancel-username-edit-btn" ${state.friendUsernameSaving ? 'disabled' : ''}>キャンセル</button>
+            <button type="submit" class="btn btn-primary btn-sm btn-grow" id="friend-save-username-btn" ${canSaveUsername ? '' : 'disabled'}>
+              ${state.friendUsernameSaving ? '保存中...' : '保存する'}
+            </button>
+          </div>
+        </form>
+      `
+          : myUsername
+            ? `
+        <div class="friend-id-display-box">
+          <div class="friend-id-value" id="friend-my-username-text">@${escapeHtml(myUsername)}</div>
+          <div class="friend-id-copy-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="friend-copy-id-btn">IDをコピー</button>
+            <button type="button" class="btn btn-outline btn-xs" id="friend-copy-link-btn">招待リンクをコピー</button>
+          </div>
+        </div>
+      `
+            : `
+        <div class="friend-id-unset-hint">
+          まだユーザーIDが未設定です。設定すると相手からIDで検索してもらえるようになります（未設定のままでも共有済みフレンドとの機能は使えます）。
+        </div>
+      `
+      }
+    </section>
+  `;
+
+  const searchResult = state.friendSearchResult;
+  const searchResultHtml = searchResult?.found && searchResult?.user
+    ? (() => {
+        const u = searchResult.user;
+        const name = u.display_name || (u.username ? `@${u.username}` : 'ユーザー');
+        const rel = searchResult.relation_status || 'none';
+        const actionHtml =
+          rel === 'accepted'
+            ? '<span class="trip-direct-status is-accepted">フレンド済み</span>'
+            : rel === 'pending_outgoing'
+              ? '<span class="trip-direct-status is-pending">申請中</span>'
+              : rel === 'pending_incoming'
+                ? '<span class="trip-direct-status is-pending">受信申請あり</span>'
+                : `<button type="button" class="btn btn-primary btn-sm" id="friend-send-req-btn" data-target-username="${escapeHtml(u.username || '')}">申請を送る</button>`;
+        return `
+          <div class="friend-search-preview">
+            <div class="share-member-identity">
+              ${buildFriendMiniAvatarHtml(u)}
+              <div class="share-member-info">
+                <span class="share-member-name">${escapeHtml(name)}</span>
+                <span class="share-member-meta">@${escapeHtml(u.username || '')}</span>
+              </div>
+            </div>
+            ${actionHtml}
+          </div>
+        `;
+      })()
+    : '';
+
+  const searchCardHtml = `
+    <section class="card settings-group" id="friends-search-card">
+      <div>
+        <h3 class="settings-title">ユーザーIDでフレンド追加</h3>
+        <p class="settings-desc">相手のユーザーIDを完全一致で検索して申請を送れます（@や大文字は自動調整）。</p>
+      </div>
+      <form id="friend-search-form" class="friend-search-row">
+        <input id="friend-search-input" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="24"
+          placeholder="例: kenji_r1" value="${escapeHtml(state.friendSearchQuery)}" ${missingMigration ? 'disabled' : ''} />
+        <button type="submit" class="btn btn-primary btn-sm" id="friend-search-submit-btn" ${missingMigration || state.friendSearchBusy ? 'disabled' : ''}>
+          ${state.friendSearchBusy ? '検索中' : '検索'}
+        </button>
+      </form>
+      ${state.friendSearchError ? `<div class="form-error">${escapeHtml(state.friendSearchError)}</div>` : ''}
+      ${searchResultHtml}
+    </section>
+  `;
+
+  const incomingRequestsHtml =
+    incomingRequests.length > 0
+      ? `
+      <section class="card settings-group" id="friends-incoming-requests-card">
+        <div class="friends-card-head">
+          <h3 class="settings-title">受信中のフレンド申請 <span class="friends-count-pill is-alert">${incomingRequests.length}</span></h3>
+        </div>
+        <div class="friends-list">
+          ${incomingRequests
+            .map((req) => {
+              const u = req.user || {};
+              const name = u.display_name || (u.username ? `@${u.username}` : 'ユーザー');
+              const sub = u.username ? `@${u.username}` : 'ID未設定';
+              return `
+                <div class="friend-row">
+                  <div class="share-member-identity">
+                    ${buildFriendMiniAvatarHtml(u)}
+                    <div class="share-member-info">
+                      <span class="share-member-name">${escapeHtml(name)}</span>
+                      <span class="share-member-meta">${escapeHtml(sub)}</span>
+                    </div>
+                  </div>
+                  <div class="friend-row-actions">
+                    <button type="button" class="btn btn-primary btn-xs" data-respond-friend-req="${escapeHtml(req.friendship_id)}" data-action="accept">承認</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-respond-friend-req="${escapeHtml(req.friendship_id)}" data-action="decline">拒否</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+      : '';
+
+  const incomingInvitesHtml =
+    incomingInvites.length > 0
+      ? `
+      <section class="card settings-group" id="friends-incoming-invites-card">
+        <div class="friends-card-head">
+          <h3 class="settings-title">届いている共有招待 <span class="friends-count-pill is-alert">${incomingInvites.length}</span></h3>
+        </div>
+        <div class="friends-list">
+          ${incomingInvites
+            .map((inv) => {
+              const inviter = inv.inviter || {};
+              const inviterName = inviter.display_name || (inviter.username ? `@${inviter.username}` : 'フレンド');
+              const kindBadge = inv.kind === 'bike' ? '車両共有' : '旅の共有';
+              const roleLabel = inv.role === 'editor' ? '編集可' : inv.role || '編集可';
+              return `
+                <div class="friend-invite-card">
+                  <div class="friend-invite-top">
+                    <span class="log-tag ${inv.kind === 'bike' ? 'is-full' : 'is-baseline'}">${kindBadge}</span>
+                    <strong class="friend-invite-target">${escapeHtml(inv.target_label || (inv.kind === 'bike' ? '車両' : '旅の記録'))}</strong>
+                  </div>
+                  <div class="friend-invite-meta">送り主：${escapeHtml(inviterName)} ・ 権限：${escapeHtml(roleLabel)}</div>
+                  <div class="friend-row-actions">
+                    <button type="button" class="btn btn-primary btn-xs" data-respond-direct-inv="${escapeHtml(inv.id)}" data-action="accept">参加</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-respond-direct-inv="${escapeHtml(inv.id)}" data-action="decline">辞退</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+      : '';
+
+  const outgoingSectionHtml =
+    outgoingRequests.length > 0 || outgoingInvites.length > 0
+      ? `
+      <section class="card settings-group" id="friends-outgoing-card">
+        <h3 class="settings-title">送信中の申請・招待</h3>
+        <div class="friends-list">
+          ${outgoingRequests
+            .map((req) => {
+              const u = req.user || {};
+              const name = u.display_name || (u.username ? `@${u.username}` : 'ユーザー');
+              return `
+                <div class="friend-row">
+                  <div class="share-member-identity">
+                    ${buildFriendMiniAvatarHtml(u)}
+                    <div class="share-member-info">
+                      <span class="share-member-name">${escapeHtml(name)}</span>
+                      <span class="share-member-meta">フレンド申請中${u.username ? ` ・ @${escapeHtml(u.username)}` : ''}</span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" data-respond-friend-req="${escapeHtml(req.friendship_id)}" data-action="cancel">取消</button>
+                </div>
+              `;
+            })
+            .join('')}
+          ${outgoingInvites
+            .map((inv) => {
+              const invitee = inv.invitee || {};
+              const name = invitee.display_name || (invitee.username ? `@${invitee.username}` : 'フレンド');
+              const kindLabel = inv.kind === 'bike' ? '車両共有' : '旅の共有';
+              return `
+                <div class="friend-row">
+                  <div class="share-member-identity">
+                    ${buildFriendMiniAvatarHtml(invitee)}
+                    <div class="share-member-info">
+                      <span class="share-member-name">${escapeHtml(inv.target_label || kindLabel)}</span>
+                      <span class="share-member-meta">${kindLabel} → ${escapeHtml(name)}（招待中）</span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" data-respond-direct-inv="${escapeHtml(inv.id)}" data-action="cancel">取消</button>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+      : '';
+
+  const friendsListCardHtml = `
+    <section class="card settings-group" id="friends-list-card">
+      <div class="friends-card-head">
+        <h3 class="settings-title">フレンド一覧 <span class="friends-count-pill">${friends.length}</span></h3>
+      </div>
+      ${
+        friends.length === 0
+          ? `<p class="settings-desc">まだフレンドがいません。上の検索欄から相手のユーザーIDで追加できます。</p>`
+          : `
+        <div class="friends-list">
+          ${friends
+            .map((fr) => {
+              const name = fr.display_name || (fr.username ? `@${fr.username}` : 'ユーザー');
+              const idText = fr.username ? `@${fr.username}` : 'ID未設定';
+              const sharedParts = [];
+              if (Number(fr.shared_bike_count || 0) > 0) sharedParts.push(`共通車両 ${fr.shared_bike_count}台`);
+              if (Number(fr.shared_trip_count || 0) > 0) sharedParts.push(`共通の旅 ${fr.shared_trip_count}件`);
+              const metaText = [idText, ...sharedParts].join(' ・ ');
+              return `
+                <div class="friend-row" data-friend-row-id="${escapeHtml(fr.id)}">
+                  <div class="share-member-identity">
+                    ${buildFriendMiniAvatarHtml(fr)}
+                    <div class="share-member-info">
+                      <span class="share-member-name">${escapeHtml(name)}</span>
+                      <span class="share-member-meta">${escapeHtml(metaText)}</span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-danger-ghost btn-xs" data-remove-friend-id="${escapeHtml(fr.id)}" data-friend-name="${escapeHtml(name)}">解除</button>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      }
+    </section>
+  `;
+
+  return `
+    <div class="friends-subview-bar">
+      <button type="button" class="btn btn-secondary btn-xs" id="friends-back-to-settings-btn">← 設定へ戻る</button>
+      <h2 class="friends-subview-title">フレンド</h2>
+    </div>
+    ${migrationBannerHtml}
+    ${myUsernameCardHtml}
+    ${incomingRequestsHtml}
+    ${incomingInvitesHtml}
+    ${searchCardHtml}
+    ${outgoingSectionHtml}
+    ${friendsListCardHtml}
+  `;
+}
+
 function buildSettingsViewHtml() {
+  if (state.settingsSubView === 'friends') {
+    return buildFriendsViewHtml();
+  }
   const ratesMap = normalizeExchangeRates(
     state.settings.exchange_rates,
     state.settings.ntd_to_jpy_rate
@@ -7767,8 +8230,40 @@ function buildSettingsViewHtml() {
     </details>
   `;
 
+  const friendsOv = state.friendsOverview || {};
+  const friendsPendingCnt = Number(friendsOv.pending_count || 0);
+  const friendsCount = Array.isArray(friendsOv.friends) ? friendsOv.friends.length : 0;
+  const friendsEntryCardHtml = `
+    <section class="card settings-group" id="settings-friends-entry-card">
+      <button type="button" class="friends-entry-trigger" id="open-friends-view-btn">
+        <div class="friends-entry-left">
+          <div class="friends-entry-title-row">
+            <h3 class="settings-title">フレンド</h3>
+            ${
+              friendsPendingCnt > 0
+                ? `<span class="friends-count-pill is-alert">${friendsPendingCnt > 9 ? '9+' : friendsPendingCnt}</span>`
+                : `<span class="friends-count-pill">${friendsCount}人</span>`
+            }
+          </div>
+          <p class="settings-desc" style="margin-top:2px;">
+            ${
+              friendsOv.missingMigration
+                ? 'ユーザーID・フレンド機能（DBマイグレーション案内）'
+                : friendsOv.my_username
+                  ? `あなたのID：@${escapeHtml(friendsOv.my_username)} ・ 車両や旅をコードなしで招待`
+                  : 'ユーザーIDを設定するとフレンド検索・直接招待がもっと便利になります'
+            }
+          </p>
+        </div>
+        <span class="friends-entry-arrow" aria-hidden="true">›</span>
+      </button>
+    </section>
+  `;
+
   return `
     ${accountCardHtml}
+
+    ${friendsEntryCardHtml}
 
     ${displaySettingsCardHtml}
 
@@ -10339,10 +10834,253 @@ function bindMainEvents() {
     render();
   });
 
-  // 設定画面：再同期＋キャッシュ更新・エクスポート・デモ初期化・ログアウト
+  // 設定画面：フレンドサブ画面・再同期＋キャッシュ更新・エクスポート・デモ初期化・ログアウト
   if (state.activeNav === 'settings') {
     refreshKeyImageCacheStats();
+    if (!state.friendsLoaded) {
+      refreshFriendsOverview({ silent: true, rerender: true }).catch(() => {});
+    }
   }
+  document.getElementById('open-friends-view-btn')?.addEventListener('click', () => {
+    state.settingsSubView = 'friends';
+    render();
+    refreshFriendsOverview({ silent: true, rerender: true }).catch(() => {});
+  });
+  document.getElementById('friends-back-to-settings-btn')?.addEventListener('click', () => {
+    state.settingsSubView = 'main';
+    state.friendUsernameEditing = false;
+    render();
+  });
+  document.getElementById('friend-open-username-edit-btn')?.addEventListener('click', () => {
+    const cur = state.friendsOverview?.my_username || '';
+    state.friendUsernameEditing = true;
+    state.friendUsernameDraft = cur;
+    state.friendUsernameError = '';
+    state.friendUsernameCheck = cur
+      ? { state: 'done', available: true, reason: 'CURRENT_OWN', normalized: cur }
+      : { state: 'idle', available: false, reason: '', normalized: '' };
+    render();
+  });
+  document.getElementById('friend-cancel-username-edit-btn')?.addEventListener('click', () => {
+    state.friendUsernameEditing = false;
+    state.friendUsernameError = '';
+    render();
+  });
+  document.getElementById('friend-username-input')?.addEventListener('input', (ev) => {
+    const rawVal = String(ev.target?.value || '');
+    state.friendUsernameDraft = rawVal;
+    state.friendUsernameError = '';
+    if (friendUsernameCheckTimer) clearTimeout(friendUsernameCheckTimer);
+
+    const statusEl = document.getElementById('friend-username-status');
+    const saveBtn = document.getElementById('friend-save-username-btn');
+    const setInlineStatus = (cls, text, canSave) => {
+      if (statusEl) {
+        statusEl.className = `friend-id-status ${cls}`;
+        statusEl.textContent = text;
+      }
+      if (saveBtn) saveBtn.disabled = !canSave;
+    };
+
+    const localVal = normalizeAndValidateUsername(rawVal);
+    if (!localVal.ok) {
+      state.friendUsernameCheck = {
+        state: rawVal.trim() ? 'done' : 'idle',
+        available: false,
+        reason: localVal.reason,
+        normalized: localVal.normalized,
+      };
+      if (!rawVal.trim()) {
+        setInlineStatus('', '', false);
+      } else if (localVal.reason === 'RESERVED') {
+        setInlineStatus('is-ng', '✕ 予約語のため使用できません', false);
+      } else {
+        setInlineStatus('is-ng', '✕ 半角英小文字・数字・_ の3〜20文字で入力してください', false);
+      }
+      return;
+    }
+
+    state.friendUsernameCheck = { state: 'checking', available: false, reason: '', normalized: localVal.normalized };
+    setInlineStatus('is-checking', '空き状況を確認中...', false);
+
+    friendUsernameCheckTimer = setTimeout(async () => {
+      try {
+        const res = await repo.checkUsernameAvailable(localVal.normalized);
+        if (normalizeAndValidateUsername(state.friendUsernameDraft).normalized !== localVal.normalized) return;
+        state.friendUsernameCheck = {
+          state: 'done',
+          available: Boolean(res?.available),
+          reason: res?.reason || '',
+          normalized: res?.normalized || localVal.normalized,
+        };
+        if (res?.available) {
+          setInlineStatus(
+            'is-ok',
+            res.reason === 'CURRENT_OWN'
+              ? '✓ 現在のユーザーIDです'
+              : `✓ @${res.normalized || localVal.normalized} は使用できます`,
+            true
+          );
+        } else if (res?.reason === 'USERNAME_TAKEN') {
+          setInlineStatus('is-ng', '✕ すでに使われています', false);
+        } else if (res?.reason === 'RESERVED') {
+          setInlineStatus('is-ng', '✕ 予約語のため使用できません', false);
+        } else {
+          setInlineStatus('is-ng', '✕ 使用できない形式・予約語です', false);
+        }
+      } catch {
+        setInlineStatus('is-ng', '✕ 空き確認に失敗しました（通信状況を確認してください）', false);
+      }
+    }, 280);
+  });
+  document.getElementById('friend-username-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (state.friendUsernameSaving) return;
+    const rawVal = document.getElementById('friend-username-input')?.value || state.friendUsernameDraft;
+    state.friendUsernameSaving = true;
+    state.friendUsernameError = '';
+    render();
+    try {
+      const res = await repo.setMyUsername(rawVal);
+      state.friendUsernameSaving = false;
+      if (res?.ok) {
+        state.friendUsernameEditing = false;
+        await refreshFriendsOverview({ silent: true });
+        showToast(`ユーザーIDを @${res.username} に設定しました`, 'success');
+      } else if (res?.code === 'USERNAME_TAKEN') {
+        state.friendUsernameError = 'そのユーザーIDは他のユーザーに取得されました。別のIDをお試しください。';
+        state.friendUsernameCheck = {
+          state: 'done',
+          available: false,
+          reason: 'USERNAME_TAKEN',
+          normalized: res?.normalized || '',
+        };
+      } else if (res?.code === 'RESERVED') {
+        state.friendUsernameError = '予約語のため使用できません。別のIDを入力してください。';
+      } else {
+        state.friendUsernameError = 'ユーザーIDを保存できませんでした。形式を確認してください。';
+      }
+      render();
+    } catch (err) {
+      state.friendUsernameSaving = false;
+      state.friendUsernameError = `保存に失敗しました: ${err?.message || err}`;
+      render();
+    }
+  });
+  document.getElementById('friend-copy-id-btn')?.addEventListener('click', async () => {
+    const uname = state.friendsOverview?.my_username;
+    if (!uname) return;
+    try {
+      await navigator.clipboard.writeText(`@${uname}`);
+      showToast(`@${uname} をコピーしました`, 'success');
+    } catch {
+      showToast(`@${uname}`, 'info');
+    }
+  });
+  document.getElementById('friend-copy-link-btn')?.addEventListener('click', async () => {
+    const uname = state.friendsOverview?.my_username;
+    if (!uname) return;
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?friend=${encodeURIComponent(uname)}`;
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      showToast('フレンド招待リンクをコピーしました', 'success');
+    } catch {
+      showToast(inviteUrl, 'info');
+    }
+  });
+  document.getElementById('friend-search-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const val = document.getElementById('friend-search-input')?.value || '';
+    await runFriendLookup(val);
+  });
+  document.getElementById('friend-send-req-btn')?.addEventListener('click', async (ev) => {
+    const targetUsername = ev.currentTarget?.getAttribute('data-target-username');
+    if (!targetUsername) return;
+    try {
+      const res = await repo.sendFriendRequest(targetUsername);
+      if (res?.ok) {
+        if (res.status === 'already_friends') showToast('すでにフレンドです', 'info');
+        else if (res.status === 'already_sent') showToast('すでに申請済みです', 'info');
+        else if (res.status === 'incoming_pending') showToast('相手からすでに申請が届いています。受信欄から承認できます', 'info');
+        else showToast(`@${targetUsername} にフレンド申請を送りました`, 'success');
+        state.friendSearchResult = null;
+        state.friendSearchQuery = '';
+        await refreshFriendsOverview({ silent: true, rerender: true });
+      } else {
+        showToast('申請を送信できませんでした', 'error');
+      }
+    } catch (err) {
+      showToast(`申請エラー: ${err?.message || err}`, 'error');
+    }
+  });
+  appRoot.querySelectorAll('[data-respond-friend-req]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fsId = btn.getAttribute('data-respond-friend-req');
+      const action = btn.getAttribute('data-action');
+      if (!fsId || !action) return;
+      try {
+        const res = await repo.respondFriendRequest(fsId, action);
+        if (res?.ok) {
+          showToast(
+            action === 'accept'
+              ? 'フレンドになりました！'
+              : action === 'decline'
+                ? 'フレンド申請を拒否しました'
+                : 'フレンド申請を取り消しました',
+            action === 'accept' ? 'success' : 'info'
+          );
+          await refreshFriendsOverview({ silent: true, rerender: true });
+        } else {
+          showToast('処理できませんでした', 'error');
+        }
+      } catch (err) {
+        showToast(`エラー: ${err?.message || err}`, 'error');
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-respond-direct-inv]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const invId = btn.getAttribute('data-respond-direct-inv');
+      const action = btn.getAttribute('data-action');
+      if (!invId || !action) return;
+      try {
+        const res = await repo.respondDirectInvitation(invId, action);
+        if (res?.ok) {
+          if (action === 'accept') {
+            showToast(`「${res.target_label || '共有'}」に参加しました！`, 'success');
+            await refreshAllData({ silent: true });
+          } else {
+            showToast(action === 'decline' ? '招待を辞退しました' : '招待を取り消しました', 'info');
+            await refreshFriendsOverview({ silent: true, rerender: true });
+          }
+        } else {
+          showToast(res?.code === 'TARGET_NOT_FOUND' ? '対象の車両または旅はすでに削除されています' : '招待を処理できませんでした', 'error');
+          await refreshFriendsOverview({ silent: true, rerender: true });
+        }
+      } catch (err) {
+        showToast(`招待処理エラー: ${err?.message || err}`, 'error');
+      }
+    });
+  });
+  appRoot.querySelectorAll('[data-remove-friend-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fid = btn.getAttribute('data-remove-friend-id');
+      const fname = btn.getAttribute('data-friend-name') || 'このフレンド';
+      if (!fid) return;
+      if (!confirm(`${fname} をフレンドから解除しますか？\n※共有済みの車両や旅からは自動解除されません。`)) return;
+      try {
+        const res = await repo.removeFriend(fid);
+        if (res?.ok) {
+          showToast(`${fname} のフレンドを解除しました`);
+          await refreshFriendsOverview({ silent: true, rerender: true });
+        } else {
+          showToast('フレンド解除に失敗しました', 'error');
+        }
+      } catch (err) {
+        showToast(`エラー: ${err?.message || err}`, 'error');
+      }
+    });
+  });
   document.getElementById('manual-sync-btn')?.addEventListener('click', () => {
     runFullSyncAndCacheReset();
   });
@@ -10550,15 +11288,34 @@ async function openBikeShareEditor(bike) {
     showToast(`共有情報の読み込みに失敗しました: ${err.message}`, 'error');
   }
 
+  if (!state.friendsLoaded) {
+    await refreshFriendsOverview({ silent: true });
+  }
+  const pendingBikeFriendInviteIds = (state.friendsOverview?.outgoing_invites || [])
+    .filter((inv) => inv.kind === 'bike' && String(inv.target_id) === String(bike.id))
+    .map((inv) => inv.invitee?.id)
+    .filter(Boolean);
+
   modals.openBikeShareModal({
     bike,
     isOwner: ownerFlag,
     currentUserId: state.user?.id || '',
     initialMembers: info.members || [],
     initialInvite: info.invite || null,
+    friendCandidates: state.friendsOverview?.friends || [],
+    pendingFriendInviteUserIds: pendingBikeFriendInviteIds,
+    friendsMigrationMissing: Boolean(state.friendsOverview?.missingMigration),
     sharingTableMissing: Boolean(info.missingTable),
     isDemoMode: state.mode !== 'supabase',
     resolveMemberProfile: (uid, email) => getProfileDisplay(uid, email),
+    onInviteFriend: async (friendUid) => {
+      const res = await repo.sendDirectInvitation('bike', bike.id, friendUid, 'editor');
+      if (res?.ok) {
+        await refreshFriendsOverview({ silent: true });
+        render();
+      }
+      return res;
+    },
     onCreateInvite: async (bikeId) => {
       const created = await repo.createBikeInvite(bikeId, 168);
       showToast(`招待コード「${created.code}」を発行しました`, 'success');
@@ -10631,6 +11388,13 @@ async function openTripShareEditor(trip) {
   }
 
   const directInviteCandidates = ownerFlag ? getDirectInviteCandidatesForTrip(trip) : [];
+  if (!state.friendsLoaded) {
+    await refreshFriendsOverview({ silent: true });
+  }
+  const pendingTripFriendInviteIds = (state.friendsOverview?.outgoing_invites || [])
+    .filter((inv) => inv.kind === 'trip' && String(inv.target_id) === String(trip.id))
+    .map((inv) => inv.invitee?.id)
+    .filter(Boolean);
 
   modals.openTripShareModal({
     trip,
@@ -10640,9 +11404,20 @@ async function openTripShareEditor(trip) {
     initialMembers: info.members || [],
     initialInvite: info.invite || null,
     directInviteCandidates,
+    friendCandidates: state.friendsOverview?.friends || [],
+    pendingFriendInviteUserIds: pendingTripFriendInviteIds,
+    friendsMigrationMissing: Boolean(state.friendsOverview?.missingMigration),
     tripSharingTableMissing: Boolean(info.missingTable),
     isDemoMode: state.mode !== 'supabase',
     resolveMemberProfile: (uid, email) => getProfileDisplay(uid, email),
+    onInviteFriend: async (friendUid) => {
+      const res = await repo.sendDirectInvitation('trip', trip.id, friendUid, 'editor');
+      if (res?.ok) {
+        await refreshFriendsOverview({ silent: true });
+        render();
+      }
+      return res;
+    },
     onDirectInvite: async (targetUserId) => {
       const res = await repo.inviteUserToTrip(trip.id, targetUserId);
       const refreshed = await repo.getTripSharingInfo(trip.id, true).catch(() => null);

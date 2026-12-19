@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=108';
+} from '../utils/bikeKnowledge.js?v=109';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,13 +49,13 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=108';
+} from '../utils/fuelCalculator.js?v=109';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=108';
+} from '../utils/mapsRouteUtils.js?v=109';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -5873,9 +5873,13 @@ export class ModalManager {
     currentUserId = '',
     initialMembers = [],
     initialInvite = null,
+    friendCandidates = [],
+    pendingFriendInviteUserIds = [],
+    friendsMigrationMissing = false,
     sharingTableMissing = false,
     isDemoMode = false,
     resolveMemberProfile = null,
+    onInviteFriend = null,
     onCreateInvite,
     onRevokeInvite,
     onRemoveMember,
@@ -5883,6 +5887,8 @@ export class ModalManager {
   }) {
     let members = Array.isArray(initialMembers) ? [...initialMembers] : [];
     let invite = initialInvite || null;
+    const friendsList = Array.isArray(friendCandidates) ? friendCandidates.map((f) => ({ ...f })) : [];
+    const pendingFriendIds = new Set((pendingFriendInviteUserIds || []).map((id) => String(id)));
     let isBusy = false;
 
     const formatExpiry = (iso) => {
@@ -6001,8 +6007,59 @@ export class ModalManager {
                 </div>
               `;
 
+          const friendInviteSectionHtml =
+            isOwner && typeof onInviteFriend === 'function'
+              ? `
+              <div class="form-section-box">
+                <div class="form-section-title">🤝 フレンドから直接招待</div>
+                ${
+                  friendsMigrationMissing
+                    ? `<p class="settings-desc" style="margin-top:4px;">フレンド機能の DB マイグレーション適用後に利用できます。</p>`
+                    : friendsList.length === 0
+                      ? `<p class="settings-desc" style="margin-top:4px;">まだフレンドがいません。「設定 → フレンド」からユーザーIDで追加できます。</p>`
+                      : `
+                    <div class="trip-direct-invite-list">
+                      ${friendsList
+                        .map((fr) => {
+                          const uid = String(fr.id || '');
+                          const isShared = members.some((m) => String(m.user_id) === uid);
+                          const isPending = pendingFriendIds.has(uid);
+                          const displayName = fr.display_name || (fr.username ? `@${fr.username}` : 'ユーザー');
+                          const subLabel = fr.username ? `@${fr.username}` : 'ID未設定';
+                          const profileObj = {
+                            displayName,
+                            avatarUrl: fr.avatar_url || '',
+                            initial: (displayName.slice(0, 1) || '?').toUpperCase(),
+                          };
+                          const actionHtml = isShared
+                            ? '<span class="trip-direct-status is-accepted">共有済み</span>'
+                            : isPending
+                              ? '<span class="trip-direct-status is-pending">招待中</span>'
+                              : `<button type="button" class="btn btn-primary btn-sm" data-bike-invite-friend="${escapeHtml(uid)}" data-friend-label="${escapeHtml(displayName)}">招待</button>`;
+                          return `
+                            <div class="trip-direct-invite-row">
+                              <div class="share-member-identity">
+                                ${renderModalAvatarHtml(profileObj, 'is-sm')}
+                                <div class="share-member-info">
+                                  <span class="share-member-name">${escapeHtml(displayName)}</span>
+                                  <span class="share-member-meta">${escapeHtml(subLabel)}</span>
+                                </div>
+                              </div>
+                              ${actionHtml}
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  `
+                }
+              </div>
+            `
+              : '';
+
           container.innerHTML = `
             ${noticeHtml}
+            ${friendInviteSectionHtml}
             ${inviteSectionHtml}
             <div class="form-section-box">
               <div class="form-section-title" style="margin-bottom:8px;">👥 共有中のメンバー (${members.length}人)</div>
@@ -6020,6 +6077,35 @@ export class ModalManager {
           `;
 
           container.querySelector('#share-close-btn')?.addEventListener('click', () => this.close());
+
+          container.querySelectorAll('[data-bike-invite-friend]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (isBusy || typeof onInviteFriend !== 'function') return;
+              const targetUid = btn.getAttribute('data-bike-invite-friend');
+              const label = btn.getAttribute('data-friend-label') || 'フレンド';
+              if (!targetUid) return;
+              isBusy = true;
+              btn.disabled = true;
+              btn.textContent = '送信中...';
+              try {
+                const res = await onInviteFriend(targetUid);
+                isBusy = false;
+                if (res?.ok) {
+                  if (res.status === 'already_member') {
+                    renderContent(`${label} はすでにこの車両を共有済みです。`, 'info');
+                  } else {
+                    pendingFriendIds.add(String(targetUid));
+                    renderContent(`${label} に車両共有の招待を送りました！`, 'info');
+                  }
+                } else {
+                  renderContent(res?.message || '招待の送信に失敗しました。', 'error');
+                }
+              } catch (err) {
+                isBusy = false;
+                renderContent(err?.message || '招待の送信に失敗しました。', 'error');
+              }
+            });
+          });
 
           const runInviteCreate = async (isRegen = false) => {
             if (isBusy || !onCreateInvite) return;
@@ -6214,10 +6300,14 @@ export class ModalManager {
     initialMembers = [],
     initialInvite = null,
     directInviteCandidates = [],
+    friendCandidates = [],
+    pendingFriendInviteUserIds = [],
+    friendsMigrationMissing = false,
     tripSharingTableMissing = false,
     isDemoMode = false,
     resolveMemberProfile = null,
     onDirectInvite = null,
+    onInviteFriend = null,
     onCreateInvite,
     onRevokeInvite,
     onRemoveMember,
@@ -6228,6 +6318,8 @@ export class ModalManager {
     const candidates = Array.isArray(directInviteCandidates)
       ? directInviteCandidates.map((c) => ({ ...c }))
       : [];
+    const friendsList = Array.isArray(friendCandidates) ? friendCandidates.map((f) => ({ ...f })) : [];
+    const pendingFriendIds = new Set((pendingFriendInviteUserIds || []).map((id) => String(id)));
     let isBusy = false;
 
     const formatExpiry = (iso) => {
@@ -6419,8 +6511,60 @@ export class ModalManager {
             </div>
           `;
 
+          const friendInviteSectionHtml =
+            isOwner && typeof onInviteFriend === 'function'
+              ? `
+              <div class="form-section-box">
+                <div class="form-section-title">🤝 フレンドから直接招待</div>
+                ${
+                  friendsMigrationMissing
+                    ? `<p class="settings-desc" style="margin-top:4px;">フレンド機能の DB マイグレーション適用後に利用できます。</p>`
+                    : friendsList.length === 0
+                      ? `<p class="settings-desc" style="margin-top:4px;">まだフレンドがいません。「設定 → フレンド」からユーザーIDで追加できます。</p>`
+                      : `
+                    <div class="trip-direct-invite-list">
+                      ${friendsList
+                        .map((fr) => {
+                          const uid = String(fr.id || '');
+                          const memberSt = getMemberStatusForUser(uid);
+                          const isShared = memberSt === 'accepted';
+                          const isPending = memberSt === 'pending' || pendingFriendIds.has(uid);
+                          const displayName = fr.display_name || (fr.username ? `@${fr.username}` : 'ユーザー');
+                          const subLabel = fr.username ? `@${fr.username}` : 'ID未設定';
+                          const profileObj = {
+                            displayName,
+                            avatarUrl: fr.avatar_url || '',
+                            initial: (displayName.slice(0, 1) || '?').toUpperCase(),
+                          };
+                          const actionHtml = isShared
+                            ? '<span class="trip-direct-status is-accepted">共有済み</span>'
+                            : isPending
+                              ? '<span class="trip-direct-status is-pending">招待中</span>'
+                              : `<button type="button" class="btn btn-primary btn-sm" data-trip-invite-friend="${escapeHtml(uid)}" data-friend-label="${escapeHtml(displayName)}">招待</button>`;
+                          return `
+                            <div class="trip-direct-invite-row">
+                              <div class="share-member-identity">
+                                ${renderModalAvatarHtml(profileObj, 'is-sm')}
+                                <div class="share-member-info">
+                                  <span class="share-member-name">${escapeHtml(displayName)}</span>
+                                  <span class="share-member-meta">${escapeHtml(subLabel)}</span>
+                                </div>
+                              </div>
+                              ${actionHtml}
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  `
+                }
+              </div>
+            `
+              : '';
+
           container.innerHTML = `
             ${noticeHtml}
+            ${friendInviteSectionHtml}
             ${directInviteSectionHtml}
             ${inviteSectionHtml}
             <div class="form-section-box">
@@ -6437,6 +6581,35 @@ export class ModalManager {
               <button type="button" class="btn btn-secondary btn-grow" id="trip-share-close-btn">閉じる</button>
             </div>
           `;
+
+          container.querySelectorAll('[data-trip-invite-friend]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (isBusy || typeof onInviteFriend !== 'function') return;
+              const targetUid = btn.getAttribute('data-trip-invite-friend');
+              const label = btn.getAttribute('data-friend-label') || 'フレンド';
+              if (!targetUid) return;
+              isBusy = true;
+              btn.disabled = true;
+              btn.textContent = '送信中...';
+              try {
+                const res = await onInviteFriend(targetUid);
+                isBusy = false;
+                if (res?.ok) {
+                  if (res.status === 'already_member') {
+                    renderContent(`${label} はすでにこの旅に参加済みです。`, 'info');
+                  } else {
+                    pendingFriendIds.add(String(targetUid));
+                    renderContent(`${label} に旅の招待を送りました！`, 'info');
+                  }
+                } else {
+                  renderContent(res?.message || '招待の送信に失敗しました。', 'error');
+                }
+              } catch (err) {
+                isBusy = false;
+                renderContent(err?.message || '招待の送信に失敗しました。', 'error');
+              }
+            });
+          });
 
           container.querySelector('#trip-share-close-btn')?.addEventListener('click', () => this.close());
 
