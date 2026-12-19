@@ -2568,7 +2568,7 @@ export function normalizeShowcaseProfile(raw) {
     custom_parts: customParts,
     showcase_photo_ids: photoIds,
     pinned_photo_ids: pinnedPhotoIds,
-    uploaded_photos: uploadedPhotos.slice(0, 60),
+    uploaded_photos: uploadedPhotos.slice(0, 300),
     photo_positions: photoPositions,
     photo_dates: photoDates,
     notes: String(src.notes || '').trim().slice(0, 600),

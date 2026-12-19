@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=112';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=112';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=113';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=113';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=112';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=112';
+} from './services/offlineStore.js?v=113';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=113';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=112';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=112';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=112';
-import { ModalManager } from './ui/modals.js?v=112';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=112';
+} from './services/supabaseClient.js?v=113';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=113';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=113';
+import { ModalManager } from './ui/modals.js?v=113';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=113';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=112';
+} from './utils/bikeKnowledge.js?v=113';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=112';
+} from './utils/currency.js?v=113';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=112';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=112';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=112';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=112';
+} from './utils/fuelCalculator.js?v=113';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=113';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=113';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=113';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -13386,7 +13386,8 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
 
 async function uploadShowcaseGalleryPhotos(bike, files) {
   const latest = state.bikes.find((b) => b.id === bike.id) || bike;
-  const selected = files.slice(0, 6);
+  const selected = Array.from(files || []).filter(Boolean);
+  if (selected.length === 0) return;
   const profile = normalizeShowcaseProfile(latest.showcase_profile || {});
   const galleryScopeKey = `bike_gallery:${latest.id}`;
   const existingGalleryPhotos = [
@@ -13453,7 +13454,7 @@ async function uploadShowcaseGalleryPhotos(bike, files) {
         });
       }
     }
-    const nextUploaded = [...newEntries, ...(profile.uploaded_photos || [])].slice(0, 60);
+    const nextUploaded = [...newEntries, ...(profile.uploaded_photos || [])].slice(0, 300);
 
     // 署名付きURL（またはデモ DataURL）を即座にキャッシュ反映
     if (repo.isSupabase()) {
