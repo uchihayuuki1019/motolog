@@ -11087,6 +11087,16 @@ input[type="number"] {
   background: #f8fafc;
 }
 
+.trip-map-wp-card.is-focused {
+  border-color: var(--trip-accent, #2563eb);
+  background: color-mix(in srgb, var(--trip-accent, #2563eb) 7%, #ffffff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--trip-accent, #2563eb) 16%, transparent);
+}
+
+.trip-map-wp-edit-dup-row {
+  margin-top: 2px;
+}
+
 .trip-map-wp-main {
   flex: 1;
   min-width: 0;

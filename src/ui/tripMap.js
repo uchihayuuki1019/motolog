@@ -436,6 +436,8 @@ export class TripRouteMapController {
     this.markers = [];
     this.vehicleMarker = null;
     this.activePopup = null;
+    this.activePopupWaypointId = null;
+    this._suppressPopupCloseCallback = false;
     this.routeData = null;
     this.themeColor = '#2563eb';
     this.vehicleType = 'motorcycle';
@@ -981,18 +983,8 @@ export class TripRouteMapController {
           this.callbacks.onAssignPhotoToMarker(wp);
           return;
         }
-        if (this.activePopup) {
-          this.activePopup.remove();
-        }
-        const popupNode = this._buildSafePopupDom(wp, numLabel);
-        this.activePopup = new this.maplibregl.Popup({
-          offset: photoUrl ? 24 : 14,
-          closeButton: true,
-          maxWidth: '240px',
-        })
-          .setLngLat([wp.lng, wp.lat])
-          .setDOMContent(popupNode)
-          .addTo(this.map);
+        this._openWaypointPopup(wp, numLabel);
+        this.callbacks.onWaypointSelect?.(wp.id);
       });
 
       this.markers.push(marker);
@@ -1042,9 +1034,76 @@ export class TripRouteMapController {
     this.map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 380 });
   }
 
-  focusWaypoint(wp) {
+  _getSpotSeqForWaypoint(wpId) {
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    let spotSeq = 0;
+    for (const w of waypoints) {
+      if (w.kind !== 'via') spotSeq += 1;
+      if (w.id === wpId) return w.kind === 'via' ? 0 : spotSeq;
+    }
+    return 0;
+  }
+
+  closePopup({ silent = false } = {}) {
+    if (!this.activePopup) {
+      this.activePopupWaypointId = null;
+      return;
+    }
+    const prevSilent = this._suppressPopupCloseCallback;
+    if (silent) this._suppressPopupCloseCallback = true;
+    try {
+      this.activePopup.remove();
+    } catch {
+      // ignore
+    }
+    this.activePopup = null;
+    this.activePopupWaypointId = null;
+    this._suppressPopupCloseCallback = prevSilent;
+  }
+
+  _openWaypointPopup(wp, explicitSpotSeq = null) {
+    if (!this.map || !this.maplibregl || !wp) return;
+    this.closePopup({ silent: true });
+    const isVia = wp.kind === 'via';
+    const numLabel = explicitSpotSeq != null ? explicitSpotSeq : this._getSpotSeqForWaypoint(wp.id);
+    const photos = !isVia ? this._getWaypointPhotoUrls(wp) : [];
+    const hasPhoto = Boolean(photos[0]?.url);
+    const popupNode = this._buildSafePopupDom(wp, numLabel);
+    const popup = new this.maplibregl.Popup({
+      offset: hasPhoto ? 24 : 14,
+      closeButton: true,
+      maxWidth: '240px',
+    })
+      .setLngLat([wp.lng, wp.lat])
+      .setDOMContent(popupNode)
+      .addTo(this.map);
+
+    this.activePopup = popup;
+    this.activePopupWaypointId = wp.id;
+
+    popup.on('close', () => {
+      if (this.activePopup === popup) {
+        this.activePopup = null;
+        this.activePopupWaypointId = null;
+      }
+      if (this._suppressPopupCloseCallback) return;
+      this.callbacks.onPopupClose?.(wp.id);
+    });
+  }
+
+  focusWaypoint(wp, { openPopup = true } = {}) {
     if (!this.map || !wp) return;
-    this.map.flyTo({ center: [wp.lng, wp.lat], zoom: Math.max(this.map.getZoom(), 13), duration: 400 });
+    this.map.flyTo({ center: [wp.lng, wp.lat], zoom: Math.max(this.map.getZoom(), 14), duration: 380 });
+    if (openPopup) {
+      this._openWaypointPopup(wp);
+    }
+  }
+
+  clearFocus({ fitBounds = true } = {}) {
+    this.closePopup({ silent: true });
+    if (fitBounds) {
+      this.fitToRoute({ instant: false });
+    }
   }
 
   // ===== トレース再生アニメーション =====
@@ -1281,6 +1340,7 @@ export class TripRouteMapController {
 
   destroy() {
     this.stopTrace({ silent: true });
+    this.closePopup({ silent: true });
     this._clearMarkers();
     if (this.map) {
       try {

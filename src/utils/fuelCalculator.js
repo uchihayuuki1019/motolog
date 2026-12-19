@@ -993,6 +993,8 @@ export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
     `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${fallbackOrder}`;
   const photoIds = getWaypointPhotoIds(raw);
 
+  const googleMapsUrl = String(raw.google_maps_url || '').trim().slice(0, 1000);
+
   return {
     id,
     order: Number.isFinite(orderNum) && orderNum >= 0 ? Math.floor(orderNum) : fallbackOrder,
@@ -1005,6 +1007,7 @@ export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
     taken_at: String(raw.taken_at || '').trim(),
     source,
     memo: String(raw.memo || '').trim().slice(0, 300),
+    ...(googleMapsUrl ? { google_maps_url: googleMapsUrl } : {}),
   };
 }
 
@@ -1230,6 +1233,53 @@ export function addWaypointsToRoute(
       route_dirty: reindexed.length >= 2,
     },
     bike
+  );
+}
+
+/**
+ * 既存の地点（スポット／通過点）を複製して末尾に追加する
+ * - 緯度・経度・名前（同名）・種別・source・memo・google_maps_url を引き継ぎ、新しいユニーク ID を採番
+ * - 紐付け写真（photo_id / photo_ids）と taken_at は複製しない（元スポットと元写真に一切影響しない）
+ * - 既存の道路沿いルート線（route_geojson）は消さずに維持し、未計算フラグのみ立てる
+ */
+export function duplicateWaypointInRoute(currentRoute, wpId, { bike = null } = {}) {
+  const base = normalizeTripRouteData(currentRoute, bike);
+  const srcWp = base.waypoints.find((w) => w.id === wpId);
+  if (!srcWp) return base;
+
+  const existingIds = new Set(base.waypoints.map((w) => w.id));
+  let nextId = `wp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  while (existingIds.has(nextId)) {
+    nextId = `wp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  const duplicated = normalizeTripWaypoint(
+    {
+      id: nextId,
+      order: base.waypoints.length,
+      lat: srcWp.lat,
+      lng: srcWp.lng,
+      label: srcWp.label,
+      kind: srcWp.kind,
+      photo_id: '',
+      photo_ids: [],
+      taken_at: '',
+      source: srcWp.source,
+      memo: srcWp.memo,
+      ...(srcWp.google_maps_url ? { google_maps_url: srcWp.google_maps_url } : {}),
+    },
+    base.waypoints.length
+  );
+  if (!duplicated) return base;
+
+  const nextWaypoints = [...base.waypoints, duplicated].map((w, idx) => ({
+    ...w,
+    order: idx,
+  }));
+  return markRouteDirtyKeepingGeoJson(
+    base,
+    { waypoints: nextWaypoints },
+    { bike }
   );
 }
 
