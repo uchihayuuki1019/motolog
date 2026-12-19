@@ -43,6 +43,26 @@ export function extractFirstHttpsUrl(rawInput) {
   return match[0].replace(/[.,;!?。、]+$/, '');
 }
 
+export function isDisallowedMapsAssetPath(urlObj) {
+  const p = String(urlObj?.pathname || '').toLowerCase();
+  if (
+    p.includes('/maps/api/') ||
+    p.includes('/maps/vt/') ||
+    p.includes('/maps/preview/') ||
+    p.includes('/_/') ||
+    p.includes('/images/') ||
+    p.includes('/favicon') ||
+    p.includes('/staticmap') ||
+    p.includes('/streetview')
+  ) {
+    return true;
+  }
+  if (/\.(?:png|jpe?g|webp|gif|svg|ico|css|js)$/i.test(p)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * SSRF 対策と同一基準の Google Maps ホストホワイトリスト検証
  */
@@ -85,6 +105,13 @@ export function validateGoogleMapsUrl(rawInput) {
       ok: false,
       code: 'DISALLOWED_HOST',
       message: `Google マップ以外のドメイン（${host}）は取り込めません。`,
+    };
+  }
+  if (isDisallowedMapsAssetPath(parsed)) {
+    return {
+      ok: false,
+      code: 'DISALLOWED_ASSET_URL',
+      message: '地図画像・APIアセットの URL からは位置を取り込めません。Google マップの共有リンクを指定してください。',
     };
   }
   const isShortLink = host === 'maps.app.goo.gl' || host === 'goo.gl';
