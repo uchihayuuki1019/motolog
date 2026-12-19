@@ -1008,6 +1008,35 @@ export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
   };
 }
 
+export function computeWaypointsSignature(waypoints = []) {
+  if (!Array.isArray(waypoints) || waypoints.length === 0) return '';
+  return waypoints
+    .map((w) => `${Number(w.lat).toFixed(6)},${Number(w.lng).toFixed(6)},${w.kind === 'via' ? 'via' : 'spot'}`)
+    .join('|');
+}
+
+export function isTripRouteDirty(routeData) {
+  if (!routeData || typeof routeData !== 'object') return false;
+  const wps = Array.isArray(routeData.waypoints) ? routeData.waypoints : [];
+  if (wps.length < 2) return false;
+  if (!routeData.route_geojson) return true;
+  if (routeData.computed_waypoints_sig) {
+    const curSig = computeWaypointsSignature(wps);
+    if (curSig !== routeData.computed_waypoints_sig) return true;
+    if (routeData.computed_profile && routeData.computed_profile !== routeData.route_profile) {
+      return true;
+    }
+    if (
+      typeof routeData.computed_avoid_highways === 'boolean' &&
+      routeData.computed_avoid_highways !== Boolean(routeData.avoid_highways)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return Boolean(routeData.route_dirty);
+}
+
 export function normalizeTripRouteData(raw, bike = null) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const rawWaypoints = Array.isArray(src.waypoints) ? src.waypoints : [];
@@ -1043,9 +1072,20 @@ export function normalizeTripRouteData(raw, bike = null) {
 
   const map_style = TRIP_MAP_STYLES.includes(src.map_style) ? src.map_style : 'positron';
   const keepGeo = waypoints.length >= 2 && Boolean(route_geojson);
-  const route_dirty = waypoints.length >= 2 ? Boolean(src.route_dirty) : false;
+  const computed_profile =
+    keepGeo && TRIP_ROUTE_PROFILES.includes(src.computed_profile)
+      ? src.computed_profile
+      : null;
+  const computed_avoid_highways =
+    keepGeo && typeof src.computed_avoid_highways === 'boolean'
+      ? src.computed_avoid_highways
+      : null;
+  const computed_waypoints_sig =
+    keepGeo && typeof src.computed_waypoints_sig === 'string'
+      ? src.computed_waypoints_sig.trim()
+      : '';
 
-  return {
+  const normalized = {
     id: String(src.id || 'trip-route-meta'),
     entry_type: 'route_meta',
     waypoints,
@@ -1055,12 +1095,24 @@ export function normalizeTripRouteData(raw, bike = null) {
     route_distance_km: keepGeo ? route_distance_km : null,
     route_duration_min: keepGeo ? route_duration_min : null,
     map_style,
-    route_dirty,
+    computed_profile,
+    computed_avoid_highways,
+    computed_waypoints_sig,
+    route_dirty: false,
   };
+  normalized.route_dirty =
+    waypoints.length >= 2
+      ? computed_waypoints_sig
+        ? isTripRouteDirty(normalized)
+        : Boolean(src.route_dirty)
+      : false;
+  return normalized;
 }
 
 /**
- * ルート編集時に既存の道路沿いルート線（route_geojson）を保持したまま「未計算の変更あり（route_dirty: true）」へ更新する
+ * ルート編集時に既存の道路沿いルート線（route_geojson）と前回計算条件を保持したまま
+ * 編集中フィールド（waypoints / route_profile / avoid_highways）だけを更新する
+ * - 元の計算済み条件へ戻した場合は isTripRouteDirty により未計算バッジが自動解消される
  * - 地点数が 2 地点未満になった場合のみ route_geojson をクリア
  */
 export function markRouteDirtyKeepingGeoJson(currentRoute, patch = {}, { bike = null } = {}) {
@@ -1074,14 +1126,30 @@ export function markRouteDirtyKeepingGeoJson(currentRoute, patch = {}, { bike = 
         route_geojson: null,
         route_distance_km: null,
         route_duration_min: null,
+        computed_profile: null,
+        computed_avoid_highways: null,
+        computed_waypoints_sig: '',
         route_dirty: false,
       },
       bike
     );
   }
+  const hasSnapshot = Boolean(base.computed_waypoints_sig);
   return normalizeTripRouteData(
     {
       ...merged,
+      // 旧データ（スナップショット未保存）で初回変更が加わった場合は変更前の条件をスナップショットとして凍結
+      computed_profile: hasSnapshot ? base.computed_profile : base.route_geojson ? base.route_profile : null,
+      computed_avoid_highways: hasSnapshot
+        ? base.computed_avoid_highways
+        : base.route_geojson
+          ? Boolean(base.avoid_highways)
+          : null,
+      computed_waypoints_sig: hasSnapshot
+        ? base.computed_waypoints_sig
+        : base.route_geojson
+          ? computeWaypointsSignature(base.waypoints)
+          : '',
       route_dirty: true,
     },
     bike
@@ -1136,6 +1204,7 @@ export function addWaypointsToRoute(
 
   const reindexed = merged.map((wp, idx) => ({ ...wp, order: idx }));
   const keepPrevGeo = !clearRouteGeojson && reindexed.length >= 2 && Boolean(base.route_geojson);
+  const hasSnapshot = Boolean(base.computed_waypoints_sig);
   return normalizeTripRouteData(
     {
       ...base,
@@ -1143,6 +1212,21 @@ export function addWaypointsToRoute(
       route_geojson: keepPrevGeo ? base.route_geojson : null,
       route_distance_km: keepPrevGeo ? base.route_distance_km : null,
       route_duration_min: keepPrevGeo ? base.route_duration_min : null,
+      computed_profile: keepPrevGeo
+        ? hasSnapshot
+          ? base.computed_profile
+          : base.route_profile
+        : null,
+      computed_avoid_highways: keepPrevGeo
+        ? hasSnapshot
+          ? base.computed_avoid_highways
+          : Boolean(base.avoid_highways)
+        : null,
+      computed_waypoints_sig: keepPrevGeo
+        ? hasSnapshot
+          ? base.computed_waypoints_sig
+          : computeWaypointsSignature(base.waypoints)
+        : '',
       route_dirty: reindexed.length >= 2,
     },
     bike

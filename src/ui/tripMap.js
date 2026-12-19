@@ -441,7 +441,9 @@ export class TripRouteMapController {
     this.vehicleType = 'motorcycle';
     this.resolvePhotoUrl = () => '';
     this.callbacks = {};
-    this.tapMode = null; // null | 'spot' | 'via' | 'assign-photo'
+    this.tapMode = null; // null | 'spot' | 'via' | 'insert-via' | 'assign-photo'
+    this.interactive = true;
+    this.focusPoints = null;
     this.styleLoaded = false;
     this.pendingDataRender = false;
     this.lastFittedSignature = '';
@@ -470,6 +472,8 @@ export class TripRouteMapController {
     vehicleType = 'motorcycle',
     resolvePhotoUrl = () => '',
     tapMode = null,
+    interactive = true,
+    focusPoints = null,
     callbacks = {},
   }) {
     if (!container) return { ok: false, error: 'Map container missing' };
@@ -479,14 +483,21 @@ export class TripRouteMapController {
     this.resolvePhotoUrl = resolvePhotoUrl;
     this.tapMode = tapMode;
     this.routeData = routeData;
+    this.focusPoints = Array.isArray(focusPoints) && focusPoints.length >= 2 ? focusPoints : null;
+    const nextInteractive = Boolean(interactive);
     const styleId = OPENFREEMAP_STYLES[routeData?.map_style] ? routeData.map_style : 'positron';
 
-    // 同一コンテナ・同一マップが生きていれば再利用してちらつきゼロで更新
-    if (this.map && this.container === container && this.currentTripId === tripId) {
+    // 同一コンテナ・同一マップ・同一インタラクティブ設定が生きていれば再利用
+    if (
+      this.map &&
+      this.container === container &&
+      this.currentTripId === tripId &&
+      this.interactive === nextInteractive
+    ) {
       if (this.currentStyleId !== styleId) {
         this.setMapStyle(styleId);
       } else {
-        this.updateRouteData(routeData, { fitBounds: false });
+        this.updateRouteData(routeData, { fitBounds: !nextInteractive });
       }
       this.setTapMode(tapMode);
       return { ok: true };
@@ -496,6 +507,7 @@ export class TripRouteMapController {
     this.container = container;
     this.currentTripId = tripId;
     this.currentStyleId = styleId;
+    this.interactive = nextInteractive;
 
     try {
       this.maplibregl = await loadMapLibreGl();
@@ -503,7 +515,6 @@ export class TripRouteMapController {
       return { ok: false, error: err?.message || '地図を読み込めませんでした' };
     }
 
-    // 非同期ロード中にコンテナが DOM から外れていたら中断
     if (!container.isConnected) {
       return { ok: false, error: 'cancelled' };
     }
@@ -524,10 +535,23 @@ export class TripRouteMapController {
         center: initialCenter,
         zoom: initialZoom,
         attributionControl: false,
+        interactive: nextInteractive,
+        dragPan: nextInteractive,
+        scrollZoom: nextInteractive,
+        boxZoom: nextInteractive,
+        dragRotate: false,
+        touchZoomRotate: nextInteractive,
+        touchPitch: false,
+        doubleClickZoom: nextInteractive,
+        keyboard: nextInteractive,
         pitchWithRotate: false,
       });
     } catch (err) {
       return { ok: false, error: err?.message || 'WebGL 地図の初期化に失敗しました' };
+    }
+
+    if (!nextInteractive) {
+      this._applyStaticPanYTouchAction();
     }
 
     try {
@@ -535,10 +559,12 @@ export class TripRouteMapController {
         new this.maplibregl.AttributionControl({ compact: true }),
         'bottom-right'
       );
-      this.map.addControl(
-        new this.maplibregl.NavigationControl({ showCompass: false }),
-        'bottom-right'
-      );
+      if (nextInteractive) {
+        this.map.addControl(
+          new this.maplibregl.NavigationControl({ showCompass: false }),
+          'bottom-right'
+        );
+      }
     } catch {
       // ignore
     }
@@ -548,16 +574,21 @@ export class TripRouteMapController {
     this.styleLoaded = false;
     this.map.on('load', () => {
       this.styleLoaded = true;
+      if (!this.interactive) this._applyStaticPanYTouchAction();
       this._collapseAttributionControl();
       this._renderRouteAndMarkers({ fitBounds: true });
+      if (this.focusPoints) {
+        this.fitToPoints(this.focusPoints);
+      }
     });
 
     this.map.on('style.load', () => {
       this.styleLoaded = true;
+      if (!this.interactive) this._applyStaticPanYTouchAction();
       this._collapseAttributionControl();
       if (this.pendingDataRender) {
         this.pendingDataRender = false;
-        this._renderRouteAndMarkers({ fitBounds: false });
+        this._renderRouteAndMarkers({ fitBounds: !this.interactive });
       }
     });
 
@@ -591,6 +622,15 @@ export class TripRouteMapController {
         canvas.style.cursor = this.tapMode && !this.trace.isPlaying ? 'crosshair' : '';
       }
     }
+  }
+
+  _applyStaticPanYTouchAction() {
+    if (!this.container) return;
+    this.container.style.touchAction = 'pan-y';
+    const canvasWrap = this.container.querySelector('.maplibregl-canvas-container');
+    if (canvasWrap) canvasWrap.style.touchAction = 'pan-y';
+    const canvas = this.container.querySelector('.maplibregl-canvas');
+    if (canvas) canvas.style.touchAction = 'pan-y';
   }
 
   _collapseAttributionControl() {
@@ -683,25 +723,53 @@ export class TripRouteMapController {
         },
       });
     }
-    if (!this.map.getLayer('motolog-route-main')) {
+    if (!this.map.getLayer('motolog-route-solid')) {
       this.map.addLayer({
-        id: 'motolog-route-main',
+        id: 'motolog-route-solid',
         type: 'line',
         source: 'motolog-route-base',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+          visibility: isDashed ? 'none' : 'visible',
+        },
         paint: {
           'line-color': this.themeColor,
-          'line-width': 4.2,
+          'line-width': 4.4,
           'line-opacity': 0.96,
-          ...(isDashed ? { 'line-dasharray': [2.2, 1.5] } : {}),
         },
       });
     } else {
-      this.map.setPaintProperty('motolog-route-main', 'line-color', this.themeColor);
-      this.map.setPaintProperty(
-        'motolog-route-main',
-        'line-dasharray',
-        isDashed ? [2.2, 1.5] : [1, 0]
+      this.map.setPaintProperty('motolog-route-solid', 'line-color', this.themeColor);
+      this.map.setLayoutProperty(
+        'motolog-route-solid',
+        'visibility',
+        isDashed ? 'none' : 'visible'
+      );
+    }
+    if (!this.map.getLayer('motolog-route-dashed')) {
+      this.map.addLayer({
+        id: 'motolog-route-dashed',
+        type: 'line',
+        source: 'motolog-route-base',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+          visibility: isDashed ? 'visible' : 'none',
+        },
+        paint: {
+          'line-color': this.themeColor,
+          'line-width': 4.2,
+          'line-opacity': 0.94,
+          'line-dasharray': [2.2, 1.5],
+        },
+      });
+    } else {
+      this.map.setPaintProperty('motolog-route-dashed', 'line-color', this.themeColor);
+      this.map.setLayoutProperty(
+        'motolog-route-dashed',
+        'visibility',
+        isDashed ? 'visible' : 'none'
       );
     }
 
@@ -930,27 +998,48 @@ export class TripRouteMapController {
       this.markers.push(marker);
     }
 
-    // 初期表示時のみ自動フィット
+    // 初期表示または固定モード（interactive: false）時は全体表示へ自動フィット
     const sig = waypoints.map((w) => `${w.lat},${w.lng}`).join('|');
-    if (fitBounds && waypoints.length > 0 && sig !== this.lastFittedSignature) {
+    if ((fitBounds || !this.interactive) && waypoints.length > 0 && (!this.interactive || sig !== this.lastFittedSignature)) {
       this.lastFittedSignature = sig;
-      this.fitToRoute();
+      this.fitToRoute({ instant: !this.interactive });
     }
   }
 
-  fitToRoute() {
+  fitToRoute({ instant = false } = {}) {
     if (!this.map || !this.maplibregl) return;
     const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
-    if (waypoints.length === 0) return;
-    if (waypoints.length === 1) {
-      this.map.flyTo({ center: [waypoints[0].lng, waypoints[0].lat], zoom: 13, duration: 450 });
+    const { lineCoords } = this._getRouteGeometryAndStyle();
+    const allPts = lineCoords.length >= 2 ? lineCoords : waypoints.map((w) => [w.lng, w.lat]);
+    if (allPts.length === 0) return;
+    if (allPts.length === 1) {
+      this.map.jumpTo({ center: allPts[0], zoom: 13 });
       return;
     }
     const bounds = new this.maplibregl.LngLatBounds();
-    for (const wp of waypoints) {
-      bounds.extend([wp.lng, wp.lat]);
+    for (const pt of allPts) {
+      bounds.extend(pt);
     }
-    this.map.fitBounds(bounds, { padding: 48, maxZoom: 14, duration: 450 });
+    this.map.fitBounds(bounds, {
+      padding: this.interactive ? 48 : 36,
+      maxZoom: 14,
+      duration: instant ? 0 : 400,
+    });
+  }
+
+  fitToPoints(points = []) {
+    if (!this.map || !this.maplibregl || !Array.isArray(points) || points.length === 0) return;
+    if (points.length === 1) {
+      this.map.flyTo({ center: [points[0].lng, points[0].lat], zoom: 13, duration: 350 });
+      return;
+    }
+    const bounds = new this.maplibregl.LngLatBounds();
+    for (const pt of points) {
+      if (Number.isFinite(Number(pt?.lng)) && Number.isFinite(Number(pt?.lat))) {
+        bounds.extend([Number(pt.lng), Number(pt.lat)]);
+      }
+    }
+    this.map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 380 });
   }
 
   focusWaypoint(wp) {
@@ -998,9 +1087,12 @@ export class TripRouteMapController {
     this.trace.metrics = metrics;
     this.trace.spotMilestones = spotMilestones;
 
-    // 再生中は元のベース線を薄くし、マーカーのドラッグを無効化
-    if (this.map.getLayer('motolog-route-main')) {
-      this.map.setPaintProperty('motolog-route-main', 'line-opacity', 0.25);
+    // 再生中は元のベース線を薄くする
+    if (this.map.getLayer('motolog-route-solid')) {
+      this.map.setPaintProperty('motolog-route-solid', 'line-opacity', 0.25);
+    }
+    if (this.map.getLayer('motolog-route-dashed')) {
+      this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', 0.25);
     }
     if (this.map.getLayer('motolog-route-casing')) {
       this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.35);
@@ -1094,8 +1186,11 @@ export class TripRouteMapController {
           geometry: { type: 'LineString', coordinates: [] },
         });
       }
-      if (this.map.getLayer('motolog-route-main')) {
-        this.map.setPaintProperty('motolog-route-main', 'line-opacity', 0.96);
+      if (this.map.getLayer('motolog-route-solid')) {
+        this.map.setPaintProperty('motolog-route-solid', 'line-opacity', 0.96);
+      }
+      if (this.map.getLayer('motolog-route-dashed')) {
+        this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', 0.94);
       }
       if (this.map.getLayer('motolog-route-casing')) {
         this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.92);
