@@ -145,19 +145,67 @@ function formatLocalDateYmd(dateObj) {
   return `${y}-${m}-${d}`;
 }
 
-function normalizeExifDateString(raw) {
+function normalizeExifDateTimeString(raw) {
   const s = String(raw || '').trim();
-  const match = s.match(/^(\d{4})[:\-/](\d{2})[:\-/](\d{2})/);
-  if (!match) return '';
+  const match = s.match(/^(\d{4})[:\-/](\d{2})[:\-/](\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (!match) return { date: '', dateTime: '' };
   const y = Number(match[1]);
   const m = Number(match[2]);
   const d = Number(match[3]);
-  if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) {
+    return { date: '', dateTime: '' };
+  }
   const check = new Date(y, m - 1, d);
   if (check.getFullYear() !== y || check.getMonth() !== m - 1 || check.getDate() !== d) {
-    return '';
+    return { date: '', dateTime: '' };
   }
-  return `${match[1]}-${match[2]}-${match[3]}`;
+  const date = `${match[1]}-${match[2]}-${match[3]}`;
+  if (match[4] != null && match[5] != null) {
+    const hh = Number(match[4]);
+    const mm = Number(match[5]);
+    const ss = match[6] != null ? Number(match[6]) : 0;
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
+      const timeStr = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+      return { date, dateTime: `${date}T${timeStr}` };
+    }
+  }
+  return { date, dateTime: `${date}T00:00:00` };
+}
+
+function normalizeExifDateString(raw) {
+  return normalizeExifDateTimeString(raw).date;
+}
+
+/**
+ * DMS（度・分・秒の3要素配列）＋方角（N/S/E/W）を10進数度に変換し、妥当性検証を行う
+ */
+export function convertExifDmsToDecimal(dms, ref) {
+  if (!Array.isArray(dms) || dms.length < 3) return null;
+  const deg = Number(dms[0]);
+  const min = Number(dms[1]);
+  const sec = Number(dms[2]);
+  if (!Number.isFinite(deg) || !Number.isFinite(min) || !Number.isFinite(sec)) return null;
+  if (deg < 0 || min < 0 || sec < 0) return null;
+  const rawVal = deg + min / 60 + sec / 3600;
+  if (!Number.isFinite(rawVal)) return null;
+  const refChar = String(ref || '').trim().toUpperCase().slice(0, 1);
+  if (refChar === 'S' || refChar === 'W') return -rawVal;
+  return rawVal;
+}
+
+/**
+ * 緯度・経度の妥当性検証（NaN / 範囲外 / (0, 0) を除外）
+ */
+export function validateGpsCoords(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return null;
+  if (nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) return null;
+  if (nLat === 0 && nLng === 0) return null;
+  return {
+    lat: Number(nLat.toFixed(6)),
+    lng: Number(nLng.toFixed(6)),
+  };
 }
 
 function readAsciiFromView(view, start, length) {
@@ -172,15 +220,18 @@ function readAsciiFromView(view, start, length) {
 }
 
 /**
- * JPEG バイナリ（ArrayBuffer）の APP1 EXIF ヘッダから撮影日（YYYY-MM-DD）を抽出する純粋JS実装
+ * JPEG バイナリ（ArrayBuffer）の APP1 EXIF ヘッダから
+ * 撮影日（YYYY-MM-DD）・撮影日時（YYYY-MM-DDTHH:MM:SS）・GPS座標（{lat, lng} | null）を抽出する純粋JS実装
  * - TIFF バイトオーダー II（リトルエンディアン）/ MM（ビッグエンディアン）両対応
- * - 優先順: ExifIFD 0x9003 (DateTimeOriginal) → 0x9004 (DateTimeDigitized) → IFD0 0x0132 (DateTime)
+ * - 日時優先順: ExifIFD 0x9003 (DateTimeOriginal) → 0x9004 (DateTimeDigitized) → IFD0 0x0132 (DateTime)
+ * - GPS: IFD0 0x8825 (GPSInfoIFD) → 0x0001/0x0002 (LatRef/Lat), 0x0003/0x0004 (LngRef/Lng)
  */
-export function parseExifDateFromBuffer(arrayBuffer) {
-  if (!arrayBuffer || arrayBuffer.byteLength < 12) return '';
+export function parseExifMetaFromBuffer(arrayBuffer) {
+  const empty = { date: '', takenAt: '', gps: null };
+  if (!arrayBuffer || arrayBuffer.byteLength < 12) return empty;
   const view = new DataView(arrayBuffer);
   // JPEG SOI (0xFFD8) チェック
-  if (view.getUint16(0, false) !== 0xffd8) return '';
+  if (view.getUint16(0, false) !== 0xffd8) return empty;
 
   let offset = 2;
   const len = view.byteLength;
@@ -210,11 +261,11 @@ export function parseExifDateFromBuffer(arrayBuffer) {
         view.getUint16(segStart + 4, false) === 0x0000
       ) {
         const tiffStart = segStart + 6;
-        if (tiffStart + 8 > segEnd) return '';
+        if (tiffStart + 8 > segEnd) return empty;
         const byteOrder = view.getUint16(tiffStart, false);
         const littleEndian = byteOrder === 0x4949;
-        if (!littleEndian && byteOrder !== 0x4d4d) return '';
-        if (view.getUint16(tiffStart + 2, littleEndian) !== 0x002a) return '';
+        if (!littleEndian && byteOrder !== 0x4d4d) return empty;
+        if (view.getUint16(tiffStart + 2, littleEndian) !== 0x002a) return empty;
 
         const ifd0Rel = view.getUint32(tiffStart + 4, littleEndian);
         const ifd0Offset = tiffStart + ifd0Rel;
@@ -244,60 +295,134 @@ export function parseExifDateFromBuffer(arrayBuffer) {
                 type === 4
                   ? view.getUint32(entry + 8, littleEndian)
                   : view.getUint16(entry + 8, littleEndian);
+            } else if ((type === 5 || type === 10) && numValues > 0 && numValues <= 6) {
+              // RATIONAL (unsigned: 5) / SRATIONAL (signed: 10)
+              const valOffset = tiffStart + view.getUint32(entry + 8, littleEndian);
+              if (valOffset >= tiffStart && valOffset + numValues * 8 <= segEnd) {
+                const nums = [];
+                let valid = true;
+                for (let j = 0; j < numValues; j++) {
+                  const p = valOffset + j * 8;
+                  const num =
+                    type === 10
+                      ? view.getInt32(p, littleEndian)
+                      : view.getUint32(p, littleEndian);
+                  const den =
+                    type === 10
+                      ? view.getInt32(p + 4, littleEndian)
+                      : view.getUint32(p + 4, littleEndian);
+                  if (den === 0) {
+                    valid = false;
+                    break;
+                  }
+                  nums.push(num / den);
+                }
+                if (valid) found[tag] = nums;
+              }
             }
           }
           return found;
         };
 
-        const ifd0 = readIfdTags(ifd0Offset, new Set([0x0132, 0x8769]));
-        let dateOriginal = '';
-        let dateDigitized = '';
-        const dateTime = normalizeExifDateString(ifd0[0x0132]);
+        const ifd0 = readIfdTags(ifd0Offset, new Set([0x0132, 0x8769, 0x8825]));
+        let origParsed = { date: '', dateTime: '' };
+        let digParsed = { date: '', dateTime: '' };
+        const dtParsed = normalizeExifDateTimeString(ifd0[0x0132]);
 
         if (typeof ifd0[0x8769] === 'number' && ifd0[0x8769] > 0) {
           const exifIfd = readIfdTags(tiffStart + ifd0[0x8769], new Set([0x9003, 0x9004]));
-          dateOriginal = normalizeExifDateString(exifIfd[0x9003]);
-          dateDigitized = normalizeExifDateString(exifIfd[0x9004]);
+          origParsed = normalizeExifDateTimeString(exifIfd[0x9003]);
+          digParsed = normalizeExifDateTimeString(exifIfd[0x9004]);
         }
 
-        return dateOriginal || dateDigitized || dateTime || '';
+        let gps = null;
+        if (typeof ifd0[0x8825] === 'number' && ifd0[0x8825] > 0) {
+          const gpsIfd = readIfdTags(
+            tiffStart + ifd0[0x8825],
+            new Set([0x0001, 0x0002, 0x0003, 0x0004])
+          );
+          const latDec = convertExifDmsToDecimal(gpsIfd[0x0002], gpsIfd[0x0001]);
+          const lngDec = convertExifDmsToDecimal(gpsIfd[0x0004], gpsIfd[0x0003]);
+          if (latDec !== null && lngDec !== null) {
+            gps = validateGpsCoords(latDec, lngDec);
+          }
+        }
+
+        const date = origParsed.date || digParsed.date || dtParsed.date || '';
+        const takenAt = origParsed.dateTime || digParsed.dateTime || dtParsed.dateTime || '';
+        return { date, takenAt, gps };
       }
     }
 
     offset += segLen;
   }
 
-  return '';
+  return empty;
 }
 
 /**
- * 圧縮前の元 File オブジェクトから撮影日（YYYY-MM-DD）を自動取得する
- * 優先順:
- *   1. EXIF DateTimeOriginal (0x9003)
- *   2. EXIF DateTimeDigitized (0x9004)
- *   3. EXIF DateTime (0x0132)
- *   4. file.lastModified（妥当な日時の場合）
- *   5. 当日のローカル日付
+ * JPEG バイナリ（ArrayBuffer）の APP1 EXIF ヘッダから撮影日（YYYY-MM-DD）を抽出する純粋JS実装
  */
-export async function extractPhotoDateFromFile(file) {
+export function parseExifDateFromBuffer(arrayBuffer) {
+  return parseExifMetaFromBuffer(arrayBuffer).date;
+}
+
+/**
+ * 圧縮前の元 File オブジェクトから EXIF 撮影日時・GPS座標を一括抽出する
+ * - GPS が取れない／不正値の場合は gps: null を返す
+ */
+export async function extractPhotoExifFromFile(file) {
   const todayStr = formatLocalDateYmd(new Date());
-  if (!file) return todayStr;
+  if (!file) return { date: todayStr, takenAt: '', gps: null };
 
   try {
-    const slice = typeof file.slice === 'function' ? file.slice(0, 131072) : file;
+    const slice = typeof file.slice === 'function' ? file.slice(0, 262144) : file;
     if (typeof slice.arrayBuffer === 'function') {
       const buf = await slice.arrayBuffer();
-      const exifDate = parseExifDateFromBuffer(buf);
-      if (exifDate) return exifDate;
+      const meta = parseExifMetaFromBuffer(buf);
+      if (meta.date || meta.gps) {
+        let fallbackDate = meta.date;
+        if (
+          !fallbackDate &&
+          typeof file.lastModified === 'number' &&
+          Number.isFinite(file.lastModified) &&
+          file.lastModified > 0
+        ) {
+          fallbackDate = formatLocalDateYmd(new Date(file.lastModified));
+        }
+        return {
+          date: fallbackDate || todayStr,
+          takenAt: meta.takenAt || (fallbackDate ? `${fallbackDate}T00:00:00` : ''),
+          gps: meta.gps,
+        };
+      }
     }
   } catch {
     // EXIF 解析失敗時はフォールバックへ進む
   }
 
-  if (typeof file.lastModified === 'number' && Number.isFinite(file.lastModified) && file.lastModified > 0) {
-    const lmDate = formatLocalDateYmd(new Date(file.lastModified));
-    if (lmDate) return lmDate;
+  if (
+    typeof file.lastModified === 'number' &&
+    Number.isFinite(file.lastModified) &&
+    file.lastModified > 0
+  ) {
+    const lmObj = new Date(file.lastModified);
+    const lmDate = formatLocalDateYmd(lmObj);
+    if (lmDate) {
+      const hh = String(lmObj.getHours()).padStart(2, '0');
+      const mm = String(lmObj.getMinutes()).padStart(2, '0');
+      const ss = String(lmObj.getSeconds()).padStart(2, '0');
+      return { date: lmDate, takenAt: `${lmDate}T${hh}:${mm}:${ss}`, gps: null };
+    }
   }
 
-  return todayStr;
+  return { date: todayStr, takenAt: '', gps: null };
+}
+
+/**
+ * 圧縮前の元 File オブジェクトから撮影日（YYYY-MM-DD）を自動取得する
+ */
+export async function extractPhotoDateFromFile(file) {
+  const meta = await extractPhotoExifFromFile(file);
+  return meta.date;
 }

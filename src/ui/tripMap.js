@@ -1,0 +1,879 @@
+/**
+ * MotoLog 旅ルートマップ専用コントローラ（第1弾）
+ * - MapLibre GL JS v6.22.0（CVE-2026-85061 対策済み・6.4.1以降）を旅マップ表示時のみ遅延ロード
+ * - OpenFreeMap（positron / liberty / fiord）タイルを使用（APIキー不要・帰属表記維持）
+ * - 第1弾は waypoints 順の2層破線ポリライン描画（route_geojson がある場合は優先描画して第2弾と互換）
+ * - マーカードラッグ移動・マップタップでのピン追加＆未配置写真割当・トレース再生（1x/2x/4x・シーク・スポット一時停止・録画向けノイズレス表示）
+ */
+
+const MAPLIBRE_VERSION = '6.22.0';
+const MAPLIBRE_CSS_URLS = [
+  `https://cdn.jsdelivr.net/npm/maplibre-gl@${MAPLIBRE_VERSION}/dist/maplibre-gl.css`,
+  `https://unpkg.com/maplibre-gl@${MAPLIBRE_VERSION}/dist/maplibre-gl.css`,
+];
+const MAPLIBRE_ESM_URLS = [
+  `https://cdn.jsdelivr.net/npm/maplibre-gl@${MAPLIBRE_VERSION}/dist/maplibre-gl.mjs`,
+  `https://unpkg.com/maplibre-gl@${MAPLIBRE_VERSION}/dist/maplibre-gl.mjs`,
+];
+
+export const OPENFREEMAP_STYLES = {
+  positron: {
+    id: 'positron',
+    label: 'ライト',
+    url: 'https://tiles.openfreemap.org/styles/positron',
+  },
+  liberty: {
+    id: 'liberty',
+    label: '標準',
+    url: 'https://tiles.openfreemap.org/styles/liberty',
+  },
+  fiord: {
+    id: 'fiord',
+    label: 'ダーク',
+    url: 'https://tiles.openfreemap.org/styles/fiord',
+  },
+};
+
+const DEFAULT_CENTER_JP = [138.7274, 35.3606]; // 富士山周辺（初期ピン0件時）
+const DEFAULT_ZOOM_EMPTY = 5.4;
+
+let maplibreModulePromise = null;
+let maplibreCssLoaded = false;
+
+function ensureMapLibreCss() {
+  if (maplibreCssLoaded || document.querySelector('link[data-motolog-maplibre-css]')) {
+    maplibreCssLoaded = true;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const tryLoad = (idx) => {
+      if (idx >= MAPLIBRE_CSS_URLS.length) {
+        resolve();
+        return;
+      }
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = MAPLIBRE_CSS_URLS[idx];
+      link.setAttribute('data-motolog-maplibre-css', '1');
+      link.onload = () => {
+        maplibreCssLoaded = true;
+        resolve();
+      };
+      link.onerror = () => {
+        link.remove();
+        tryLoad(idx + 1);
+      };
+      document.head.appendChild(link);
+    };
+    tryLoad(0);
+  });
+}
+
+export async function loadMapLibreGl() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('オフラインのため地図タイルを読み込めません。オンライン復帰後に再読み込みしてください。');
+  }
+  if (!maplibreModulePromise) {
+    maplibreModulePromise = (async () => {
+      await ensureMapLibreCss();
+      let lastErr = null;
+      for (const url of MAPLIBRE_ESM_URLS) {
+        try {
+          const mod = await import(/* @vite-ignore */ url);
+          const resolved = mod?.Map ? mod : mod?.default?.Map ? mod.default : null;
+          if (resolved) return resolved;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      maplibreModulePromise = null;
+      throw lastErr || new Error('地図ライブラリ（MapLibre GL）の読み込みに失敗しました。');
+    })();
+  }
+  return maplibreModulePromise;
+}
+
+function extractLineCoordinatesFromGeoJson(geojson) {
+  if (!geojson || typeof geojson !== 'object') return [];
+  if (geojson.type === 'LineString' && Array.isArray(geojson.coordinates)) {
+    return geojson.coordinates.filter((c) => Array.isArray(c) && c.length >= 2);
+  }
+  if (geojson.type === 'MultiLineString' && Array.isArray(geojson.coordinates)) {
+    return geojson.coordinates.flat().filter((c) => Array.isArray(c) && c.length >= 2);
+  }
+  if (geojson.type === 'Feature' && geojson.geometry) {
+    return extractLineCoordinatesFromGeoJson(geojson.geometry);
+  }
+  if (geojson.type === 'FeatureCollection' && Array.isArray(geojson.features)) {
+    const out = [];
+    for (const f of geojson.features) {
+      out.push(...extractLineCoordinatesFromGeoJson(f));
+    }
+    return out;
+  }
+  return [];
+}
+
+function segmentDistanceDeg(a, b) {
+  const dx = (b[0] - a[0]) * Math.cos((((a[1] + b[1]) / 2) * Math.PI) / 180);
+  const dy = b[1] - a[1];
+  return Math.hypot(dx, dy);
+}
+
+function buildTracePathMetrics(coords) {
+  if (!Array.isArray(coords) || coords.length < 2) {
+    return { coords: [], cumDist: [], totalDist: 0 };
+  }
+  const cumDist = [0];
+  let total = 0;
+  for (let i = 1; i < coords.length; i += 1) {
+    total += segmentDistanceDeg(coords[i - 1], coords[i]);
+    cumDist.push(total);
+  }
+  return { coords, cumDist, totalDist: total };
+}
+
+function sampleTraceAtProgress(metrics, progress) {
+  const { coords, cumDist, totalDist } = metrics;
+  if (coords.length < 2 || totalDist <= 0) {
+    const pt = coords[0] || DEFAULT_CENTER_JP;
+    return { point: pt, partialCoords: coords.slice(0, 1) };
+  }
+  const clamped = Math.max(0, Math.min(1, progress));
+  const target = clamped * totalDist;
+  const partial = [coords[0]];
+  for (let i = 1; i < coords.length; i += 1) {
+    if (cumDist[i] < target) {
+      partial.push(coords[i]);
+    } else {
+      const segLen = cumDist[i] - cumDist[i - 1];
+      const t = segLen > 0 ? (target - cumDist[i - 1]) / segLen : 0;
+      const lng = coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t;
+      const lat = coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t;
+      const pt = [lng, lat];
+      partial.push(pt);
+      return { point: pt, partialCoords: partial };
+    }
+  }
+  return { point: coords[coords.length - 1], partialCoords: [...coords] };
+}
+
+function findClosestProgressOnPath(metrics, lng, lat) {
+  const { coords, cumDist, totalDist } = metrics;
+  if (coords.length < 2 || totalDist <= 0) return 0;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < coords.length; i += 1) {
+    const d = segmentDistanceDeg(coords[i], [lng, lat]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return cumDist[bestIdx] / totalDist;
+}
+
+export class TripRouteMapController {
+  constructor() {
+    this.map = null;
+    this.maplibregl = null;
+    this.container = null;
+    this.currentStyleId = 'positron';
+    this.currentTripId = null;
+    this.markers = [];
+    this.vehicleMarker = null;
+    this.activePopup = null;
+    this.routeData = null;
+    this.themeColor = '#2563eb';
+    this.vehicleType = 'motorcycle';
+    this.resolvePhotoUrl = () => '';
+    this.callbacks = {};
+    this.tapMode = null; // null | 'spot' | 'via' | 'assign-photo'
+    this.styleLoaded = false;
+    this.pendingDataRender = false;
+    this.lastFittedSignature = '';
+
+    // トレース再生状態
+    this.trace = {
+      isPlaying: false,
+      isPaused: false,
+      progress: 0,
+      speed: 1,
+      pauseAtSpots: true,
+      rafId: null,
+      lastFrameTs: 0,
+      holdUntilTs: 0,
+      triggeredSpotIds: new Set(),
+      metrics: { coords: [], cumDist: [], totalDist: 0 },
+      spotMilestones: [],
+    };
+  }
+
+  async mount({
+    container,
+    tripId,
+    routeData,
+    themeColor = '#2563eb',
+    vehicleType = 'motorcycle',
+    resolvePhotoUrl = () => '',
+    tapMode = null,
+    callbacks = {},
+  }) {
+    if (!container) return { ok: false, error: 'Map container missing' };
+    this.callbacks = callbacks || {};
+    this.themeColor = themeColor || '#2563eb';
+    this.vehicleType = vehicleType || 'motorcycle';
+    this.resolvePhotoUrl = resolvePhotoUrl;
+    this.tapMode = tapMode;
+    this.routeData = routeData;
+    const styleId = OPENFREEMAP_STYLES[routeData?.map_style] ? routeData.map_style : 'positron';
+
+    // 同一コンテナ・同一マップが生きていれば再利用してちらつきゼロで更新
+    if (this.map && this.container === container && this.currentTripId === tripId) {
+      if (this.currentStyleId !== styleId) {
+        this.setMapStyle(styleId);
+      } else {
+        this.updateRouteData(routeData, { fitBounds: false });
+      }
+      this.setTapMode(tapMode);
+      return { ok: true };
+    }
+
+    this.destroy();
+    this.container = container;
+    this.currentTripId = tripId;
+    this.currentStyleId = styleId;
+
+    try {
+      this.maplibregl = await loadMapLibreGl();
+    } catch (err) {
+      return { ok: false, error: err?.message || '地図を読み込めませんでした' };
+    }
+
+    // 非同期ロード中にコンテナが DOM から外れていたら中断
+    if (!container.isConnected) {
+      return { ok: false, error: 'cancelled' };
+    }
+
+    const waypoints = Array.isArray(routeData?.waypoints) ? routeData.waypoints : [];
+    const initialCenter =
+      waypoints.length > 0 ? [waypoints[0].lng, waypoints[0].lat] : DEFAULT_CENTER_JP;
+    const initialZoom = waypoints.length > 0 ? 11 : DEFAULT_ZOOM_EMPTY;
+
+    const styleUrl = OPENFREEMAP_STYLES[styleId].url;
+    try {
+      this.map = new this.maplibregl.Map({
+        container,
+        style: styleUrl,
+        center: initialCenter,
+        zoom: initialZoom,
+        attributionControl: true,
+        pitchWithRotate: false,
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || 'WebGL 地図の初期化に失敗しました' };
+    }
+
+    try {
+      this.map.addControl(
+        new this.maplibregl.NavigationControl({ showCompass: false }),
+        'bottom-right'
+      );
+    } catch {
+      // ignore
+    }
+
+    this.styleLoaded = false;
+    this.map.on('load', () => {
+      this.styleLoaded = true;
+      this._renderRouteAndMarkers({ fitBounds: true });
+    });
+
+    this.map.on('style.load', () => {
+      this.styleLoaded = true;
+      if (this.pendingDataRender) {
+        this.pendingDataRender = false;
+        this._renderRouteAndMarkers({ fitBounds: false });
+      }
+    });
+
+    this.map.on('click', (ev) => {
+      if (!this.tapMode || this.trace.isPlaying) return;
+      const lngLat = ev?.lngLat;
+      if (!lngLat) return;
+      this.callbacks.onMapTap?.({
+        lat: Number(lngLat.lat.toFixed(6)),
+        lng: Number(lngLat.lng.toFixed(6)),
+        mode: this.tapMode,
+      });
+    });
+
+    this.map.on('error', (ev) => {
+      // タイル一時失敗では落とさずログにとどめる
+      if (ev?.error) {
+        console.warn('[MotoLog TripMap] map warning:', ev.error?.message || ev.error);
+      }
+    });
+
+    this.setTapMode(tapMode);
+    return { ok: true };
+  }
+
+  setTapMode(mode) {
+    this.tapMode = mode || null;
+    if (this.map && this.map.getCanvas) {
+      const canvas = this.map.getCanvas();
+      if (canvas) {
+        canvas.style.cursor = this.tapMode && !this.trace.isPlaying ? 'crosshair' : '';
+      }
+    }
+  }
+
+  setMapStyle(styleId) {
+    const nextId = OPENFREEMAP_STYLES[styleId] ? styleId : 'positron';
+    this.currentStyleId = nextId;
+    if (!this.map) return;
+    this.styleLoaded = false;
+    this.pendingDataRender = true;
+    this.map.setStyle(OPENFREEMAP_STYLES[nextId].url);
+  }
+
+  updateRouteData(routeData, { fitBounds = false } = {}) {
+    this.routeData = routeData;
+    if (!this.map) return;
+    if (!this.styleLoaded) {
+      this.pendingDataRender = true;
+      return;
+    }
+    this._renderRouteAndMarkers({ fitBounds });
+  }
+
+  _getRouteGeometryAndStyle() {
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    const geoCoords = extractLineCoordinatesFromGeoJson(this.routeData?.route_geojson);
+    const hasRoadGeo = geoCoords.length >= 2;
+    const lineCoords = hasRoadGeo
+      ? geoCoords
+      : waypoints.map((w) => [w.lng, w.lat]);
+    return { lineCoords, isDashed: !hasRoadGeo };
+  }
+
+  _ensureRouteLayers(lineCoords, isDashed) {
+    if (!this.map || !this.styleLoaded) return;
+    const baseFeature = {
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'LineString',
+        coordinates: lineCoords.length >= 2 ? lineCoords : [],
+      },
+    };
+    const traceFeature = {
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'LineString',
+        coordinates: [],
+      },
+    };
+
+    const existingBase = this.map.getSource('motolog-route-base');
+    if (existingBase) {
+      existingBase.setData(baseFeature);
+    } else {
+      this.map.addSource('motolog-route-base', {
+        type: 'geojson',
+        data: baseFeature,
+      });
+    }
+
+    if (!this.map.getLayer('motolog-route-casing')) {
+      this.map.addLayer({
+        id: 'motolog-route-casing',
+        type: 'line',
+        source: 'motolog-route-base',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 7.5,
+          'line-opacity': 0.92,
+        },
+      });
+    }
+    if (!this.map.getLayer('motolog-route-main')) {
+      this.map.addLayer({
+        id: 'motolog-route-main',
+        type: 'line',
+        source: 'motolog-route-base',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': this.themeColor,
+          'line-width': 4.2,
+          'line-opacity': 0.96,
+          ...(isDashed ? { 'line-dasharray': [2.2, 1.5] } : {}),
+        },
+      });
+    } else {
+      this.map.setPaintProperty('motolog-route-main', 'line-color', this.themeColor);
+      this.map.setPaintProperty(
+        'motolog-route-main',
+        'line-dasharray',
+        isDashed ? [2.2, 1.5] : [1, 0]
+      );
+    }
+
+    // トレース再生用の伸びる線レイヤー
+    const existingTrace = this.map.getSource('motolog-route-trace');
+    if (!existingTrace) {
+      this.map.addSource('motolog-route-trace', {
+        type: 'geojson',
+        data: traceFeature,
+      });
+    }
+    if (!this.map.getLayer('motolog-route-trace-casing')) {
+      this.map.addLayer({
+        id: 'motolog-route-trace-casing',
+        type: 'line',
+        source: 'motolog-route-trace',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 8.5,
+          'line-opacity': 0.96,
+        },
+      });
+    }
+    if (!this.map.getLayer('motolog-route-trace-main')) {
+      this.map.addLayer({
+        id: 'motolog-route-trace-main',
+        type: 'line',
+        source: 'motolog-route-trace',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': this.themeColor,
+          'line-width': 5,
+          'line-opacity': 1,
+        },
+      });
+    } else {
+      this.map.setPaintProperty('motolog-route-trace-main', 'line-color', this.themeColor);
+    }
+  }
+
+  _clearMarkers() {
+    for (const m of this.markers) {
+      try {
+        m.remove();
+      } catch {
+        // ignore
+      }
+    }
+    this.markers = [];
+    if (this.activePopup) {
+      try {
+        this.activePopup.remove();
+      } catch {
+        // ignore
+      }
+      this.activePopup = null;
+    }
+  }
+
+  _buildSafePopupDom(wp, spotNumber) {
+    const wrap = document.createElement('div');
+    wrap.className = 'trip-map-popup';
+
+    const photoUrl = wp.photo_id ? this.resolvePhotoUrl(wp.photo_id) : '';
+    if (photoUrl) {
+      const img = document.createElement('img');
+      img.className = 'trip-map-popup-img';
+      img.src = photoUrl;
+      img.alt = wp.label || 'スポット写真';
+      wrap.appendChild(img);
+    }
+
+    const head = document.createElement('div');
+    head.className = 'trip-map-popup-title';
+    head.textContent = wp.label || (wp.kind === 'via' ? '通過点' : `スポット ${spotNumber}`);
+    wrap.appendChild(head);
+
+    if (wp.taken_at) {
+      const timeEl = document.createElement('div');
+      timeEl.className = 'trip-map-popup-sub';
+      timeEl.textContent = wp.taken_at.replace('T', ' ').slice(0, 16).replace(/-/g, '/');
+      wrap.appendChild(timeEl);
+    }
+
+    if (wp.memo) {
+      const memoEl = document.createElement('p');
+      memoEl.className = 'trip-map-popup-memo';
+      memoEl.textContent = wp.memo;
+      wrap.appendChild(memoEl);
+    }
+
+    return wrap;
+  }
+
+  _renderRouteAndMarkers({ fitBounds = false } = {}) {
+    if (!this.map || !this.maplibregl) return;
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    const { lineCoords, isDashed } = this._getRouteGeometryAndStyle();
+    this._ensureRouteLayers(lineCoords, isDashed);
+    this._clearMarkers();
+
+    let spotSeq = 0;
+    for (let i = 0; i < waypoints.length; i += 1) {
+      const wp = waypoints[i];
+      const isVia = wp.kind === 'via';
+      if (!isVia) spotSeq += 1;
+      const numLabel = spotSeq;
+      const photoUrl = !isVia && wp.photo_id ? this.resolvePhotoUrl(wp.photo_id) : '';
+
+      const el = document.createElement('div');
+      el.className = isVia
+        ? 'trip-map-marker is-via'
+        : photoUrl
+          ? 'trip-map-marker is-photo'
+          : 'trip-map-marker is-spot';
+      el.style.setProperty('--map-pin-color', this.themeColor);
+      el.setAttribute('role', 'button');
+      el.setAttribute(
+        'aria-label',
+        wp.label || (isVia ? '通過点' : `スポット ${numLabel}`)
+      );
+
+      if (photoUrl) {
+        const img = document.createElement('img');
+        img.src = photoUrl;
+        img.alt = wp.label || `スポット ${numLabel}`;
+        img.draggable = false;
+        el.appendChild(img);
+        const badge = document.createElement('span');
+        badge.className = 'trip-map-marker-badge';
+        badge.textContent = String(numLabel);
+        el.appendChild(badge);
+      } else if (!isVia) {
+        const numSpan = document.createElement('span');
+        numSpan.className = 'trip-map-marker-num';
+        numSpan.textContent = String(numLabel);
+        el.appendChild(numSpan);
+      }
+
+      const marker = new this.maplibregl.Marker({
+        element: el,
+        draggable: !this.trace.isPlaying,
+        anchor: 'center',
+      })
+        .setLngLat([wp.lng, wp.lat])
+        .addTo(this.map);
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.trace.isPlaying) return;
+        if (this.activePopup) {
+          this.activePopup.remove();
+        }
+        const popupNode = this._buildSafePopupDom(wp, numLabel);
+        this.activePopup = new this.maplibregl.Popup({
+          offset: photoUrl ? 24 : 14,
+          closeButton: true,
+          maxWidth: '220px',
+        })
+          .setLngLat([wp.lng, wp.lat])
+          .setDOMContent(popupNode)
+          .addTo(this.map);
+      });
+
+      marker.on('dragend', () => {
+        const ll = marker.getLngLat();
+        if (!ll) return;
+        this.callbacks.onMoveWaypoint?.(
+          wp.id,
+          Number(ll.lat.toFixed(6)),
+          Number(ll.lng.toFixed(6))
+        );
+      });
+
+      this.markers.push(marker);
+    }
+
+    // 初期表示時のみ自動フィット
+    const sig = waypoints.map((w) => `${w.lat},${w.lng}`).join('|');
+    if (fitBounds && waypoints.length > 0 && sig !== this.lastFittedSignature) {
+      this.lastFittedSignature = sig;
+      this.fitToRoute();
+    }
+  }
+
+  fitToRoute() {
+    if (!this.map || !this.maplibregl) return;
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    if (waypoints.length === 0) return;
+    if (waypoints.length === 1) {
+      this.map.flyTo({ center: [waypoints[0].lng, waypoints[0].lat], zoom: 13, duration: 450 });
+      return;
+    }
+    const bounds = new this.maplibregl.LngLatBounds();
+    for (const wp of waypoints) {
+      bounds.extend([wp.lng, wp.lat]);
+    }
+    this.map.fitBounds(bounds, { padding: 48, maxZoom: 14, duration: 450 });
+  }
+
+  focusWaypoint(wp) {
+    if (!this.map || !wp) return;
+    this.map.flyTo({ center: [wp.lng, wp.lat], zoom: Math.max(this.map.getZoom(), 13), duration: 400 });
+  }
+
+  // ===== トレース再生アニメーション =====
+
+  setTraceSpeed(speed) {
+    const s = Number(speed);
+    this.trace.speed = [1, 2, 4].includes(s) ? s : 1;
+  }
+
+  setPauseAtSpots(enabled) {
+    this.trace.pauseAtSpots = Boolean(enabled);
+  }
+
+  startTrace({ speed = 1, pauseAtSpots = true } = {}) {
+    if (!this.map || !this.maplibregl) return false;
+    const { lineCoords } = this._getRouteGeometryAndStyle();
+    if (lineCoords.length < 2) return false;
+
+    this.stopTrace({ silent: true });
+    const metrics = buildTracePathMetrics(lineCoords);
+    if (metrics.totalDist <= 0) return false;
+
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    const spotMilestones = waypoints
+      .filter((w) => w.kind !== 'via')
+      .map((w) => ({
+        wp: w,
+        progress: findClosestProgressOnPath(metrics, w.lng, w.lat),
+      }))
+      .sort((a, b) => a.progress - b.progress);
+
+    this.trace.isPlaying = true;
+    this.trace.isPaused = false;
+    this.trace.progress = 0;
+    this.trace.speed = [1, 2, 4].includes(Number(speed)) ? Number(speed) : 1;
+    this.trace.pauseAtSpots = Boolean(pauseAtSpots);
+    this.trace.lastFrameTs = performance.now();
+    this.trace.holdUntilTs = 0;
+    this.trace.triggeredSpotIds = new Set();
+    this.trace.metrics = metrics;
+    this.trace.spotMilestones = spotMilestones;
+
+    // 再生中は元のベース線を薄くし、マーカーのドラッグを無効化
+    if (this.map.getLayer('motolog-route-main')) {
+      this.map.setPaintProperty('motolog-route-main', 'line-opacity', 0.25);
+    }
+    if (this.map.getLayer('motolog-route-casing')) {
+      this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.35);
+    }
+    for (const m of this.markers) {
+      try {
+        m.setDraggable(false);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.activePopup) {
+      this.activePopup.remove();
+      this.activePopup = null;
+    }
+
+    // バイク / 車マーカーを作成
+    const vEl = document.createElement('div');
+    vEl.className = 'trip-map-vehicle-marker';
+    vEl.style.setProperty('--map-pin-color', this.themeColor);
+    vEl.textContent = this.vehicleType === 'car' ? '🚗' : '🏍️';
+    this.vehicleMarker = new this.maplibregl.Marker({ element: vEl, anchor: 'center' })
+      .setLngLat(metrics.coords[0])
+      .addTo(this.map);
+
+    this.fitToRoute();
+    this.callbacks.onPlaybackStateChange?.({
+      isPlaying: true,
+      isPaused: false,
+      progress: 0,
+    });
+    this._applyTraceFrame(0);
+    this._scheduleNextFrame();
+    return true;
+  }
+
+  togglePauseTrace() {
+    if (!this.trace.isPlaying) return;
+    this.trace.isPaused = !this.trace.isPaused;
+    this.trace.lastFrameTs = performance.now();
+    this.trace.holdUntilTs = 0;
+    this.callbacks.onPlaybackStateChange?.({
+      isPlaying: true,
+      isPaused: this.trace.isPaused,
+      progress: this.trace.progress,
+    });
+    if (!this.trace.isPaused) {
+      this._scheduleNextFrame();
+    }
+  }
+
+  seekTrace(progress01) {
+    if (!this.trace.isPlaying) return;
+    const p = Math.max(0, Math.min(1, Number(progress01) || 0));
+    this.trace.progress = p;
+    this.trace.holdUntilTs = 0;
+    this.trace.triggeredSpotIds = new Set(
+      this.trace.spotMilestones.filter((m) => m.progress < p).map((m) => m.wp.id)
+    );
+    this._applyTraceFrame(p);
+    this.callbacks.onTraceProgress?.(p);
+  }
+
+  stopTrace({ silent = false } = {}) {
+    if (this.trace.rafId != null) {
+      cancelAnimationFrame(this.trace.rafId);
+      this.trace.rafId = null;
+    }
+    const wasPlaying = this.trace.isPlaying;
+    this.trace.isPlaying = false;
+    this.trace.isPaused = false;
+    this.trace.progress = 0;
+    this.trace.holdUntilTs = 0;
+    this.trace.triggeredSpotIds.clear();
+
+    if (this.vehicleMarker) {
+      try {
+        this.vehicleMarker.remove();
+      } catch {
+        // ignore
+      }
+      this.vehicleMarker = null;
+    }
+
+    if (this.map && this.styleLoaded) {
+      const traceSrc = this.map.getSource('motolog-route-trace');
+      if (traceSrc) {
+        traceSrc.setData({
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'LineString', coordinates: [] },
+        });
+      }
+      if (this.map.getLayer('motolog-route-main')) {
+        this.map.setPaintProperty('motolog-route-main', 'line-opacity', 0.96);
+      }
+      if (this.map.getLayer('motolog-route-casing')) {
+        this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.92);
+      }
+    }
+
+    for (const m of this.markers) {
+      try {
+        m.setDraggable(true);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!silent && wasPlaying) {
+      this.callbacks.onSpotPopup?.(null);
+      this.callbacks.onPlaybackStateChange?.({
+        isPlaying: false,
+        isPaused: false,
+        progress: 0,
+      });
+    }
+  }
+
+  _applyTraceFrame(progress) {
+    const sampled = sampleTraceAtProgress(this.trace.metrics, progress);
+    if (this.vehicleMarker && sampled.point) {
+      this.vehicleMarker.setLngLat(sampled.point);
+    }
+    if (this.map && this.styleLoaded) {
+      const traceSrc = this.map.getSource('motolog-route-trace');
+      if (traceSrc) {
+        traceSrc.setData({
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: sampled.partialCoords.length >= 2 ? sampled.partialCoords : [],
+          },
+        });
+      }
+    }
+  }
+
+  _scheduleNextFrame() {
+    if (!this.trace.isPlaying || this.trace.isPaused) return;
+    this.trace.rafId = requestAnimationFrame((now) => {
+      if (!this.trace.isPlaying || this.trace.isPaused) return;
+      const dtSec = Math.min(0.1, Math.max(0, (now - this.trace.lastFrameTs) / 1000));
+      this.trace.lastFrameTs = now;
+
+      if (this.trace.holdUntilTs > 0) {
+        if (now < this.trace.holdUntilTs) {
+          this._scheduleNextFrame();
+          return;
+        }
+        this.trace.holdUntilTs = 0;
+        this.callbacks.onSpotPopup?.(null);
+      }
+
+      // 1x で約 10 秒かけて全ルートをトレース
+      const baseDurationSec = 10;
+      const nextProgress = Math.min(1, this.trace.progress + (dtSec * this.trace.speed) / baseDurationSec);
+      this.trace.progress = nextProgress;
+      this._applyTraceFrame(nextProgress);
+      this.callbacks.onTraceProgress?.(nextProgress);
+
+      // スポット通過チェック
+      for (const ms of this.trace.spotMilestones) {
+        if (this.trace.triggeredSpotIds.has(ms.wp.id)) continue;
+        if (nextProgress >= ms.progress) {
+          this.trace.triggeredSpotIds.add(ms.wp.id);
+          if (ms.wp.photo_id || ms.wp.label) {
+            this.callbacks.onSpotPopup?.(ms.wp);
+            if (this.trace.pauseAtSpots && ms.wp.photo_id) {
+              this.trace.holdUntilTs = now + 1350;
+              break;
+            }
+          }
+        }
+      }
+
+      if (nextProgress >= 1) {
+        this.trace.isPaused = true;
+        this.callbacks.onPlaybackStateChange?.({
+          isPlaying: true,
+          isPaused: true,
+          progress: 1,
+        });
+        return;
+      }
+
+      this._scheduleNextFrame();
+    });
+  }
+
+  destroy() {
+    this.stopTrace({ silent: true });
+    this._clearMarkers();
+    if (this.map) {
+      try {
+        this.map.remove();
+      } catch {
+        // ignore
+      }
+      this.map = null;
+    }
+    this.container = null;
+    this.currentTripId = null;
+    this.styleLoaded = false;
+    this.pendingDataRender = false;
+    this.lastFittedSignature = '';
+  }
+}

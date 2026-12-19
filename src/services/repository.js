@@ -5,13 +5,14 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=97';
+} from '../utils/bikeKnowledge.js?v=98';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=98';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -819,9 +820,12 @@ function normalizeTripSpots(list) {
   let distanceMeta = null;
   let coverMeta = null;
   let splitConfig = null;
+  let routeMeta = null;
   for (const item of src) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'split_config') {
+    if (item.entry_type === 'route_meta') {
+      routeMeta = normalizeTripRouteData(item);
+    } else if (item.entry_type === 'split_config') {
       const seenIds = new Set();
       const members = [];
       if (Array.isArray(item.members)) {
@@ -1001,7 +1005,19 @@ function normalizeTripSpots(list) {
   if (splitConfig) {
     result.push(splitConfig);
   }
+  if (routeMeta) {
+    result.push(routeMeta);
+  }
   return result;
+}
+
+function isMissingTripRouteColumnsError(error) {
+  const msg = String(error?.message || error?.details || '');
+  const code = String(error?.code || '');
+  return (
+    /(waypoints|route_geojson|route_profile|avoid_highways|route_distance_km|route_duration_min|map_style)/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache|Could not find/i.test(msg))
+  );
 }
 
 function buildTripPayload(input) {
@@ -3257,6 +3273,91 @@ export class MotoRepository {
   }
 
   /**
+   * 旅ルート（waypoints / route_geojson / route_profile / avoid_highways / map_style 等）を更新する
+   * - 新規カラム未適用（SQL 未実行）時は自動的に trip_logs.spots JSONB 内の route_meta へフォールバック保存
+   */
+  async updateTripRoute(tripId, routeData, combinedSpotsWithRouteMeta, { fromQueue = false } = {}) {
+    const normRoute = normalizeTripRouteData(routeData);
+    const normalizedSpots = normalizeTripSpots(combinedSpotsWithRouteMeta);
+    const nativePatch = {
+      spots: normalizedSpots,
+      waypoints: normRoute.waypoints,
+      route_geojson: normRoute.route_geojson,
+      route_profile: normRoute.route_profile,
+      avoid_highways: normRoute.avoid_highways,
+      route_distance_km: normRoute.route_distance_km,
+      route_duration_min: normRoute.route_duration_min,
+      map_style: normRoute.map_style,
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.trip_logs)) db.trip_logs = [];
+      const idx = db.trip_logs.findIndex((t) => t.id === tripId);
+      if (idx === -1) throw new Error('旅ログが見つかりません');
+      db.trip_logs[idx] = {
+        ...db.trip_logs[idx],
+        ...nativePatch,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      this._notifyDemoBroadcast('trip_logs');
+      return db.trip_logs[idx];
+    }
+
+    const queueFallback = async () => {
+      if (!fromQueue) {
+        await this._queueOfflineOp('updateTripRoute', {
+          entityId: tripId,
+          payload: normRoute,
+          options: { combinedSpots: normalizedSpots },
+        });
+      }
+      return {
+        id: tripId,
+        ...nativePatch,
+        updated_at: new Date().toISOString(),
+        _offlineQueued: true,
+      };
+    };
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      if (fromQueue) throw new Error('オフラインのため同期を保留しました');
+      return queueFallback();
+    }
+
+    try {
+      let { data, error } = await client
+        .from('trip_logs')
+        .update(nativePatch)
+        .eq('id', tripId)
+        .select()
+        .single();
+
+      if (error && isMissingTripRouteColumnsError(error)) {
+        const fallbackRes = await client
+          .from('trip_logs')
+          .update({ spots: normalizedSpots })
+          .eq('id', tripId)
+          .select()
+          .single();
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
+
+      if (error) {
+        if (!fromQueue && isLikelyNetworkError(error)) return queueFallback();
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
+      throw err;
+    }
+  }
+
+  /**
    * 旅の逐一追加コスト（高速・有料／駐車場代）明細または合計金額を一括安全更新する
    */
   async updateTripExpenses(tripId, combinedSpotsAndMeta, costOverrides = {}, { fromQueue = false } = {}) {
@@ -4268,6 +4369,13 @@ export class MotoRepository {
           entityId,
           payload || [],
           options?.costOverrides || {},
+          { fromQueue: true }
+        );
+      case 'updateTripRoute':
+        return this.updateTripRoute(
+          entityId,
+          payload || {},
+          options?.combinedSpots || [],
           { fromQueue: true }
         );
       case 'patchTripSync':

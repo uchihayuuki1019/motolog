@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=97';
+} from '../utils/bikeKnowledge.js?v=98';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,8 +49,8 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=97';
-import { compressImageFile, formatBytes } from '../utils/imageCompressor.js';
+} from '../utils/fuelCalculator.js?v=98';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -5315,11 +5315,21 @@ export class ModalManager {
                 targetFiles.length > 1
                   ? `写真を圧縮しています... (${i + 1}/${targetFiles.length}枚)`
                   : '写真を圧縮しています...';
+              const exifMeta = await extractPhotoExifFromFile(targetFiles[i]).catch(() => ({
+                date: '',
+                takenAt: '',
+                gps: null,
+              }));
               const compressed = await compressImageFile(targetFiles[i], {
                 maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
                 quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
               });
-              compressedList.push(compressed);
+              compressedList.push({
+                ...compressed,
+                exifGps: exifMeta?.gps || null,
+                takenAt: exifMeta?.takenAt || '',
+                exifDate: exifMeta?.date || '',
+              });
             }
 
             newCompressedPhotos = [...newCompressedPhotos, ...compressedList].slice(
@@ -5327,14 +5337,17 @@ export class ModalManager {
               Math.max(0, MAX_PHOTOS - keptPhotos.length)
             );
 
+            const gpsDetectedCount = newCompressedPhotos.filter((p) => Boolean(p.exifGps)).length;
+            const gpsHint =
+              gpsDetectedCount > 0 ? ` ・ 📍位置情報 ${gpsDetectedCount}枚検出` : '';
             const totalOrig = newCompressedPhotos.reduce((s, p) => s + (p.originalSize || 0), 0);
             const totalComp = newCompressedPhotos.reduce((s, p) => s + (p.compressedSize || 0), 0);
             const pct = totalOrig > 0 ? Math.max(0, Math.round((1 - totalComp / totalOrig) * 100)) : 0;
             statusEl.className = 'compression-status is-done';
             statusEl.innerHTML =
               newCompressedPhotos.length > 1
-                ? `<strong>${newCompressedPhotos.length}枚の圧縮完了:</strong> ${formatBytes(totalOrig)} → <strong>${formatBytes(totalComp)}</strong> (-${pct}%)`
-                : `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${newCompressedPhotos[0].originalWidth}×${newCompressedPhotos[0].originalHeight} (${formatBytes(newCompressedPhotos[0].originalSize)}) → ${newCompressedPhotos[0].width}×${newCompressedPhotos[0].height} (${formatBytes(newCompressedPhotos[0].compressedSize)}, -${newCompressedPhotos[0].reductionPercent}%)`;
+                ? `<strong>${newCompressedPhotos.length}枚の圧縮完了:</strong> ${formatBytes(totalOrig)} → <strong>${formatBytes(totalComp)}</strong> (-${pct}%)${gpsHint}`
+                : `<strong>圧縮完了（JPEG ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%）:</strong> ${newCompressedPhotos[0].originalWidth}×${newCompressedPhotos[0].originalHeight} (${formatBytes(newCompressedPhotos[0].originalSize)}) → ${newCompressedPhotos[0].width}×${newCompressedPhotos[0].height} (${formatBytes(newCompressedPhotos[0].compressedSize)}, -${newCompressedPhotos[0].reductionPercent}%)${gpsHint}`;
           } catch (err) {
             statusEl.hidden = true;
             errEl.textContent = err.message || '写真の圧縮に失敗しました。';

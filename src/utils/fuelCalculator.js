@@ -904,6 +904,185 @@ export function normalizeSplitConfig(raw) {
   };
 }
 
+export const TRIP_MAP_STYLES = ['positron', 'liberty', 'fiord'];
+export const TRIP_ROUTE_PROFILES = ['motorcycle', 'motor_scooter', 'auto'];
+const TRIP_WAYPOINT_SOURCES = ['exif', 'gmaps_dir', 'gmaps_place', 'manual'];
+
+export function getDefaultRouteProfileForBike(bike) {
+  if (!bike || typeof bike !== 'object') return 'motorcycle';
+  if (bike.vehicle_type === 'car') return 'auto';
+  const cc = Number(bike.displacement_cc);
+  if (bike.bike_category === 'scooter' || (Number.isFinite(cc) && cc > 0 && cc <= 125)) {
+    return 'motor_scooter';
+  }
+  return 'motorcycle';
+}
+
+export function computeHaversineKm(lat1, lng1, lat2, lng2) {
+  const a1 = Number(lat1);
+  const o1 = Number(lng1);
+  const a2 = Number(lat2);
+  const o2 = Number(lng2);
+  if (![a1, o1, a2, o2].every(Number.isFinite)) return 0;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371.0088;
+  const dLat = toRad(a2 - a1);
+  const dLng = toRad(o2 - o1);
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLng / 2);
+  const h = s1 * s1 + Math.cos(toRad(a1)) * Math.cos(toRad(a2)) * s2 * s2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(Math.max(0, h))));
+}
+
+export function computeStraightRouteDistanceKm(waypoints = []) {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) return null;
+  let total = 0;
+  for (let i = 1; i < waypoints.length; i += 1) {
+    total += computeHaversineKm(
+      waypoints[i - 1].lat,
+      waypoints[i - 1].lng,
+      waypoints[i].lat,
+      waypoints[i].lng
+    );
+  }
+  return Number(total.toFixed(2));
+}
+
+export function normalizeTripWaypoint(raw, fallbackOrder = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const lat = Number(raw.lat);
+  const lng = Number(raw.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (lat === 0 && lng === 0) return null;
+
+  const kind = raw.kind === 'via' ? 'via' : 'spot';
+  const source = TRIP_WAYPOINT_SOURCES.includes(raw.source) ? raw.source : 'manual';
+  const orderNum = Number(raw.order);
+  const id =
+    String(raw.id || '').trim() ||
+    `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${fallbackOrder}`;
+
+  return {
+    id,
+    order: Number.isFinite(orderNum) && orderNum >= 0 ? Math.floor(orderNum) : fallbackOrder,
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    label: String(raw.label || '').trim().slice(0, 80),
+    kind,
+    photo_id: String(raw.photo_id || '').trim(),
+    taken_at: String(raw.taken_at || '').trim(),
+    source,
+    memo: String(raw.memo || '').trim().slice(0, 300),
+  };
+}
+
+export function normalizeTripRouteData(raw, bike = null) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawWaypoints = Array.isArray(src.waypoints) ? src.waypoints : [];
+  const waypoints = rawWaypoints
+    .map((wp, idx) => normalizeTripWaypoint(wp, idx))
+    .filter(Boolean)
+    .sort((a, b) => a.order - b.order)
+    .map((wp, idx) => ({ ...wp, order: idx }));
+
+  const rawGeo = src.route_geojson && typeof src.route_geojson === 'object' ? src.route_geojson : null;
+  const route_geojson =
+    rawGeo && (rawGeo.type === 'Feature' || rawGeo.type === 'FeatureCollection' || rawGeo.type === 'LineString' || rawGeo.type === 'MultiLineString')
+      ? rawGeo
+      : null;
+
+  const defaultProfile = getDefaultRouteProfileForBike(bike);
+  const route_profile = TRIP_ROUTE_PROFILES.includes(src.route_profile)
+    ? src.route_profile
+    : defaultProfile;
+  const avoid_highways = Boolean(src.avoid_highways);
+
+  const distRaw = src.route_distance_km;
+  const route_distance_km =
+    distRaw !== '' && distRaw != null && Number.isFinite(Number(distRaw))
+      ? Math.max(0, Number(Number(distRaw).toFixed(2)))
+      : null;
+
+  const durRaw = src.route_duration_min;
+  const route_duration_min =
+    durRaw !== '' && durRaw != null && Number.isFinite(Number(durRaw))
+      ? Math.max(0, Number(Number(durRaw).toFixed(1)))
+      : null;
+
+  const map_style = TRIP_MAP_STYLES.includes(src.map_style) ? src.map_style : 'positron';
+
+  return {
+    id: String(src.id || 'trip-route-meta'),
+    entry_type: 'route_meta',
+    waypoints,
+    route_geojson,
+    route_profile,
+    avoid_highways,
+    route_distance_km,
+    route_duration_min,
+    map_style,
+  };
+}
+
+/**
+ * 旅ルートへのピン追加の単一入口（第1弾：EXIF自動抽出・手動追加・未配置写真割当・通過点差し込み / 第2弾：URL展開取込をそのまま接続可能）
+ */
+export function addWaypointsToRoute(
+  currentRoute,
+  incomingWaypoints = [],
+  { insertAt = null, sortByTakenAt = false, bike = null, clearRouteGeojson = true } = {}
+) {
+  const base = normalizeTripRouteData(currentRoute, bike);
+  const list = Array.isArray(incomingWaypoints) ? incomingWaypoints : [incomingWaypoints];
+  const existingPhotoIds = new Set(base.waypoints.map((w) => w.photo_id).filter(Boolean));
+
+  const validIncoming = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const norm = normalizeTripWaypoint(list[i], base.waypoints.length + i);
+    if (!norm) continue;
+    if (norm.photo_id && existingPhotoIds.has(norm.photo_id)) continue;
+    if (norm.photo_id) existingPhotoIds.add(norm.photo_id);
+    validIncoming.push(norm);
+  }
+
+  if (validIncoming.length === 0) return base;
+
+  let merged;
+  if (typeof insertAt === 'number' && Number.isFinite(insertAt)) {
+    const pos = Math.max(0, Math.min(base.waypoints.length, Math.floor(insertAt)));
+    merged = [...base.waypoints.slice(0, pos), ...validIncoming, ...base.waypoints.slice(pos)];
+  } else {
+    merged = [...base.waypoints, ...validIncoming];
+  }
+
+  if (sortByTakenAt) {
+    merged = merged
+      .map((wp, idx) => ({ wp, idx }))
+      .sort((a, b) => {
+        const ta = a.wp.taken_at || '';
+        const tb = b.wp.taken_at || '';
+        if (ta && tb && ta !== tb) return ta.localeCompare(tb);
+        if (ta && !tb) return -1;
+        if (!ta && tb) return 1;
+        return a.idx - b.idx;
+      })
+      .map((x) => x.wp);
+  }
+
+  const reindexed = merged.map((wp, idx) => ({ ...wp, order: idx }));
+  return normalizeTripRouteData(
+    {
+      ...base,
+      waypoints: reindexed,
+      route_geojson: clearRouteGeojson ? null : base.route_geojson,
+      route_distance_km: clearRouteGeojson ? null : base.route_distance_km,
+      route_duration_min: clearRouteGeojson ? null : base.route_duration_min,
+    },
+    bike
+  );
+}
+
 /**
  * trip_logs.spots JSONB 配列から以下を綺麗に分離する
  * - spots: 立ち寄りスポット・写真投稿（スポット名なしの写真のみ投稿も許可）
@@ -933,10 +1112,13 @@ export function splitTripSpotsAndExpenses(trip) {
   let distanceMeta = null;
   let coverMeta = null;
   let splitConfig = null;
+  let routeMeta = null;
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    if (item.entry_type === 'split_config') {
+    if (item.entry_type === 'route_meta') {
+      routeMeta = normalizeTripRouteData(item);
+    } else if (item.entry_type === 'split_config') {
       splitConfig = normalizeSplitConfig(item);
     } else if (item.entry_type === 'cover_meta') {
       const p = String(item.photo_path || '').trim();
@@ -1055,6 +1237,29 @@ export function splitTripSpotsAndExpenses(trip) {
     }
   }
 
+  // trip_logs ネイティブのルートカラム（マイグレーション適用済み）と spots 内 route_meta を統合
+  const hasNativeRouteCols =
+    Array.isArray(trip?.waypoints) ||
+    trip?.route_geojson != null ||
+    typeof trip?.route_profile === 'string' ||
+    typeof trip?.map_style === 'string';
+  if (hasNativeRouteCols) {
+    const nativeWaypoints = Array.isArray(trip?.waypoints) ? trip.waypoints : null;
+    const mergedRouteSrc = {
+      ...(routeMeta || {}),
+      ...(nativeWaypoints && (nativeWaypoints.length > 0 || !(routeMeta?.waypoints?.length > 0))
+        ? { waypoints: nativeWaypoints }
+        : {}),
+      ...(trip?.route_geojson != null ? { route_geojson: trip.route_geojson } : {}),
+      ...(trip?.route_profile ? { route_profile: trip.route_profile } : {}),
+      ...(typeof trip?.avoid_highways === 'boolean' ? { avoid_highways: trip.avoid_highways } : {}),
+      ...(trip?.route_distance_km != null ? { route_distance_km: trip.route_distance_km } : {}),
+      ...(trip?.route_duration_min != null ? { route_duration_min: trip.route_duration_min } : {}),
+      ...(trip?.map_style ? { map_style: trip.map_style } : {}),
+    };
+    routeMeta = normalizeTripRouteData(mergedRouteSrc);
+  }
+
   const costOverrides = Array.from(overrideByType.values());
   const costOverrideMap = {
     fuel: overrideByType.has('fuel') ? overrideByType.get('fuel').amount : null,
@@ -1075,6 +1280,7 @@ export function splitTripSpotsAndExpenses(trip) {
     manualDistance: distanceMeta ? distanceMeta.distance_km : null,
     coverMeta,
     splitConfig,
+    routeMeta,
   };
 }
 

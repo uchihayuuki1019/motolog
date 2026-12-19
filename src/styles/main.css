@@ -10589,3 +10589,626 @@ input[type="number"] {
   background: #fef2f2;
   border-color: #fca5a5;
 }
+
+/* ==========================================================================
+   旅ルートマップ（MapLibre GL + OpenFreeMap・第1弾）
+   ========================================================================== */
+.trip-map-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 24px;
+}
+
+.trip-map-card {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trip-map-shell.is-playing-trace .trip-map-card {
+  padding: 8px;
+}
+
+.trip-map-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trip-map-style-group {
+  display: inline-flex;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 3px;
+}
+
+.trip-map-style-btn {
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.trip-map-style-btn.is-active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.trip-map-fit-btn {
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.trip-map-fit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.trip-map-stage {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #e2e8f0;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.trip-map-shell.is-playing-trace .trip-map-stage {
+  height: 440px;
+}
+
+.trip-map-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.trip-map-overlay-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  text-align: center;
+  background: rgba(248, 250, 252, 0.9);
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 6;
+}
+
+.trip-map-overlay-state[hidden] {
+  display: none;
+}
+
+.trip-map-overlay-state.is-error {
+  background: rgba(248, 250, 252, 0.96);
+  color: #475569;
+}
+
+.trip-map-fallback-msg {
+  max-width: 280px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.trip-map-tap-banner {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25);
+}
+
+.trip-map-tap-cancel {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.trip-map-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.trip-map-controls .btn {
+  padding: 9px 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.trip-map-controls .btn.is-mode-active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.trip-map-line-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted, #64748b);
+  line-height: 1.45;
+}
+
+/* マーカー＆ポップアップ */
+.trip-map-marker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.trip-map-marker.is-photo {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 2.5px solid var(--map-pin-color, #2563eb);
+  box-shadow: 0 0 0 2px #ffffff, 0 4px 12px rgba(15, 23, 42, 0.32);
+  background: #ffffff;
+  overflow: visible;
+}
+
+.trip-map-marker.is-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+
+.trip-map-marker-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--map-pin-color, #2563eb);
+  color: #ffffff;
+  border: 1.5px solid #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.trip-map-marker.is-spot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--map-pin-color, #2563eb);
+  color: #ffffff;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.3);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.trip-map-marker.is-via {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--map-pin-color, #2563eb);
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.32);
+}
+
+.trip-map-vehicle-marker {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid var(--map-pin-color, #2563eb);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.trip-map-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 140px;
+}
+
+.trip-map-popup-img {
+  width: 100%;
+  height: 92px;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+}
+
+.trip-map-popup-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.trip-map-popup-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.trip-map-popup-memo {
+  margin: 0;
+  font-size: 11.5px;
+  color: #334155;
+  line-height: 1.4;
+}
+
+/* トレース再生バー＆スポット通過ポップ */
+.trip-map-trace-popup {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.35);
+}
+
+.trip-map-trace-popup[hidden] {
+  display: none;
+}
+
+.trip-map-trace-popup-img {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.trip-map-trace-popup-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.trip-map-trace-popup-text strong {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trip-map-trace-popup-text span {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.trip-map-trace-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.trip-map-trace-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.trip-map-speed-group {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.trip-map-speed-btn {
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.trip-map-speed-btn.is-active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.trip-map-trace-seek {
+  width: 100%;
+  accent-color: var(--theme-ink-on-light, #2563eb);
+}
+
+.trip-map-trace-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #475569;
+  font-weight: 600;
+}
+
+/* 未配置の写真トレイ */
+.trip-map-hint {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--text-muted, #64748b);
+}
+
+.trip-map-unplaced-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.trip-map-unplaced-item {
+  width: 96px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border, #e2e8f0);
+  background: #ffffff;
+}
+
+.trip-map-unplaced-item.is-active {
+  border-color: #0f172a;
+  background: #f8fafc;
+}
+
+.trip-map-unplaced-item img {
+  width: 100%;
+  height: 70px;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+}
+
+.trip-map-unplaced-btn {
+  border: none;
+  background: #f1f5f9;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.trip-map-unplaced-item.is-active .trip-map-unplaced-btn {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+/* ルート地点一覧 */
+.trip-map-wp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.trip-map-wp-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+}
+
+.trip-map-wp-card.is-via {
+  background: #f8fafc;
+  padding: 7px 10px;
+}
+
+.trip-map-wp-card.is-editing {
+  display: block;
+  background: #f8fafc;
+}
+
+.trip-map-wp-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.trip-map-wp-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid var(--theme-ink-on-light, #2563eb);
+  flex-shrink: 0;
+}
+
+.trip-map-wp-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.trip-map-wp-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--theme-ink-on-light, #2563eb);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.trip-map-wp-dot {
+  width: 12px;
+  height: 12px;
+  margin: 0 7px;
+  border-radius: 50%;
+  background: var(--theme-ink-on-light, #2563eb);
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px #cbd5e1;
+  flex-shrink: 0;
+}
+
+.trip-map-wp-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.trip-map-wp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.trip-map-wp-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.trip-map-wp-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.trip-map-wp-badge.is-source {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.trip-map-wp-memo {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trip-map-wp-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.trip-map-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.trip-map-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.trip-map-icon-btn.is-danger {
+  color: #dc2626;
+}
+
+.trip-map-insert-row {
+  display: flex;
+  justify-content: center;
+  padding: 1px 0;
+}
+
+.trip-map-insert-via-btn {
+  border: 1px dashed #cbd5e1;
+  background: transparent;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}

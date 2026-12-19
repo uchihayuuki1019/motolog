@@ -1,4 +1,4 @@
-const CACHE_NAME = 'motolog-shell-v97';
+const CACHE_NAME = 'motolog-shell-v98';
 const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
 const KEY_IMAGE_MAX_ENTRIES = 50;
 const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
@@ -25,6 +25,7 @@ const APP_SHELL_ASSETS = [
   './src/ui/chart.js',
   './src/ui/lightbox.js',
   './src/ui/modals.js',
+  './src/ui/tripMap.js',
 ];
 
 async function trimKeyImageCache(cache) {
