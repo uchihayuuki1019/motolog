@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=115';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=115';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=116';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=116';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=115';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=115';
+} from './services/offlineStore.js?v=116';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=116';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=115';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=115';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=115';
-import { ModalManager } from './ui/modals.js?v=115';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=115';
+} from './services/supabaseClient.js?v=116';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=116';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=116';
+import { ModalManager } from './ui/modals.js?v=116';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=116';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=115';
+} from './utils/bikeKnowledge.js?v=116';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=115';
+} from './utils/currency.js?v=116';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=115';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=115';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=115';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=115';
+} from './utils/fuelCalculator.js?v=116';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=116';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=116';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=116';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -95,8 +95,15 @@ const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
 const GARAGE_DEFAULT_TAB_KEY = 'motolog_garage_default_tab_v1';
 const TRIP_MAP_SHOW_NUMBERS_KEY = 'motolog_trip_map_show_numbers_v1';
 const TRIP_MAP_MARKER_MODE_KEY = 'motolog_trip_map_marker_mode_v1';
-const TRIP_MAP_TERRAIN_KEY = 'motolog_trip_map_terrain_v1';
+const LEGACY_TRIP_MAP_TERRAIN_KEY = 'motolog_trip_map_terrain_v1';
 const PENDING_FRIEND_LOOKUP_KEY = 'motolog_pending_friend_lookup_v1';
+
+// 過去バージョンの 3D 地形保存値が残っていても起動時に削除し、常に 3D OFF から開始する
+try {
+  localStorage.removeItem(LEGACY_TRIP_MAP_TERRAIN_KEY);
+} catch {
+  // ignore
+}
 
 function loadTripMapMarkerMode() {
   try {
@@ -106,12 +113,13 @@ function loadTripMapMarkerMode() {
   }
 }
 
-function loadTripMapTerrainEnabled() {
-  try {
-    return localStorage.getItem(TRIP_MAP_TERRAIN_KEY) === '1';
-  } catch {
-    return false;
-  }
+function syncTripMapTerrainButtonUi(enabled, btnEl = null) {
+  const isOn = Boolean(enabled);
+  const btn = btnEl || appRoot?.querySelector?.('[data-trip-map-toggle-terrain]');
+  if (!btn) return;
+  btn.classList.toggle('is-active', isOn);
+  btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+  btn.textContent = isOn ? '⛰️ 3D ON' : '⛰️ 3D OFF';
 }
 
 // ?friend=username 招待リンクを初期起動時に記憶し、URL からクリーンアップ（認証後へ自動引き継ぎ）
@@ -258,7 +266,7 @@ const state = {
   tripMapFullscreenOpen: false,
   tripMapShowNumbers: loadTripMapShowNumbers(),
   tripMapMarkerMode: loadTripMapMarkerMode(), // 'photo' | 'pin'
-  tripMapTerrainEnabled: loadTripMapTerrainEnabled(),
+  tripMapTerrainEnabled: false,
   tripMapDroneActive: false,
   tripMapInsertViaContext: null, // { insertAt, prevWp, nextWp } | null
   tripMapAutoStartTrace: false,
@@ -2002,6 +2010,8 @@ function renderMainApp() {
     document.documentElement.classList.add('modal-open');
     mountFullscreenTripRouteMap(tripMapFullscreenContainer);
   } else {
+    state.tripMapTerrainEnabled = false;
+    state.tripMapDroneActive = false;
     tripMapModalController.destroy();
     const anyOtherModal = Boolean(
       document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open, .cover-crop-overlay')
@@ -6761,7 +6771,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               ${droneActive ? '⏹ 旋回停止' : '🛸 ドローン'}
             </button>
             <button type="button" class="trip-map-ctrl-chip ${terrainEnabled ? 'is-active' : ''}" data-trip-map-toggle-terrain aria-pressed="${terrainEnabled ? 'true' : 'false'}" title="3D立体地形を切替">
-              ${terrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D地形'}
+              ${terrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D OFF'}
             </button>
           </div>
         `
@@ -7057,6 +7067,11 @@ async function mountFullscreenTripRouteMap(container) {
     terrainEnabled: Boolean(state.tripMapTerrainEnabled),
     callbacks: {
       onStyleWarning: (msg) => showToast(msg, 'warn'),
+      onTerrainStateChange: (enabled, reason) => {
+        state.tripMapTerrainEnabled = Boolean(enabled);
+        syncTripMapTerrainButtonUi(state.tripMapTerrainEnabled);
+        if (reason) showToast(reason, 'warn');
+      },
       onDroneStateChange: (active) => {
         state.tripMapDroneActive = Boolean(active);
         const btn = appRoot.querySelector('[data-trip-map-toggle-drone]');
@@ -9000,6 +9015,7 @@ function bindMainEvents() {
         state.tripMapFocusedWaypointId = null;
         state.tripMapEditMode = false;
         state.tripMapFullscreenOpen = false;
+        state.tripMapTerrainEnabled = false;
         state.tripMapDroneActive = false;
         state.tripMapAutoStartTrace = false;
       }
@@ -9033,6 +9049,8 @@ function bindMainEvents() {
     state.tripMapInsertViaContext = null;
     state.tripMapAutoStartTrace = false;
     state.tripMapFocusedWaypointId = null;
+    state.tripMapTerrainEnabled = false;
+    state.tripMapDroneActive = false;
     tripMapController.clearFocus({ fitBounds: true });
     state.tripMapFullscreenOpen = true;
     render();
@@ -9040,6 +9058,7 @@ function bindMainEvents() {
   appRoot.querySelector('[data-trip-map-close-fullscreen]')?.addEventListener('click', () => {
     tripMapModalController.stopDroneOrbit({ resetPitch: false, silent: true });
     tripMapModalController.stopTrace({ silent: true });
+    state.tripMapTerrainEnabled = false;
     state.tripMapDroneActive = false;
     state.tripMapTracePlaying = false;
     state.tripMapTracePaused = false;
@@ -9108,18 +9127,10 @@ function bindMainEvents() {
   });
   appRoot.querySelector('[data-trip-map-toggle-terrain]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
-    state.tripMapTerrainEnabled = !state.tripMapTerrainEnabled;
-    try {
-      localStorage.setItem(TRIP_MAP_TERRAIN_KEY, state.tripMapTerrainEnabled ? '1' : '0');
-    } catch {
-      // ignore
-    }
-    tripMapModalController.setTerrainEnabled(state.tripMapTerrainEnabled);
-    if (btn) {
-      btn.classList.toggle('is-active', state.tripMapTerrainEnabled);
-      btn.setAttribute('aria-pressed', state.tripMapTerrainEnabled ? 'true' : 'false');
-      btn.textContent = state.tripMapTerrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D地形';
-    }
+    const nextEnabled = !state.tripMapTerrainEnabled;
+    const applied = tripMapModalController.setTerrainEnabled(nextEnabled);
+    state.tripMapTerrainEnabled = Boolean(applied);
+    syncTripMapTerrainButtonUi(state.tripMapTerrainEnabled, btn);
   });
   appRoot.querySelector('[data-trip-map-toggle-numbers]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
@@ -9169,6 +9180,8 @@ function bindMainEvents() {
       state.tripMapAssignPhoto = null;
       state.tripMapInsertViaContext = null;
       state.tripMapTapMode = mode || 'spot';
+      state.tripMapTerrainEnabled = false;
+      state.tripMapDroneActive = false;
       state.tripMapFullscreenOpen = true;
       render();
     });
@@ -9177,6 +9190,8 @@ function bindMainEvents() {
     state.tripMapTapMode = null;
     state.tripMapAssignPhoto = null;
     state.tripMapInsertViaContext = null;
+    state.tripMapTerrainEnabled = false;
+    state.tripMapDroneActive = false;
     state.tripMapFullscreenOpen = false;
     render();
   });
@@ -9225,6 +9240,8 @@ function bindMainEvents() {
             takenAt: photoTaken,
           };
           state.tripMapInsertViaContext = null;
+          state.tripMapTerrainEnabled = false;
+          state.tripMapDroneActive = false;
           state.tripMapFullscreenOpen = true;
           render();
         },
@@ -9454,6 +9471,8 @@ function bindMainEvents() {
       state.tripMapAssignPhoto = null;
       state.tripMapInsertViaContext = { insertAt, prevWp: prev, nextWp: next };
       state.tripMapTapMode = 'insert-via';
+      state.tripMapTerrainEnabled = false;
+      state.tripMapDroneActive = false;
       state.tripMapFullscreenOpen = true;
       render();
     });

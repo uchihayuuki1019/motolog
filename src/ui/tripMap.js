@@ -589,6 +589,8 @@ export class TripRouteMapController {
     };
     this.styleLoaded = false;
     this.pendingDataRender = false;
+    this.pendingTerrainApply = false;
+    this.pendingTerrainPitch = false;
     this.lastFittedSignature = '';
 
     // トレース再生状態
@@ -630,8 +632,8 @@ export class TripRouteMapController {
     this.routeData = routeData;
     this.focusPoints = Array.isArray(focusPoints) && focusPoints.length >= 2 ? focusPoints : null;
     this.markerDisplayMode = markerDisplayMode === 'pin' ? 'pin' : 'photo';
-    this.terrainEnabled = Boolean(interactive && terrainEnabled);
     const nextInteractive = Boolean(interactive);
+    const nextTerrainEnabled = Boolean(nextInteractive && terrainEnabled);
     const styleId = OPENFREEMAP_STYLES[routeData?.map_style] ? routeData.map_style : 'positron';
 
     // 同一コンテナ・同一マップ・同一インタラクティブ設定が生きていれば再利用
@@ -641,11 +643,12 @@ export class TripRouteMapController {
       this.currentTripId === tripId &&
       this.interactive === nextInteractive
     ) {
+      this.terrainEnabled = nextTerrainEnabled;
       if (this.currentStyleId !== styleId) {
         this.setMapStyle(styleId);
       } else {
         this.updateRouteData(routeData, { fitBounds: !nextInteractive });
-        if (nextInteractive) this._applyTerrainState();
+        if (nextInteractive) this._applyTerrainState({ animatePitch: false });
       }
       this.setTapMode(tapMode);
       return { ok: true };
@@ -656,6 +659,9 @@ export class TripRouteMapController {
     this.currentTripId = tripId;
     this.currentStyleId = styleId;
     this.interactive = nextInteractive;
+    this.terrainEnabled = nextTerrainEnabled;
+    this.pendingTerrainApply = false;
+    this.pendingTerrainPitch = false;
 
     try {
       this.maplibregl = await loadMapLibreGl();
@@ -684,6 +690,8 @@ export class TripRouteMapController {
         style: styleSpec,
         center: initialCenter,
         zoom: initialZoom,
+        pitch: 0,
+        bearing: 0,
         maxPitch: nextInteractive ? 75 : 0,
         maxTileCacheSize: 64,
         attributionControl: false,
@@ -729,8 +737,11 @@ export class TripRouteMapController {
       if (!this.interactive) this._applyStaticPanYTouchAction();
       this._collapseAttributionControl();
       this._renderRouteAndMarkers({ fitBounds: true });
-      if (this.interactive && this.terrainEnabled) {
-        this._applyTerrainState();
+      if (this.interactive) {
+        const shouldAnimatePitch = Boolean(this.pendingTerrainPitch);
+        this.pendingTerrainApply = false;
+        this.pendingTerrainPitch = false;
+        this._applyTerrainState({ animatePitch: shouldAnimatePitch });
       }
       if (this.focusPoints) {
         this.fitToPoints(this.focusPoints);
@@ -745,8 +756,11 @@ export class TripRouteMapController {
         this.pendingDataRender = false;
         this._renderRouteAndMarkers({ fitBounds: !this.interactive });
       }
-      if (this.interactive && this.terrainEnabled) {
-        this._applyTerrainState();
+      if (this.interactive && (this.terrainEnabled || this.pendingTerrainApply)) {
+        const shouldAnimatePitch = Boolean(this.pendingTerrainPitch);
+        this.pendingTerrainApply = false;
+        this.pendingTerrainPitch = false;
+        this._applyTerrainState({ animatePitch: shouldAnimatePitch });
       }
     });
 
@@ -866,10 +880,24 @@ export class TripRouteMapController {
     }
   }
 
-  _applyTerrainState() {
-    if (!this.map || !this.interactive || !this.styleLoaded) return;
+  _applyTerrainState({ animatePitch = false } = {}) {
+    if (!this.map || !this.interactive) return false;
+    const ready = Boolean(this.styleLoaded || this.map.isStyleLoaded?.());
+    if (!ready) {
+      this.pendingTerrainApply = true;
+      if (animatePitch) this.pendingTerrainPitch = true;
+      return Boolean(this.terrainEnabled);
+    }
+    this.styleLoaded = true;
     try {
       if (this.terrainEnabled) {
+        if (typeof this.map.setTerrain !== 'function') {
+          this.terrainEnabled = false;
+          this.pendingTerrainApply = false;
+          this.pendingTerrainPitch = false;
+          this.callbacks.onTerrainStateChange?.(false, 'この環境では 3D 地形を表示できません');
+          return false;
+        }
         if (!this.map.getSource(TERRAIN_DEM_CONFIG.sourceId)) {
           this.map.addSource(TERRAIN_DEM_CONFIG.sourceId, {
             type: 'raster-dem',
@@ -880,39 +908,60 @@ export class TripRouteMapController {
             attribution: TERRAIN_DEM_CONFIG.attribution,
           });
         }
-        if (typeof this.map.setTerrain === 'function') {
-          this.map.setTerrain({
-            source: TERRAIN_DEM_CONFIG.sourceId,
-            exaggeration: TERRAIN_DEM_CONFIG.exaggeration,
-          });
-        }
+        this.map.setTerrain({
+          source: TERRAIN_DEM_CONFIG.sourceId,
+          exaggeration: TERRAIN_DEM_CONFIG.exaggeration,
+        });
         if (typeof this.map.triggerRepaint === 'function') {
           this.map.triggerRepaint();
         }
-      } else if (typeof this.map.setTerrain === 'function') {
-        this.map.setTerrain(null);
-        if (typeof this.map.triggerRepaint === 'function') {
-          this.map.triggerRepaint();
+        if (animatePitch && !this.drone.isActive && this.map.getPitch() < 20) {
+          this.map.easeTo({ pitch: 52, duration: 500 });
         }
+        return true;
       }
+      if (typeof this.map.setTerrain === 'function') {
+        this.map.setTerrain(null);
+      }
+      if (typeof this.map.triggerRepaint === 'function') {
+        this.map.triggerRepaint();
+      }
+      if (animatePitch && !this.drone.isActive) {
+        this.map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
+      }
+      return false;
     } catch {
-      // 標高タイル非対応環境でもエラーを出さず2Dへフォールバック
+      // 標高タイル非対応や読み込み失敗時はボタン状態も 3D OFF へ同期して 2D に戻す
+      const wasEnabled = this.terrainEnabled;
+      this.terrainEnabled = false;
+      this.pendingTerrainApply = false;
+      this.pendingTerrainPitch = false;
+      try {
+        if (typeof this.map?.setTerrain === 'function') this.map.setTerrain(null);
+      } catch {
+        // ignore
+      }
+      if (wasEnabled) {
+        this.callbacks.onTerrainStateChange?.(false, '3D 地形の適用に失敗したため 2D に戻しました');
+      }
+      return false;
     }
   }
 
   setTerrainEnabled(enabled) {
-    this.terrainEnabled = Boolean(this.interactive && enabled);
-    if (!this.map || !this.interactive) return;
-    this._applyTerrainState();
-    try {
-      if (this.terrainEnabled && !this.drone.isActive && this.map.getPitch() < 15) {
-        this.map.easeTo({ pitch: 48, duration: 500 });
-      } else if (!this.terrainEnabled && !this.drone.isActive) {
-        this.map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
-      }
-    } catch {
-      // ignore
+    const want = Boolean(this.interactive && enabled);
+    if (!this.map || !this.interactive) {
+      this.terrainEnabled = false;
+      this.pendingTerrainApply = false;
+      this.pendingTerrainPitch = false;
+      return false;
     }
+    this.terrainEnabled = want;
+    if (!want) {
+      this.pendingTerrainPitch = false;
+    }
+    const result = this._applyTerrainState({ animatePitch: true });
+    return want ? Boolean(result) : false;
   }
 
   _getDroneTargetLngLat() {
@@ -1008,7 +1057,7 @@ export class TripRouteMapController {
     if (resetPitch && this.map && this.interactive) {
       try {
         this.map.easeTo({
-          pitch: this.terrainEnabled ? 48 : 0,
+          pitch: this.terrainEnabled ? 52 : 0,
           bearing: 0,
           duration: 450,
         });
@@ -1705,7 +1754,6 @@ export class TripRouteMapController {
 
   destroy() {
     this.stopDroneOrbit({ resetPitch: false, silent: true });
-    this.stopDroneOrbit({ resetPitch: false, silent: true });
     if (typeof this.drone.cleanupInputListeners === 'function') {
       this.drone.cleanupInputListeners();
       this.drone.cleanupInputListeners = null;
@@ -1723,6 +1771,9 @@ export class TripRouteMapController {
     }
     this.container = null;
     this.currentTripId = null;
+    this.terrainEnabled = false;
+    this.pendingTerrainApply = false;
+    this.pendingTerrainPitch = false;
     this.styleLoaded = false;
     this.pendingDataRender = false;
     this.lastFittedSignature = '';
