@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=125';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=125';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=126';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=126';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=125';
+} from './services/offlineStore.js?v=126';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,19 +15,21 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=125';
+} from './services/repository.js?v=126';
 import {
   getCurrentSession,
   getSupabaseClient,
   getSupabaseLoadError,
+  sendPasswordResetEmail,
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=125';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=125';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=125';
-import { ModalManager } from './ui/modals.js?v=125';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=125';
+  updateUserPassword,
+} from './services/supabaseClient.js?v=126';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=126';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=126';
+import { ModalManager } from './ui/modals.js?v=126';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=126';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +48,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=125';
+} from './utils/bikeKnowledge.js?v=126';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +69,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=125';
+} from './utils/currency.js?v=126';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +94,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=125';
-import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=125';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=125';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=125';
+} from './utils/fuelCalculator.js?v=126';
+import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=126';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=126';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=126';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -332,6 +334,8 @@ const state = {
   settingsSubView: 'main', // 'main' | 'friends'
   lastContentNav: 'garage',
   authPolicyAgreed: false,
+  pendingPasswordRecovery: false,
+  passwordRecoveryModalOpen: false,
   isOwnerAdmin: false,
   ownerReceivedFeedbackCount: 0,
   myFeedbackReports: [],
@@ -1176,15 +1180,101 @@ function applyLoadedDataToState(data) {
   }
 }
 
+async function performLogout() {
+  await repo.unsubscribeRealtime();
+  if (state.mode === 'supabase') {
+    await signOutUser().catch(() => {});
+  }
+  clearSignedUrlCache();
+  cachedKeyImagePaths.clear();
+  saveCachedKeyImagePaths();
+  state.keyImageCacheStats = null;
+  state.photoUrlMap.clear();
+  state.feedbackAttachmentUrlMap.clear();
+  state.isOwnerAdmin = false;
+  state.ownerReceivedFeedbackCount = 0;
+  state.myFeedbackReports = [];
+  state.feedbackLoaded = false;
+  clearLastAuthUser();
+  sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+  state.loadError = null;
+  state.user = null;
+  state.pendingSyncCount = 0;
+  state.screen = 'auth';
+  render();
+  showToast('ログアウトしました');
+}
+
+function requestLogoutWithConfirm() {
+  modals.openLogoutConfirmModal({
+    isSupabaseMode: state.mode === 'supabase',
+    pendingSyncCount: state.pendingSyncCount,
+    onConfirmLogout: performLogout,
+  });
+}
+
+function cleanupRecoveryUrlHash() {
+  try {
+    const u = new URL(window.location.href);
+    u.hash = '';
+    if (u.searchParams.get('type') === 'recovery') {
+      u.searchParams.delete('type');
+    }
+    window.history.replaceState({}, document.title, u.pathname + u.search);
+  } catch {
+    // ignore
+  }
+}
+
+function openPasswordRecoveryModalIfNeeded(force = false) {
+  if (!force && !state.pendingPasswordRecovery) return;
+  if (state.passwordRecoveryModalOpen) return;
+  state.pendingPasswordRecovery = false;
+  state.passwordRecoveryModalOpen = true;
+  modals.openNewPasswordModal({
+    onSubmitPassword: async (newPassword) => {
+      if (state.mode === 'supabase' || isSupabaseConfigured()) {
+        await updateUserPassword(newPassword);
+      }
+      state.passwordRecoveryModalOpen = false;
+      cleanupRecoveryUrlHash();
+      showToast('新しいパスワードを設定しました', 'success');
+    },
+  });
+  const resetOnce = () => {
+    state.passwordRecoveryModalOpen = false;
+    cleanupRecoveryUrlHash();
+  };
+  document.querySelectorAll('[data-modal-close]').forEach((el) => {
+    el.addEventListener('click', resetOnce, { once: true });
+  });
+}
+
 async function ensureSupabaseAuthListener() {
   if (state.authListenerAttached || !repo.isOnline() || !isSupabaseConfigured()) return;
   const client = await getSupabaseClient();
   if (!client) return;
   state.authListenerAttached = true;
   client.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      state.pendingPasswordRecovery = true;
+      if (session?.user) {
+        state.user = session.user;
+        saveLastAuthUser(session.user);
+      }
+      openPasswordRecoveryModalIfNeeded(true);
+      return;
+    }
     // 明確なサインアウト時のみ認証画面へ戻す（オフライン時の自動リフレッシュ失敗ではローカル表示を維持）
     if (event === 'SIGNED_OUT' && state.mode === 'supabase' && state.screen === 'app') {
       repo.unsubscribeRealtime();
+      clearSignedUrlCache();
+      cachedKeyImagePaths.clear();
+      saveCachedKeyImagePaths();
+      state.keyImageCacheStats = null;
+      state.photoUrlMap.clear();
+      state.isOwnerAdmin = false;
+      state.ownerReceivedFeedbackCount = 0;
       clearLastAuthUser();
       state.user = null;
       state.pendingSyncCount = 0;
@@ -2035,7 +2125,8 @@ function renderAuthScreen() {
             </div>
           `
               : `
-            <div class="auth-policy-footer-link">
+            <div class="auth-signin-links">
+              <button type="button" class="auth-policy-link" id="open-password-reset-btn" ${!configured ? 'disabled' : ''}>パスワードをお忘れですか？</button>
               <button type="button" class="auth-policy-link" data-open-policy-modal>プライバシーポリシー・利用規約（クローズドβ版 ${escapeHtml(APP_CONFIG.POLICY_VERSION || 'v1.0')}）を確認</button>
             </div>
           `
@@ -2070,6 +2161,17 @@ function renderAuthScreen() {
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
       modals.openPolicyModal();
+    });
+  });
+
+  appRoot.querySelector('#open-password-reset-btn')?.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const typedEmail = String(appRoot.querySelector('#auth-email')?.value || '').trim();
+    modals.openPasswordResetRequestModal({
+      defaultEmail: typedEmail,
+      onSubmitEmail: async (email) => {
+        await sendPasswordResetEmail(email);
+      },
     });
   });
 
@@ -9168,29 +9270,8 @@ function bindMainEvents() {
       showToast('データを読み込みました', 'success');
     }
   });
-  document.getElementById('banner-logout-btn')?.addEventListener('click', async () => {
-    await repo.unsubscribeRealtime();
-    if (state.mode === 'supabase') {
-      await signOutUser().catch(() => {});
-    }
-    clearSignedUrlCache();
-    cachedKeyImagePaths.clear();
-    saveCachedKeyImagePaths();
-    state.keyImageCacheStats = null;
-    state.photoUrlMap.clear();
-    state.feedbackAttachmentUrlMap.clear();
-    state.isOwnerAdmin = false;
-    state.ownerReceivedFeedbackCount = 0;
-    state.myFeedbackReports = [];
-    state.feedbackLoaded = false;
-    clearLastAuthUser();
-    sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
-    state.loadError = null;
-    state.user = null;
-    state.pendingSyncCount = 0;
-    state.screen = 'auth';
-    render();
-    showToast('ログアウトしました');
+  document.getElementById('banner-logout-btn')?.addEventListener('click', () => {
+    requestLogoutWithConfirm();
   });
 
   // ボトムナビ切替
@@ -12115,37 +12196,8 @@ function bindMainEvents() {
     showToast('デモデータを初期化しました', 'success');
   });
 
-  document.getElementById('logout-btn')?.addEventListener('click', async () => {
-    if (state.mode === 'supabase' && state.pendingSyncCount > 0) {
-      if (
-        !confirm(
-          `未同期の記録が ${state.pendingSyncCount} 件あります。オンライン復帰後に自動送信されるため通常はそのままお使いいただけますが、ログアウトしますか？`
-        )
-      ) {
-        return;
-      }
-    }
-    await repo.unsubscribeRealtime();
-    if (state.mode === 'supabase') {
-      await signOutUser().catch(() => {});
-    }
-    clearSignedUrlCache();
-    cachedKeyImagePaths.clear();
-    saveCachedKeyImagePaths();
-    state.keyImageCacheStats = null;
-    state.photoUrlMap.clear();
-    state.feedbackAttachmentUrlMap.clear();
-    state.isOwnerAdmin = false;
-    state.ownerReceivedFeedbackCount = 0;
-    state.myFeedbackReports = [];
-    state.feedbackLoaded = false;
-    clearLastAuthUser();
-    sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
-    state.user = null;
-    state.pendingSyncCount = 0;
-    state.screen = 'auth';
-    render();
-    showToast('ログアウトしました');
+  document.getElementById('logout-btn')?.addEventListener('click', () => {
+    requestLogoutWithConfirm();
   });
 }
 
@@ -14772,7 +14824,7 @@ async function bootstrap() {
   bindLongPressPhotoPreview(lightbox);
   registerServiceWorker();
 
-  // Supabase メール認証リダイレクト時のエラーパラメータを検知
+  // Supabase メール認証リダイレクト時のエラーおよびパスワード再設定（type=recovery）を検知
   const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
   const queryParams = new URLSearchParams(window.location.search);
   const authErrDesc =
@@ -14782,6 +14834,10 @@ async function bootstrap() {
     queryParams.get('error');
   if (authErrDesc) {
     state.authUrlError = authErrDesc;
+  }
+  if (hashParams.get('type') === 'recovery' || queryParams.get('type') === 'recovery') {
+    state.pendingPasswordRecovery = true;
+    setTimeout(() => openPasswordRecoveryModalIfNeeded(), 350);
   }
 
   // スリープ復帰・ネットワーク復帰時の自動再同期（Stale-While-Revalidate＋未同期キュー送信）

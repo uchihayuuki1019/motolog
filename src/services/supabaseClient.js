@@ -1,4 +1,4 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../../config.js?v=125';
+import { APP_CONFIG, isSupabaseConfigured } from '../../config.js?v=126';
 
 let supabaseInstance = null;
 let loadError = null;
@@ -120,6 +120,35 @@ export async function invokeDeleteAccount() {
   if (!data?.ok) {
     throw new Error(data?.message || 'アカウント削除処理に失敗しました');
   }
+  return data;
+}
+
+export async function sendPasswordResetEmail(email) {
+  const client = await getSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase が未設定、またはオフラインのため接続できません');
+  }
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : undefined;
+  const { error } = await client.auth.resetPasswordForEmail(
+    String(email || '').trim(),
+    redirectTo ? { redirectTo } : undefined
+  );
+  if (error) throw error;
+  return { ok: true };
+}
+
+export async function updateUserPassword(newPassword) {
+  const client = await getSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase が未設定、またはオフラインのため接続できません');
+  }
+  const { data, error } = await client.auth.updateUser({
+    password: String(newPassword || ''),
+  });
+  if (error) throw error;
   return data;
 }
 

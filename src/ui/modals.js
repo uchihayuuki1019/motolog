@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=125';
+} from '../utils/bikeKnowledge.js?v=126';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=125';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=125';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=125';
+} from '../utils/fuelCalculator.js?v=126';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=126';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=126';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=125';
+} from '../utils/mapsRouteUtils.js?v=126';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -8223,6 +8223,245 @@ export class ModalManager {
         });
 
         renderBody();
+      },
+    });
+  }
+
+  /**
+   * ログアウト確認モーダル
+   */
+  openLogoutConfirmModal({ isSupabaseMode = true, pendingSyncCount = 0, onConfirmLogout }) {
+    const syncNote =
+      isSupabaseMode && pendingSyncCount > 0
+        ? `<p class="logout-confirm-warn">※未同期の記録が ${Number(pendingSyncCount)} 件あります（オンライン復帰後に自動送信されるため通常はそのままお使いいただけます）。</p>`
+        : '';
+
+    this._openShell({
+      title: 'ログアウトしますか？',
+      subtitle: isSupabaseMode ? 'サインアウトの確認' : 'ログイン画面へ戻ります',
+      bodyHtml: `
+        <div class="form-stack">
+          <p class="settings-desc" style="margin:0;color:#334155;font-size:13.5px;line-height:1.6;">
+            端末内の画像キャッシュは安全のため削除されます。再度ログインすればデータはそのまま表示されます。
+          </p>
+          ${syncNote}
+          <div style="display:flex;gap:8px;padding-top:8px;">
+            <button type="button" class="btn btn-secondary" data-modal-close style="flex:1;">キャンセル</button>
+            <button type="button" class="btn btn-danger" id="confirm-logout-exec-btn" style="flex:1;">ログアウト</button>
+          </div>
+        </div>
+      `,
+      onMount: (root) => {
+        const execBtn = root.querySelector('#confirm-logout-exec-btn');
+        let busy = false;
+        execBtn?.addEventListener('click', async () => {
+          if (busy) return;
+          busy = true;
+          execBtn.disabled = true;
+          execBtn.textContent = '処理中...';
+          try {
+            await onConfirmLogout?.();
+            this.close();
+          } catch {
+            busy = false;
+            execBtn.disabled = false;
+            execBtn.textContent = 'ログアウト';
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * パスワード再設定メール送信モーダル（連打防止クールダウン＆登録有無非露出）
+   */
+  openPasswordResetRequestModal({ defaultEmail = '', onSubmitEmail }) {
+    this._openShell({
+      title: 'パスワードの再設定',
+      subtitle: '登録メールアドレス宛に再設定用リンクを送信します',
+      bodyHtml: `
+        <form id="pw-reset-request-form" class="form-stack">
+          <div class="field">
+            <label for="pw-reset-email">メールアドレス</label>
+            <input id="pw-reset-email" name="email" type="email" autocomplete="email" required placeholder="rider@example.com" value="${escapeHtml(defaultEmail || '')}" />
+          </div>
+          <div class="form-error" id="pw-reset-error" hidden></div>
+          <div class="pw-reset-sent-box" id="pw-reset-sent" hidden></div>
+          <div style="display:flex;gap:8px;padding-top:4px;">
+            <button type="button" class="btn btn-secondary" data-modal-close style="flex:1;">閉じる</button>
+            <button type="submit" class="btn btn-primary" id="pw-reset-submit-btn" style="flex:1.4;">再設定メールを送信</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#pw-reset-request-form');
+        const emailInput = root.querySelector('#pw-reset-email');
+        const errEl = root.querySelector('#pw-reset-error');
+        const sentEl = root.querySelector('#pw-reset-sent');
+        const submitBtn = root.querySelector('#pw-reset-submit-btn');
+        let busy = false;
+        let cooldownTimer = null;
+
+        const startCooldown = (sec = 15) => {
+          let remain = sec;
+          if (cooldownTimer) clearInterval(cooldownTimer);
+          const tick = () => {
+            if (!submitBtn || !submitBtn.isConnected) {
+              clearInterval(cooldownTimer);
+              cooldownTimer = null;
+              return;
+            }
+            if (remain <= 0) {
+              clearInterval(cooldownTimer);
+              cooldownTimer = null;
+              submitBtn.disabled = false;
+              submitBtn.textContent = '再設定メールを再送信';
+              return;
+            }
+            submitBtn.disabled = true;
+            submitBtn.textContent = `再送信まで ${remain} 秒`;
+            remain -= 1;
+          };
+          tick();
+          cooldownTimer = setInterval(tick, 1000);
+        };
+
+        form?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (busy || submitBtn?.disabled) return;
+          const email = String(emailInput?.value || '').trim();
+          if (errEl) errEl.hidden = true;
+          if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            if (errEl) {
+              errEl.textContent = '有効なメールアドレスを入力してください。';
+              errEl.hidden = false;
+            }
+            return;
+          }
+          busy = true;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = '送信中...';
+          }
+          try {
+            await onSubmitEmail?.(email);
+          } catch (err) {
+            // レート制限やオフライン等のみ通知し、アカウント存在有無は推測させない
+            const msg = String(err?.message || '').toLowerCase();
+            if (msg.includes('rate') || msg.includes('limit') || msg.includes('offline') || msg.includes('オフライン')) {
+              if (errEl) {
+                errEl.textContent = '送信に失敗しました。少し時間をおいてから再度お試しください。';
+                errEl.hidden = false;
+              }
+              busy = false;
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '再設定メールを送信';
+              }
+              return;
+            }
+          }
+          busy = false;
+          if (sentEl) {
+            sentEl.textContent =
+              '入力されたメールアドレス宛に、再設定用のリンクを送信しました（届かない場合は迷惑メールフォルダもご確認ください）。';
+            sentEl.hidden = false;
+          }
+          startCooldown(15);
+        });
+      },
+    });
+  }
+
+  /**
+   * 新しいパスワードの設定モーダル（PASSWORD_RECOVERY 復帰時）
+   */
+  openNewPasswordModal({ onSubmitPassword }) {
+    this._openShell({
+      title: '新しいパスワードの設定',
+      subtitle: '6文字以上の新しいパスワードを入力してください',
+      bodyHtml: `
+        <form id="new-password-form" class="form-stack">
+          <div class="field">
+            <label for="new-password-input">新しいパスワード</label>
+            <div class="pw-input-wrap">
+              <input id="new-password-input" name="password" type="password" autocomplete="new-password" required minlength="6" placeholder="6文字以上" />
+              <button type="button" class="pw-toggle-btn" data-toggle-pw="new-password-input" aria-label="パスワードを表示">表示</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="new-password-confirm-input">新しいパスワード（確認）</label>
+            <div class="pw-input-wrap">
+              <input id="new-password-confirm-input" name="password_confirm" type="password" autocomplete="new-password" required minlength="6" placeholder="もう一度入力" />
+              <button type="button" class="pw-toggle-btn" data-toggle-pw="new-password-confirm-input" aria-label="確認用パスワードを表示">表示</button>
+            </div>
+          </div>
+          <div class="form-error" id="new-password-error" hidden></div>
+          <div style="display:flex;gap:8px;padding-top:6px;">
+            <button type="button" class="btn btn-secondary" data-modal-close style="flex:1;">あとで</button>
+            <button type="submit" class="btn btn-primary" id="new-password-submit-btn" style="flex:1.5;">パスワードを更新</button>
+          </div>
+        </form>
+      `,
+      onMount: (root) => {
+        const form = root.querySelector('#new-password-form');
+        const pw1 = root.querySelector('#new-password-input');
+        const pw2 = root.querySelector('#new-password-confirm-input');
+        const errEl = root.querySelector('#new-password-error');
+        const submitBtn = root.querySelector('#new-password-submit-btn');
+        let busy = false;
+
+        root.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const targetId = btn.getAttribute('data-toggle-pw');
+            const input = targetId ? root.querySelector(`#${targetId}`) : null;
+            if (!input) return;
+            const show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            btn.textContent = show ? '隠す' : '表示';
+          });
+        });
+
+        form?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (busy) return;
+          if (errEl) errEl.hidden = true;
+          const v1 = String(pw1?.value || '');
+          const v2 = String(pw2?.value || '');
+          if (v1.length < 6) {
+            if (errEl) {
+              errEl.textContent = 'パスワードは 6 文字以上で入力してください。';
+              errEl.hidden = false;
+            }
+            return;
+          }
+          if (v1 !== v2) {
+            if (errEl) {
+              errEl.textContent = '確認用パスワードが一致しません。';
+              errEl.hidden = false;
+            }
+            return;
+          }
+          busy = true;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = '更新中...';
+          }
+          try {
+            await onSubmitPassword?.(v1);
+            this.close();
+          } catch (err) {
+            busy = false;
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'パスワードを更新';
+            }
+            if (errEl) {
+              errEl.textContent = err?.message || 'パスワードの更新に失敗しました。再設定リンクをもう一度お試しください。';
+              errEl.hidden = false;
+            }
+          }
+        });
       },
     });
   }
