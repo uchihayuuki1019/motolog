@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=114';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=114';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=115';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=115';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=114';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=114';
+} from './services/offlineStore.js?v=115';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=115';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=114';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=114';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=114';
-import { ModalManager } from './ui/modals.js?v=114';
-import { OPENFREEMAP_STYLES, TripRouteMapController, isLikelyOutsideJapan } from './ui/tripMap.js?v=114';
+} from './services/supabaseClient.js?v=115';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=115';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=115';
+import { ModalManager } from './ui/modals.js?v=115';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=115';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=114';
+} from './utils/bikeKnowledge.js?v=115';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=114';
+} from './utils/currency.js?v=115';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=114';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=114';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=114';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=114';
+} from './utils/fuelCalculator.js?v=115';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=115';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=115';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=115';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -6998,6 +6998,7 @@ async function mountActiveTripRouteMap(container) {
     terrainEnabled: false,
     callbacks: {
       onOpenPhoto: (targetWp, startIdx = 0) => openTripMapSpotPhotoLightbox(trip.id, targetWp, startIdx),
+      onStyleWarning: (msg) => showToast(msg, 'warn'),
       onWaypointSelect: (wpId) => {
         if (state.tripMapEditMode) return;
         state.tripMapFocusedWaypointId = wpId || null;
@@ -7055,6 +7056,7 @@ async function mountFullscreenTripRouteMap(container) {
     markerDisplayMode: state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo',
     terrainEnabled: Boolean(state.tripMapTerrainEnabled),
     callbacks: {
+      onStyleWarning: (msg) => showToast(msg, 'warn'),
       onDroneStateChange: (active) => {
         state.tripMapDroneActive = Boolean(active);
         const btn = appRoot.querySelector('[data-trip-map-toggle-drone]');
@@ -9021,9 +9023,6 @@ function bindMainEvents() {
       tripMapController.setMapStyle(styleId);
       if (state.tripMapFullscreenOpen) {
         tripMapModalController.setMapStyle(styleId);
-      }
-      if (styleId === 'satellite' && isLikelyOutsideJapan(cur.waypoints)) {
-        showToast('航空写真（国土地理院）は日本国内限定のため、海外エリアは表示されません', 'info');
       }
       render();
     });

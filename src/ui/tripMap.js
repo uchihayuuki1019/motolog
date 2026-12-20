@@ -57,88 +57,72 @@ export const OPENFREEMAP_STYLES = {
   satellite: {
     id: 'satellite',
     label: '航空写真',
-    baseUrl: 'https://tiles.openfreemap.org/styles/positron',
+    url: 'https://tiles.stadiamaps.com/styles/alidade_satellite.json',
     customTheme: 'satellite',
   },
 };
 
-// 将来的にドメイン認証済みの Stadia Alidade Satellite 等へ差し替えやすいよう衛星タイル設定を集約
-export const SATELLITE_TILE_CONFIG = {
-  sourceId: 'motolog-gsi-satellite',
-  layerId: 'motolog-gsi-satellite-layer',
-  tiles: ['https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg'],
-  tileSize: 256,
-  minzoom: 2,
-  maxzoom: 18,
-  attribution:
-    '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル（国土地理院）</a>',
+// Stadia Maps Alidade Satellite（ドメイン認証前提・APIキー埋め込みなし・日本国内外両対応）
+export const SATELLITE_STYLE_CONFIG = {
+  provider: 'stadia_alidade_satellite',
+  styleUrl: 'https://tiles.stadiamaps.com/styles/alidade_satellite.json',
+  seaFallbackBgColor: '#14263b',
 };
 
-// 3D立体地形用 DEM 設定（無料 Terrarium 形式標高タイル・APIキー不要）
+// 3D立体地形用 DEM 設定（無料 Terrarium 形式標高タイル・APIキー不要・海上欠損抑止のため maxzoom: 14）
 export const TERRAIN_DEM_CONFIG = {
   sourceId: 'motolog-terrain-dem',
   tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
   encoding: 'terrarium',
   tileSize: 256,
-  maxzoom: 15,
+  maxzoom: 14,
   exaggeration: 1.5,
   attribution: 'Mapzen / AWS Open Data Terrain',
 };
 
-function buildSatelliteRasterSource() {
-  return {
-    type: 'raster',
-    tiles: [...SATELLITE_TILE_CONFIG.tiles],
-    tileSize: SATELLITE_TILE_CONFIG.tileSize,
-    minzoom: SATELLITE_TILE_CONFIG.minzoom,
-    maxzoom: SATELLITE_TILE_CONFIG.maxzoom,
-    attribution: SATELLITE_TILE_CONFIG.attribution,
-  };
-}
-
-function buildSatelliteFallbackOnlyStyle() {
-  return {
-    version: 8,
-    name: 'MotoLog Satellite Fallback',
-    sources: {
-      [SATELLITE_TILE_CONFIG.sourceId]: buildSatelliteRasterSource(),
-    },
-    layers: [
-      {
-        id: 'motolog-sat-bg',
-        type: 'background',
-        paint: { 'background-color': '#0f172a' },
-      },
-      {
-        id: SATELLITE_TILE_CONFIG.layerId,
-        type: 'raster',
-        source: SATELLITE_TILE_CONFIG.sourceId,
-        paint: { 'raster-opacity': 1 },
-      },
-    ],
-  };
-}
-
 /**
- * 座標群が国土地理院タイル対象（日本国内）の外にある可能性が高いかを簡易判定する
- * 例: 台湾（北緯21〜25.5, 東経119.5〜122.1）など
+ * 3D地形 + 航空写真で海上タイルが黒抜け・固着する現象を防ぐスタイル補正
+ * - 全 raster レイヤーに raster-fade-duration: 0 を適用（ドレープ中の黒フェード抑止）
+ * - 最背面 background を黒(#000)ではなく海になじむダークネイビー(#14263b)に設定
+ * - 過大な maxzoom による高ズーム欠損リクエストを抑止
  */
-export function isLikelyOutsideJapan(waypoints = []) {
-  if (!Array.isArray(waypoints) || waypoints.length === 0) return false;
-  let validCount = 0;
-  let outsideCount = 0;
-  for (const w of waypoints) {
-    const lat = Number(w?.lat);
-    const lng = Number(w?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-    validCount += 1;
-    const inJapanBox = lat >= 24.0 && lat <= 46.0 && lng >= 122.8 && lng <= 154.0;
-    const inTaiwanBox = lat >= 21.5 && lat <= 25.5 && lng >= 119.3 && lng <= 122.3;
-    if (!inJapanBox || inTaiwanBox) {
-      outsideCount += 1;
+function patchSatelliteStyleFor3dTerrain(styleJson) {
+  if (!styleJson || typeof styleJson !== 'object') return styleJson;
+  const cloned = JSON.parse(JSON.stringify(styleJson));
+
+  if (cloned.sources && typeof cloned.sources === 'object') {
+    for (const src of Object.values(cloned.sources)) {
+      if (src && src.type === 'raster') {
+        if (!Number.isFinite(Number(src.maxzoom)) || Number(src.maxzoom) > 18) {
+          src.maxzoom = 18;
+        }
+      }
     }
   }
-  return validCount > 0 && outsideCount === validCount;
+
+  const layers = Array.isArray(cloned.layers) ? cloned.layers : [];
+  let hasBackground = false;
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') continue;
+    if (layer.type === 'background') {
+      hasBackground = true;
+      layer.paint = layer.paint || {};
+      layer.paint['background-color'] = SATELLITE_STYLE_CONFIG.seaFallbackBgColor;
+    } else if (layer.type === 'raster') {
+      layer.paint = layer.paint || {};
+      layer.paint['raster-fade-duration'] = 0;
+    }
+  }
+
+  if (!hasBackground) {
+    layers.unshift({
+      id: 'motolog-sea-background',
+      type: 'background',
+      paint: { 'background-color': SATELLITE_STYLE_CONFIG.seaFallbackBgColor },
+    });
+  }
+  cloned.layers = layers;
+  return cloned;
 }
 
 const customStyleJsonCache = new Map();
@@ -336,7 +320,7 @@ function transformPaintValueDeep(val, theme, layerRole) {
   return val;
 }
 
-async function resolveStyleSpec(styleId) {
+async function resolveStyleSpec(styleId, { onWarning = null } = {}) {
   const meta = OPENFREEMAP_STYLES[styleId] || OPENFREEMAP_STYLES.positron;
   if (!meta.customTheme) {
     return meta.url;
@@ -345,65 +329,31 @@ async function resolveStyleSpec(styleId) {
     return JSON.parse(JSON.stringify(customStyleJsonCache.get(meta.id)));
   }
 
-  // 航空写真（国土地理院シームレス空中写真＋OpenFreeMap 透過ラベル/境界オーバーレイ）
+  // 航空写真（Stadia Maps Alidade Satellite：ドメイン認証前提・APIキー埋め込みなし）
   if (meta.customTheme === 'satellite') {
     try {
-      if (!basePositronJsonPromise) {
-        basePositronJsonPromise = fetch(meta.baseUrl).then((res) => {
-          if (!res.ok) throw new Error(`Style fetch failed: ${res.status}`);
-          return res.json();
-        });
-      }
-      const baseJson = await basePositronJsonPromise;
-      const cloned = JSON.parse(JSON.stringify(baseJson));
-      const overlayLayers = [];
-      if (Array.isArray(cloned.layers)) {
-        for (const layer of cloned.layers) {
-          if (!layer || !layer.type) continue;
-          const id = String(layer.id || '').toLowerCase();
-          const srcLayer = String(layer['source-layer'] || '').toLowerCase();
-          // 背景塗りつぶし・面ポリゴンはすべて除外し、地名/主要道路ラベルと行政境界線のみ透過重ね
-          if (layer.type === 'symbol') {
-            const nextLayer = JSON.parse(JSON.stringify(layer));
-            nextLayer.paint = nextLayer.paint || {};
-            nextLayer.paint['text-color'] = '#ffffff';
-            nextLayer.paint['text-halo-color'] = 'rgba(15, 23, 42, 0.9)';
-            nextLayer.paint['text-halo-width'] = 1.6;
-            overlayLayers.push(nextLayer);
-          } else if (
-            layer.type === 'line' &&
-            (srcLayer.includes('boundary') || id.includes('boundary') || id.includes('border'))
-          ) {
-            const nextLayer = JSON.parse(JSON.stringify(layer));
-            nextLayer.paint = nextLayer.paint || {};
-            nextLayer.paint['line-color'] = 'rgba(255, 255, 255, 0.55)';
-            overlayLayers.push(nextLayer);
-          }
+      const res = await fetch(SATELLITE_STYLE_CONFIG.styleUrl, {
+        method: 'GET',
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      });
+      if (!res.ok) {
+        const status = res.status;
+        if (status === 401 || status === 403) {
+          onWarning?.('航空写真（Stadia Maps）のドメイン認証が未許可のため標準地図へ切り替えました');
+        } else if (status === 429) {
+          onWarning?.('航空写真の利用上限（429）に達したため標準地図へ切り替えました');
+        } else {
+          onWarning?.(`航空写真を読み込めませんでした（HTTP ${status}）。標準地図を表示します`);
         }
+        return OPENFREEMAP_STYLES.liberty.url;
       }
-      cloned.sources = {
-        ...(cloned.sources || {}),
-        [SATELLITE_TILE_CONFIG.sourceId]: buildSatelliteRasterSource(),
-      };
-      cloned.layers = [
-        {
-          id: 'motolog-sat-bg',
-          type: 'background',
-          paint: { 'background-color': '#0f172a' },
-        },
-        {
-          id: SATELLITE_TILE_CONFIG.layerId,
-          type: 'raster',
-          source: SATELLITE_TILE_CONFIG.sourceId,
-          paint: { 'raster-opacity': 1 },
-        },
-        ...overlayLayers,
-      ];
-      customStyleJsonCache.set(meta.id, cloned);
-      return JSON.parse(JSON.stringify(cloned));
-    } catch (err) {
-      console.warn('[MotoLog TripMap] satellite label overlay failed, using GSI raster only:', err);
-      return buildSatelliteFallbackOnlyStyle();
+      const rawJson = await res.json();
+      const patched = patchSatelliteStyleFor3dTerrain(rawJson);
+      customStyleJsonCache.set(meta.id, patched);
+      return JSON.parse(JSON.stringify(patched));
+    } catch {
+      onWarning?.('航空写真を読み込めなかったため標準地図へ切り替えました');
+      return OPENFREEMAP_STYLES.liberty.url;
     }
   }
 
@@ -722,7 +672,9 @@ export class TripRouteMapController {
       waypoints.length > 0 ? [waypoints[0].lng, waypoints[0].lat] : DEFAULT_CENTER_JP;
     const initialZoom = waypoints.length > 0 ? 11 : DEFAULT_ZOOM_EMPTY;
 
-    const styleSpec = await resolveStyleSpec(styleId);
+    const styleSpec = await resolveStyleSpec(styleId, {
+      onWarning: (msg) => this.callbacks.onStyleWarning?.(msg),
+    });
     if (!container.isConnected) {
       return { ok: false, error: 'cancelled' };
     }
@@ -733,6 +685,7 @@ export class TripRouteMapController {
         center: initialCenter,
         zoom: initialZoom,
         maxPitch: nextInteractive ? 75 : 0,
+        maxTileCacheSize: 64,
         attributionControl: false,
         interactive: nextInteractive,
         dragPan: nextInteractive,
@@ -836,9 +789,17 @@ export class TripRouteMapController {
     });
 
     this.map.on('error', (ev) => {
-      // タイル一時失敗では落とさずログにとどめる
-      if (ev?.error) {
-        console.warn('[MotoLog TripMap] map warning:', ev.error?.message || ev.error);
+      // タイル一時失敗や認証エラーでは落とさず静かに処理（401/403/429は一度だけ案内）
+      const status = Number(ev?.error?.status || ev?.status || 0);
+      if (this.currentStyleId === 'satellite' && (status === 401 || status === 403 || status === 429)) {
+        if (!this._satelliteAuthWarned) {
+          this._satelliteAuthWarned = true;
+          this.callbacks.onStyleWarning?.(
+            status === 429
+              ? '航空写真タイルの利用上限に達しました。他の地図スタイルへ切り替えてご利用ください'
+              : '航空写真タイルの読み込みが制限されました。他の地図スタイルへ切り替えてご利用ください'
+          );
+        }
       }
     });
 
@@ -884,10 +845,13 @@ export class TripRouteMapController {
   async setMapStyle(styleId) {
     const nextId = OPENFREEMAP_STYLES[styleId] ? styleId : 'positron';
     this.currentStyleId = nextId;
+    this._satelliteAuthWarned = false;
     if (!this.map) return;
     this.styleLoaded = false;
     this.pendingDataRender = true;
-    const styleSpec = await resolveStyleSpec(nextId);
+    const styleSpec = await resolveStyleSpec(nextId, {
+      onWarning: (msg) => this.callbacks.onStyleWarning?.(msg),
+    });
     if (!this.map || this.currentStyleId !== nextId) return;
     this.map.setStyle(styleSpec);
     this._collapseAttributionControl();
@@ -922,8 +886,14 @@ export class TripRouteMapController {
             exaggeration: TERRAIN_DEM_CONFIG.exaggeration,
           });
         }
+        if (typeof this.map.triggerRepaint === 'function') {
+          this.map.triggerRepaint();
+        }
       } else if (typeof this.map.setTerrain === 'function') {
         this.map.setTerrain(null);
+        if (typeof this.map.triggerRepaint === 'function') {
+          this.map.triggerRepaint();
+        }
       }
     } catch {
       // 標高タイル非対応環境でもエラーを出さず2Dへフォールバック
