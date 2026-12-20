@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=121';
+} from '../utils/bikeKnowledge.js?v=122';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=121';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=121';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=121';
+} from '../utils/fuelCalculator.js?v=122';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=122';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=122';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=121';
+} from '../utils/mapsRouteUtils.js?v=122';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -7047,7 +7047,7 @@ export class ModalManager {
               </div>
               <div class="field">
                 <label for="sc-power-rpm">発生回転数 (rpm)</label>
-                <input id="sc-power-rpm" name="max_power_rpm" type="number" inputmode="numeric" min="0" step="100" placeholder="例: 10000" value="${escapeHtml(String(profile.specs.max_power_rpm ?? ''))}" />
+                <input id="sc-power-rpm" name="max_power_rpm" type="number" inputmode="numeric" min="0" step="1" placeholder="例: 10000" value="${escapeHtml(String(profile.specs.max_power_rpm ?? ''))}" />
               </div>
             </div>
             <div class="field-row">
@@ -7057,7 +7057,7 @@ export class ModalManager {
               </div>
               <div class="field">
                 <label for="sc-torque-rpm">発生回転数 (rpm)</label>
-                <input id="sc-torque-rpm" name="max_torque_rpm" type="number" inputmode="numeric" min="0" step="100" placeholder="例: 8000" value="${escapeHtml(String(profile.specs.max_torque_rpm ?? ''))}" />
+                <input id="sc-torque-rpm" name="max_torque_rpm" type="number" inputmode="numeric" min="0" step="1" placeholder="例: 8000" value="${escapeHtml(String(profile.specs.max_torque_rpm ?? ''))}" />
               </div>
             </div>
             <div class="showcase-pwr-preview" id="sc-pwr-preview" hidden></div>

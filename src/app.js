@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=121';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=121';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=122';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=122';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=121';
+} from './services/offlineStore.js?v=122';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,7 +15,7 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=121';
+} from './services/repository.js?v=122';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -23,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=121';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=121';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=121';
-import { ModalManager } from './ui/modals.js?v=121';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=121';
+} from './services/supabaseClient.js?v=122';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=122';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=122';
+import { ModalManager } from './ui/modals.js?v=122';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=122';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=121';
+} from './utils/bikeKnowledge.js?v=122';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=121';
+} from './utils/currency.js?v=122';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=121';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=121';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=121';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=121';
+} from './utils/fuelCalculator.js?v=122';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=122';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=122';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=122';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
