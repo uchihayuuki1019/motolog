@@ -1,18 +1,18 @@
-import { APP_CONFIG } from '../../config.js?v=119';
+import { APP_CONFIG } from '../../config.js?v=120';
 import {
   getThemeColorMeta,
   normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=119';
+} from '../utils/bikeKnowledge.js?v=120';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=119';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=120';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -156,6 +156,60 @@ function hydrateSignedUrlCacheForUser(userId) {
   }
 }
 
+const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
+const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
+
+function clearKeyImageCacheStorage() {
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+      caches.delete(KEY_IMAGE_CACHE_NAME).catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_KEY_IMAGE_CACHE' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function evictKeyImageCachePaths(paths = []) {
+  const cleanPaths = (paths || []).map((p) => String(p || '').trim()).filter(Boolean);
+  if (cleanPaths.length === 0) return;
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.open === 'function' && typeof window !== 'undefined') {
+      const origin = window.location.origin;
+      caches
+        .open(KEY_IMAGE_CACHE_NAME)
+        .then((cache) =>
+          Promise.all(
+            cleanPaths.map((p) =>
+              cache
+                .delete(new Request(`${origin}${KEY_IMAGE_ROUTE_MARKER}${encodeURIComponent(p)}`, { method: 'GET' }))
+                .catch(() => {})
+            )
+          )
+        )
+        .catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'EVICT_KEY_IMAGE_PATHS',
+        paths: cleanPaths,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function clearSignedUrlCache() {
   signedUrlCache.clear();
   signedUrlCacheUserId = null;
@@ -165,6 +219,7 @@ export function clearSignedUrlCache() {
   } catch {
     // ignore
   }
+  clearKeyImageCacheStorage();
 }
 
 export function invalidateSignedUrlCache(paths = []) {
@@ -180,6 +235,8 @@ export function invalidateSignedUrlCache(paths = []) {
   if (changed && signedUrlCacheUserId) {
     persistSignedUrlCache();
   }
+  // 端末の主要画像キャッシュ（motolog-key-images-v1）からも該当パス（メイン＋サムネイル）を削除
+  evictKeyImageCachePaths(expanded);
 }
 
 export function findCachedPathBySignedUrl(targetUrl) {

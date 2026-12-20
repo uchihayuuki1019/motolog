@@ -1,6 +1,6 @@
-const CACHE_NAME = 'motolog-shell-v119';
+const CACHE_NAME = 'motolog-shell-v120';
 const KEY_IMAGE_CACHE_NAME = 'motolog-key-images-v1';
-const KEY_IMAGE_MAX_ENTRIES = 50;
+const KEY_IMAGE_MAX_ENTRIES = 180;
 const KEY_IMAGE_ROUTE_MARKER = '/__motolog_img_cache__/';
 const NETWORK_FALLBACK_TIMEOUT_MS = 3500;
 
@@ -173,6 +173,25 @@ self.addEventListener('message', (event) => {
           const exists = await cache.match(cacheKeyReq);
           if (exists) continue;
           await fetchAndStoreKeyImage(cache, cacheKeyReq, entry.srcUrl);
+        }
+      })()
+    );
+  } else if (data.type === 'CLEAR_KEY_IMAGE_CACHE') {
+    event.waitUntil(caches.delete(KEY_IMAGE_CACHE_NAME).catch(() => {}));
+  } else if (data.type === 'EVICT_KEY_IMAGE_PATHS' && Array.isArray(data.paths)) {
+    event.waitUntil(
+      (async () => {
+        try {
+          const cache = await caches.open(KEY_IMAGE_CACHE_NAME);
+          const origin = self.location.origin;
+          for (const raw of data.paths) {
+            const p = String(raw || '').trim();
+            if (!p) continue;
+            const keyUrl = `${origin}${KEY_IMAGE_ROUTE_MARKER}${encodeURIComponent(p)}`;
+            await cache.delete(new Request(keyUrl, { method: 'GET' })).catch(() => {});
+          }
+        } catch {
+          // ignore
         }
       })()
     );

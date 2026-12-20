@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=119';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=119';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=120';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=120';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=119';
+} from './services/offlineStore.js?v=120';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,7 +15,7 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=119';
+} from './services/repository.js?v=120';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -23,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=119';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=119';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=119';
-import { ModalManager } from './ui/modals.js?v=119';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=119';
+} from './services/supabaseClient.js?v=120';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=120';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=120';
+import { ModalManager } from './ui/modals.js?v=120';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=120';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=119';
+} from './utils/bikeKnowledge.js?v=120';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=119';
+} from './utils/currency.js?v=120';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=119';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=119';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=119';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=119';
+} from './utils/fuelCalculator.js?v=120';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=120';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=120';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=120';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -891,7 +891,7 @@ function precacheKeyImagesInSw() {
   try {
     navigator.serviceWorker.controller.postMessage({
       type: 'PRECACHE_KEY_IMAGES',
-      entries: entries.slice(0, 50),
+      entries: entries.slice(0, 180),
     });
     setTimeout(() => refreshKeyImageCacheStats(), 1200);
   } catch {
@@ -8730,6 +8730,9 @@ function bindMainEvents() {
       await signOutUser().catch(() => {});
     }
     clearSignedUrlCache();
+    cachedKeyImagePaths.clear();
+    saveCachedKeyImagePaths();
+    state.keyImageCacheStats = null;
     state.photoUrlMap.clear();
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
@@ -11505,6 +11508,9 @@ function bindMainEvents() {
       await signOutUser().catch(() => {});
     }
     clearSignedUrlCache();
+    cachedKeyImagePaths.clear();
+    saveCachedKeyImagePaths();
+    state.keyImageCacheStats = null;
     state.photoUrlMap.clear();
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
@@ -13417,7 +13423,6 @@ function openShowcasePhotoPositionEditor(bike, ph) {
             photo_positions: nextPositions,
           },
         });
-        showToast('表示位置を保存しました', 'success');
         render();
       } catch (err) {
         showToast(`表示位置の保存に失敗しました: ${err.message}`, 'error');
@@ -13455,7 +13460,6 @@ async function toggleShowcasePhotoStar(bike, photoId) {
         pinned_photo_ids: nextPinned,
       },
     });
-    showToast(message, 'success');
     render();
   } catch (err) {
     showToast(`ベストショットの保存に失敗しました: ${err.message}`, 'error');
@@ -13493,7 +13497,6 @@ async function toggleShowcasePhotoFixedPin(bike, photoId) {
         pinned_photo_ids: nextPinned,
       },
     });
-    showToast(message, 'success');
     render();
   } catch (err) {
     showToast(`固定の保存に失敗しました: ${err.message}`, 'error');
@@ -13534,7 +13537,6 @@ async function bulkSetShowcaseStar(bike, photoIds = [], add = true) {
     });
     state.showcaseGallerySelectMode = false;
     state.showcaseGallerySelectedIds.clear();
-    showToast(message, 'success');
     render();
   } catch (err) {
     showToast(`一括更新に失敗しました: ${err.message}`, 'error');
@@ -13673,13 +13675,6 @@ async function deleteShowcasePhotos(bike, targetPhotos = [], { exitSelectModeOnD
       state.showcaseGallerySelectedIds.clear();
     }
 
-    const doneMsg =
-      protectedTotal > 0
-        ? `写真 ${deletable.length} 枚を削除しました（旅の写真等は保護のためスキップしました）`
-        : deletable.length === 1
-          ? '写真を削除しました'
-          : `写真 ${deletable.length} 枚を削除しました`;
-    showToast(doneMsg, 'success');
     render();
     return true;
   } catch (err) {
