@@ -1,18 +1,21 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=118';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=118';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=119';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=119';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=118';
+} from './services/offlineStore.js?v=119';
 import {
   MotoRepository,
+  clearSignedUrlCache,
   deriveThumbnailPath,
+  findCachedPathBySignedUrl,
   getDemoThumbnailDataUrl,
+  invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=118';
+} from './services/repository.js?v=119';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -20,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=118';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=118';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=118';
-import { ModalManager } from './ui/modals.js?v=118';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=118';
+} from './services/supabaseClient.js?v=119';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=119';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=119';
+import { ModalManager } from './ui/modals.js?v=119';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=119';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -43,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=118';
+} from './utils/bikeKnowledge.js?v=119';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -64,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=118';
+} from './utils/currency.js?v=119';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -89,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=118';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=118';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=118';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=118';
+} from './utils/fuelCalculator.js?v=119';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=119';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=119';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=119';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1016,6 +1019,69 @@ function getResolvedPhotoUrl(path) {
  * 一覧カード・マップピン用の軽量サムネイル（480px）URL を優先取得する。
  * 過去写真（_v2.jpg 以外）やサムネイル未生成の場合は 404 を出さずにメイン画像 URL へフォールバックする。
  */
+function extractCandidateSignedUrl(rawSrc) {
+  const s = String(rawSrc || '').trim();
+  if (!s || s.startsWith('data:')) return '';
+  try {
+    const u = new URL(s, window.location.origin);
+    if (u.pathname.includes('/__motolog_img_cache__/')) {
+      const inner = u.searchParams.get('src') || '';
+      return inner.trim();
+    }
+    return u.href;
+  } catch {
+    return s;
+  }
+}
+
+function findStoragePathForFailedImgSrc(rawSrc) {
+  const candidate = extractCandidateSignedUrl(rawSrc);
+  if (!candidate) return '';
+  const fromRepo = findCachedPathBySignedUrl(candidate);
+  if (fromRepo) return fromRepo;
+  for (const [p, url] of state.photoUrlMap.entries()) {
+    if (url === candidate) return p;
+  }
+  return '';
+}
+
+/**
+ * 署名付き URL の失効・400/403/404 読み込みエラー時に、該当パスのキャッシュだけを破棄して
+ * 最大 1 回だけ署名付き URL を再発行・再セットする（無限リトライ防止）。
+ */
+function installSignedImageErrorRecovery() {
+  if (typeof document === 'undefined') return;
+  document.addEventListener(
+    'error',
+    async (ev) => {
+      const target = ev?.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      if (state.mode !== 'supabase' || !repo.isOnline()) return;
+      if (target.dataset.signedUrlRetried === '1') return;
+
+      const failedSrc = target.currentSrc || target.getAttribute('src') || '';
+      const storagePath = findStoragePathForFailedImgSrc(failedSrc);
+      if (!storagePath) return;
+
+      target.dataset.signedUrlRetried = '1';
+      invalidateSignedUrlCache([storagePath]);
+      state.photoUrlMap.delete(storagePath);
+
+      try {
+        const refreshed = await repo.resolvePhotoUrls([storagePath], { forceRefresh: true });
+        const freshUrl = refreshed.get(storagePath);
+        if (freshUrl && freshUrl !== failedSrc && target.isConnected) {
+          state.photoUrlMap.set(storagePath, freshUrl);
+          target.src = freshUrl;
+        }
+      } catch {
+        // 1回のみ試行し、失敗時はそのまま終了（無限リトライ防止）
+      }
+    },
+    true
+  );
+}
+
 function getResolvedThumbUrl(path) {
   const raw = String(path || '');
   if (!raw) return '';
@@ -1544,6 +1610,7 @@ async function runFullSyncAndCacheReset() {
     }
     cachedKeyImagePaths.clear();
     saveCachedKeyImagePaths();
+    clearSignedUrlCache();
     state.photoUrlMap.clear();
     state.keyImageCacheStats = null;
 
@@ -8662,6 +8729,8 @@ function bindMainEvents() {
     if (state.mode === 'supabase') {
       await signOutUser().catch(() => {});
     }
+    clearSignedUrlCache();
+    state.photoUrlMap.clear();
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.loadError = null;
@@ -11435,6 +11504,8 @@ function bindMainEvents() {
     if (state.mode === 'supabase') {
       await signOutUser().catch(() => {});
     }
+    clearSignedUrlCache();
+    state.photoUrlMap.clear();
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.user = null;
@@ -14075,6 +14146,7 @@ function installNumberInputGuards() {
 async function bootstrap() {
   applyVehiclePillStyle(state.vehiclePillStyle);
   installNumberInputGuards();
+  installSignedImageErrorRecovery();
   bindLongPressPhotoPreview(lightbox);
   registerServiceWorker();
 

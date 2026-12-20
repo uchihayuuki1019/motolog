@@ -40,6 +40,12 @@ export const APP_CONFIG = {
   IMAGE_AVATAR_JPEG_QUALITY: 0.82, // プロフィールアバターの JPEG 品質 (0.0〜1.0)
   IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE: '31536000', // ユニーク名イミュータブル画像（1年）
   IMAGE_STORAGE_CACHE_CONTROL_MUTABLE: '3600',       // アバター等（安全側：1時間）
+
+  // 署名付き URL キャッシュ設定（ブラウザキャッシュ再利用による Storage Egress 削減）
+  SIGNED_URL_EXPIRES_IN_SECONDS: 86400,      // 署名付き URL 有効期限（24時間）
+  SIGNED_URL_REFRESH_BUFFER_SECONDS: 1800,   // 再発行マージン（残り30分未満で再発行）
+  SIGNED_URL_CACHE_KEY: 'motolog_signed_url_cache_v1',
+  SIGNED_URL_CACHE_MAX_ENTRIES: 600,         // localStorage 容量肥大防止の上限件数
 };
 
 /**

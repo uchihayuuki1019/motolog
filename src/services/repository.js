@@ -1,18 +1,18 @@
-import { APP_CONFIG } from '../../config.js?v=118';
+import { APP_CONFIG } from '../../config.js?v=119';
 import {
   getThemeColorMeta,
   normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=118';
+} from '../utils/bikeKnowledge.js?v=119';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=118';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=119';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -29,8 +29,167 @@ import {
 const DEMO_STORAGE_KEY = 'motolog_demo_db_v1';
 const SETTINGS_CACHE_KEY = 'motolog_settings_cache_v1';
 
-// Signed URL メモリキャッシュ（path -> { url, expiresAt }）
+// Signed URL メモリキャッシュ（path -> { url, expiresAt }）＋ localStorage 永続化
 const signedUrlCache = new Map();
+let signedUrlCacheUserId = null;
+let signedUrlCacheHydrated = false;
+
+function getSignedUrlCacheKey() {
+  return String(APP_CONFIG.SIGNED_URL_CACHE_KEY || 'motolog_signed_url_cache_v1');
+}
+
+function getSignedUrlExpiresInSec() {
+  const sec = Number(APP_CONFIG.SIGNED_URL_EXPIRES_IN_SECONDS);
+  return Number.isFinite(sec) && sec >= 60 ? Math.floor(sec) : 86400;
+}
+
+function getSignedUrlRefreshBufferMs() {
+  const sec = Number(APP_CONFIG.SIGNED_URL_REFRESH_BUFFER_SECONDS);
+  const safeSec = Number.isFinite(sec) && sec >= 0 ? sec : 1800;
+  return safeSec * 1000;
+}
+
+function getSignedUrlCacheMaxEntries() {
+  const n = Number(APP_CONFIG.SIGNED_URL_CACHE_MAX_ENTRIES);
+  return Number.isFinite(n) && n >= 50 ? Math.floor(n) : 600;
+}
+
+function purgeExpiredSignedUrlEntries(now = Date.now()) {
+  let removed = false;
+  for (const [k, v] of signedUrlCache.entries()) {
+    if (!v || typeof v.url !== 'string' || !Number.isFinite(v.expiresAt) || v.expiresAt <= now) {
+      signedUrlCache.delete(k);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function trimSignedUrlCacheToLimit(maxEntries) {
+  if (signedUrlCache.size <= maxEntries) return;
+  const sorted = Array.from(signedUrlCache.entries()).sort(
+    (a, b) => (a[1]?.expiresAt || 0) - (b[1]?.expiresAt || 0)
+  );
+  const removeCount = signedUrlCache.size - maxEntries;
+  for (let i = 0; i < removeCount; i += 1) {
+    signedUrlCache.delete(sorted[i][0]);
+  }
+}
+
+function persistSignedUrlCache() {
+  if (!signedUrlCacheUserId) return;
+  purgeExpiredSignedUrlEntries();
+  trimSignedUrlCacheToLimit(getSignedUrlCacheMaxEntries());
+  const key = getSignedUrlCacheKey();
+  const buildPayload = () => {
+    const entries = {};
+    for (const [p, v] of signedUrlCache.entries()) {
+      entries[p] = { url: v.url, expiresAt: v.expiresAt };
+    }
+    return JSON.stringify({ userId: signedUrlCacheUserId, entries });
+  };
+  try {
+    localStorage.setItem(key, buildPayload());
+  } catch {
+    // QuotaExceededError 等では古いエントリを半分間引いて 1 回だけ再試行、失敗時はメモリキャッシュのみで継続
+    try {
+      trimSignedUrlCacheToLimit(Math.max(30, Math.floor(signedUrlCache.size / 2)));
+      localStorage.setItem(key, buildPayload());
+    } catch {
+      // ignore storage write errors
+    }
+  }
+}
+
+function hydrateSignedUrlCacheForUser(userId) {
+  const targetUid = userId ? String(userId) : null;
+  if (!targetUid) {
+    signedUrlCache.clear();
+    signedUrlCacheUserId = null;
+    signedUrlCacheHydrated = false;
+    return;
+  }
+  if (signedUrlCacheHydrated && signedUrlCacheUserId === targetUid) {
+    return;
+  }
+  signedUrlCache.clear();
+  signedUrlCacheUserId = targetUid;
+  signedUrlCacheHydrated = true;
+
+  const key = getSignedUrlCacheKey();
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || String(parsed.userId || '') !== targetUid) {
+      // 別ユーザーのキャッシュが残っていた場合は混入防止のため破棄
+      localStorage.removeItem(key);
+      return;
+    }
+    const entries = parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
+    const now = Date.now();
+    let hadInvalidOrExpired = false;
+    for (const [p, v] of Object.entries(entries)) {
+      if (
+        p &&
+        v &&
+        typeof v.url === 'string' &&
+        v.url.length > 0 &&
+        Number.isFinite(Number(v.expiresAt)) &&
+        Number(v.expiresAt) > now
+      ) {
+        signedUrlCache.set(p, { url: v.url, expiresAt: Number(v.expiresAt) });
+      } else {
+        hadInvalidOrExpired = true;
+      }
+    }
+    if (hadInvalidOrExpired) {
+      persistSignedUrlCache();
+    }
+  } catch {
+    // JSON 破損時は安全に破棄してメモリキャッシュのみで継続
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function clearSignedUrlCache() {
+  signedUrlCache.clear();
+  signedUrlCacheUserId = null;
+  signedUrlCacheHydrated = false;
+  try {
+    localStorage.removeItem(getSignedUrlCacheKey());
+  } catch {
+    // ignore
+  }
+}
+
+export function invalidateSignedUrlCache(paths = []) {
+  const expanded = expandPathsWithThumbnails(paths);
+  if (expanded.length === 0) return;
+  let changed = false;
+  for (const p of expanded) {
+    if (signedUrlCache.delete(p)) {
+      changed = true;
+    }
+  }
+  // 既に localStorage にのみ残っている場合も同期するため、ユーザー確定済みなら永続側も掃除
+  if (changed && signedUrlCacheUserId) {
+    persistSignedUrlCache();
+  }
+}
+
+export function findCachedPathBySignedUrl(targetUrl) {
+  const needle = String(targetUrl || '').trim();
+  if (!needle) return '';
+  for (const [p, v] of signedUrlCache.entries()) {
+    if (v?.url === needle) return p;
+  }
+  return '';
+}
 
 // デモモード用サムネイル対応マップ（mainDataUrl -> thumbDataUrl）
 const demoThumbnailDataUrlMap = new Map();
@@ -1474,8 +1633,16 @@ export class MotoRepository {
   }
 
   configure({ mode, user, onQueueChange }) {
+    const prevUid = this.user?.id ? String(this.user.id) : null;
     this.mode = mode;
     this.user = user || null;
+    const nextUid = this.isSupabase() ? String(this.user.id) : null;
+    if (prevUid && prevUid !== nextUid) {
+      clearSignedUrlCache();
+    }
+    if (nextUid) {
+      hydrateSignedUrlCacheForUser(nextUid);
+    }
     if (typeof onQueueChange === 'function') {
       this.onQueueChange = onQueueChange;
     }
@@ -2153,7 +2320,9 @@ export class MotoRepository {
       }
 
       if (shouldDeleteOldPhoto && existingPhotoUrl && !existingPhotoUrl.startsWith('data:') && !existingPhotoUrl.startsWith('http')) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingPhotoUrl]).catch(() => {});
+        const oldPaths = expandPathsWithThumbnails([existingPhotoUrl]);
+        invalidateSignedUrlCache(oldPaths);
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(oldPaths).catch(() => {});
       }
       return hydrateBikeOwnershipDates(data);
     } catch (err) {
@@ -2399,9 +2568,11 @@ export class MotoRepository {
         pathsToDelete.push(bikeRow.photo_url);
       }
       if (pathsToDelete.length > 0) {
+        const expanded = expandPathsWithThumbnails(pathsToDelete);
+        invalidateSignedUrlCache(expanded);
         await client.storage
           .from(APP_CONFIG.STORAGE_BUCKET)
-          .remove(expandPathsWithThumbnails(pathsToDelete))
+          .remove(expanded)
           .catch(() => {});
       }
 
@@ -2894,6 +3065,7 @@ export class MotoRepository {
       if (removedPhotoPaths.length > 0) {
         const storagePaths = expandPathsWithThumbnails(removedPhotoPaths);
         if (storagePaths.length > 0) {
+          invalidateSignedUrlCache(storagePaths);
           await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
         }
       }
@@ -2901,9 +3073,11 @@ export class MotoRepository {
     } catch (err) {
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       if (uploadedPaths.length > 0) {
+        const expanded = expandPathsWithThumbnails(uploadedPaths);
+        invalidateSignedUrlCache(expanded);
         await client.storage
           .from(APP_CONFIG.STORAGE_BUCKET)
-          .remove(expandPathsWithThumbnails(uploadedPaths))
+          .remove(expanded)
           .catch(() => {});
       }
       throw err;
@@ -2947,9 +3121,11 @@ export class MotoRepository {
       }
 
       if (paths.length > 0) {
+        const expanded = expandPathsWithThumbnails(paths);
+        invalidateSignedUrlCache(expanded);
         await client.storage
           .from(APP_CONFIG.STORAGE_BUCKET)
-          .remove(expandPathsWithThumbnails(paths))
+          .remove(expanded)
           .catch(() => {});
       }
       return { _offlineQueued: false };
@@ -3202,7 +3378,9 @@ export class MotoRepository {
       ) {
         const stillReferenced = spotsToSave.some((item) => item?.photo_path === removedCoverPath);
         if (!stillReferenced) {
-          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([removedCoverPath]).catch(() => {});
+          const oldPaths = expandPathsWithThumbnails([removedCoverPath]);
+          invalidateSignedUrlCache(oldPaths);
+          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(oldPaths).catch(() => {});
         }
       }
       return data;
@@ -3365,6 +3543,7 @@ export class MotoRepository {
 
       const storagePaths = expandPathsWithThumbnails(removedPhotoPaths);
       if (storagePaths.length > 0) {
+        invalidateSignedUrlCache(storagePaths);
         await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
       }
       return data;
@@ -3675,9 +3854,11 @@ export class MotoRepository {
       }
 
       if (paths.length > 0) {
+        const expanded = expandPathsWithThumbnails(paths);
+        invalidateSignedUrlCache(expanded);
         await client.storage
           .from(APP_CONFIG.STORAGE_BUCKET)
-          .remove(expandPathsWithThumbnails(paths))
+          .remove(expanded)
           .catch(() => {});
       }
       return { _offlineQueued: false };
@@ -3694,7 +3875,9 @@ export class MotoRepository {
 
   async deleteShowcaseStoragePaths(paths = []) {
     const cleanPaths = expandPathsWithThumbnails(paths);
-    if (!cleanPaths.length || !this.isSupabase()) return;
+    if (!cleanPaths.length) return;
+    invalidateSignedUrlCache(cleanPaths);
+    if (!this.isSupabase()) return;
     try {
       const client = await this._getOnlineClientOrNull();
       if (!client) return;
@@ -3751,12 +3934,19 @@ export class MotoRepository {
 
   /**
    * Storageパス配列またはDataURL配列を表示用URLマップに変換
-   * 新規サムネイル分離形式（*_v2.jpg）のみ対応サムネイルパス（*_v2_thumb.jpg）も同一バッチで解決する
+   * - 新規サムネイル分離形式（*_v2.jpg）は対応サムネイルパス（*_v2_thumb.jpg）も別エントリで管理・解決する
+   * - メモリ Map + localStorage 永続キャッシュにより、期限に余裕のあるパスは API 通信なしで即返却する
    */
-  async resolvePhotoUrls(paths = []) {
+  async resolvePhotoUrls(paths = [], { forceRefresh = false } = {}) {
     const result = new Map();
     const missingStoragePathsSet = new Set();
     const now = Date.now();
+    const refreshBufferMs = getSignedUrlRefreshBufferMs();
+    const expiresInSec = getSignedUrlExpiresInSec();
+
+    if (this.isSupabase() && this.user?.id) {
+      hydrateSignedUrlCacheForUser(this.user.id);
+    }
 
     const enqueuePath = (p) => {
       if (!p) return;
@@ -3764,17 +3954,20 @@ export class MotoRepository {
         result.set(p, p);
         return;
       }
-      const cached = signedUrlCache.get(p);
-      if (cached && cached.expiresAt > now) {
-        result.set(p, cached.url);
-      } else {
-        missingStoragePathsSet.add(p);
+      if (!forceRefresh) {
+        const cached = signedUrlCache.get(p);
+        if (cached && typeof cached.url === 'string' && cached.expiresAt > now + refreshBufferMs) {
+          result.set(p, cached.url);
+          return;
+        }
       }
+      missingStoragePathsSet.add(p);
     };
 
     for (const p of paths) {
       if (!p) continue;
       enqueuePath(p);
+      // forceRefresh 単発リトライ時（既に _v2_thumb.jpg 指定の場合を含む）以外は _v2.jpg のサムネも同一バッチ解決
       const thumbPath = deriveThumbnailPath(p);
       if (thumbPath) enqueuePath(thumbPath);
     }
@@ -3786,15 +3979,20 @@ export class MotoRepository {
         if (client) {
           const { data, error } = await client.storage
             .from(APP_CONFIG.STORAGE_BUCKET)
-            .createSignedUrls(missingStoragePaths, 3600);
+            .createSignedUrls(missingStoragePaths, expiresInSec);
 
           if (!error && Array.isArray(data)) {
-            const expiresAt = now + 45 * 60 * 1000; // 45分キャッシュ
+            const expiresAt = now + expiresInSec * 1000;
+            let updatedCache = false;
             for (const item of data) {
               if (item.path && item.signedUrl) {
                 signedUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
                 result.set(item.path, item.signedUrl);
+                updatedCache = true;
               }
+            }
+            if (updatedCache) {
+              persistSignedUrlCache();
             }
           }
         }
@@ -4122,7 +4320,9 @@ export class MotoRepository {
         !existingAvatarUrl.startsWith('data:') &&
         !existingAvatarUrl.startsWith('http')
       ) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([existingAvatarUrl]).catch(() => {});
+        const oldPaths = expandPathsWithThumbnails([existingAvatarUrl]);
+        invalidateSignedUrlCache(oldPaths);
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(oldPaths).catch(() => {});
       }
       return {
         ...data,
