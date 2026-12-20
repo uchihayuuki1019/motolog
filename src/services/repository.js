@@ -1,18 +1,18 @@
-import { APP_CONFIG } from '../../config.js?v=120';
+import { APP_CONFIG } from '../../config.js?v=121';
 import {
   getThemeColorMeta,
   normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=120';
+} from '../utils/bikeKnowledge.js?v=121';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=120';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=121';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,

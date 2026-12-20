@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=120';
+} from '../utils/bikeKnowledge.js?v=121';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=120';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=120';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=120';
+} from '../utils/fuelCalculator.js?v=121';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=121';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=121';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=120';
+} from '../utils/mapsRouteUtils.js?v=121';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -1106,8 +1106,8 @@ export class ModalManager {
             </div>
             <label class="toggle-row is-compact" for="bike-show-plate">
               <div>
-                <strong>ヒーローに表示する</strong>
-                <p class="toggle-desc">ONにすると車両ヒーローの下部に表示されます</p>
+                <strong>ヘッダーに表示する</strong>
+                <p class="toggle-desc">ONにすると車両ヘッダーの下部に表示されます</p>
               </div>
               <input id="bike-show-plate" name="show_license_plate" type="checkbox" class="toggle-switch" ${showPlateChecked ? 'checked' : ''} />
             </label>
@@ -1333,7 +1333,7 @@ export class ModalManager {
                       value="${escapeHtml(initialOwnedEndDate)}" />
                   </div>
                 </div>
-                <span class="field-hint">記入するとヒーロー画面の ODO の下に「2026/9/17~」のように表示されます（未記入なら非表示）</span>
+                <span class="field-hint">記入するとヘッダーの ODO の下に「2026/9/17~」のように表示されます（未記入なら非表示）</span>
               </div>
             </details>
           </div>
@@ -4117,7 +4117,7 @@ export class ModalManager {
           if (!hasCover) {
             coverPreviewSlot.innerHTML = `
               <div class="cover-preview-empty">
-                <span>🖼️ 旅のカバー画像未設定（設定すると詳細ヒーロー＆一覧カードに表示）</span>
+                <span>🖼️ 旅のカバー画像未設定（設定すると詳細ヘッダー＆一覧カードに表示）</span>
               </div>
             `;
             syncTimelineThumbSelection();
