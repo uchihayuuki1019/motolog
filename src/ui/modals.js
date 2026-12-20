@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=122';
+} from '../utils/bikeKnowledge.js?v=123';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=122';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=122';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=122';
+} from '../utils/fuelCalculator.js?v=123';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=123';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=123';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=122';
+} from '../utils/mapsRouteUtils.js?v=123';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -119,14 +119,14 @@ export class ModalManager {
     cb?.();
   }
 
-  _openShell({ title, subtitle = '', bodyHtml, onMount }) {
+  _openShell({ title, subtitle = '', bodyHtml, sheetClass = '', onMount }) {
     const prevCleanup = this._cleanupShell;
     this._cleanupShell = null;
     prevCleanup?.();
 
     this.root.innerHTML = `
       <div class="modal-backdrop" data-modal-close></div>
-      <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+      <div class="modal-sheet ${sheetClass}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="modal-handle-zone" aria-hidden="true">
           <div class="modal-handle"></div>
         </div>
@@ -7824,6 +7824,405 @@ export class ModalManager {
           this.close();
           onImportUrl?.();
         });
+      },
+    });
+  }
+
+  /**
+   * MotoLog プライバシーポリシー・利用規約（クローズドβ版 v1.0）全文モーダル
+   */
+  openPolicyModal({
+    policyVersion = APP_CONFIG.POLICY_VERSION || 'v1.0',
+    updatedAt = APP_CONFIG.POLICY_UPDATED_AT || '2026-12-20',
+  } = {}) {
+    this._openShell({
+      title: 'プライバシーポリシー・利用規約',
+      subtitle: `MotoLog クローズドβ版（${policyVersion}・最終更新 ${updatedAt}）`,
+      sheetClass: 'modal-sheet-policy',
+      bodyHtml: `
+        <div class="policy-doc-body">
+          <section class="policy-section">
+            <h3>1. 本サービスについて（クローズドβ版）</h3>
+            <p>MotoLog（以下「本アプリ」）は、バイク・車の燃費記録、整備・メンテナンス管理、旅・ツーリングの思い出およびルート記録を行う個人開発のクローズドβ版テストサービスです。βテスト期間中は、予告なく機能の変更・仕様調整・一時停止を行う場合があります。</p>
+          </section>
+
+          <section class="policy-section">
+            <h3>2. 取得する情報と利用目的</h3>
+            <ul>
+              <li><strong>アカウント情報：</strong>メールアドレス、プロフィール名、ユーザーID、プロフィール画像（認証・クラウド同期・フレンド検索／共有のため）</li>
+              <li><strong>車両・記録データ：</strong>車両情報、給油・燃費記録、整備記録、旅の記録、ルート地点、メモ、アップロード写真（アプリ機能提供およびユーザー自身の閲覧・バックアップのため）</li>
+              <li><strong>ご意見・不具合報告：</strong>送信されたカテゴリ、本文、任意の添付スクリーンショット、アプリバージョン、簡易環境情報（画面幅・ブラウザ種別・利用タブ名）。※GPS座標やメールアドレスは自動添付しません。</li>
+              <li><strong>同意記録：</strong>本規約への同意バージョンおよび同意日時。</li>
+            </ul>
+          </section>
+
+          <section class="policy-section">
+            <h3>3. 写真データおよび位置情報（EXIF）の扱い</h3>
+            <ul>
+              <li>アップロードされた写真は端末内でリサイズ・JPEG再圧縮して保存します。再圧縮後の画像バイナリからは撮影日時・カメラ情報・GPSなどのEXIFメタデータは自動的に除去されます。</li>
+              <li>「旅・お出かけ」機能において写真からGPS座標を読み取る場合や、GoogleマップURL等からスポット座標を登録した場合、その座標は当該旅のルート表示目的でのみデータベースに保存されます。</li>
+              <li>共有設定を行っていない非公開の車両・ツーリング・写真・GPS座標を、運営者がアプリ画面から無断で閲覧・利用することはありません。</li>
+            </ul>
+          </section>
+
+          <section class="policy-section">
+            <h3>4. 外部サービスの利用</h3>
+            <p>本アプリは以下の外部サービスを利用しています。各サービスのプライバシーポリシーは各提供元をご確認ください。</p>
+            <ul>
+              <li><strong>Supabase：</strong>ユーザー認証、データベース（RLSによるアクセス制御）、非公開ストレージ、サーバー処理（Edge Functions）</li>
+              <li><strong>OpenFreeMap / Stadia Maps / OpenStreetMap：</strong>地図タイル・航空写真・ルート計算の表示</li>
+            </ul>
+          </section>
+
+          <section class="policy-section">
+            <h3>5. 共有機能・禁止事項</h3>
+            <ul>
+              <li>フレンド機能・招待コードにより車両や旅を共有した場合、共有先メンバーと該当データが共有されます。共有先の管理はご自身の責任で行ってください。</li>
+              <li>法令または公序良俗に反する行為、他者の権利を侵害するコンテンツの投稿、本アプリや外部APIへの過度な負荷・不正アクセスを禁止します。</li>
+            </ul>
+          </section>
+
+          <section class="policy-section">
+            <h3>6. 退会（アカウントとデータの完全削除）</h3>
+            <p>設定画面の「アカウントを削除（退会）」からいつでも退会できます。退会を実行すると、本人のアカウント情報・登録車両・各種記録・アップロード済み写真・フィードバック履歴・端末内キャッシュは完全に削除され、復元できません。</p>
+          </section>
+
+          <section class="policy-section">
+            <h3>7. 免責事項・規約の変更</h3>
+            <p>本アプリは現状有姿で提供されます。βテスト版につきデータの完全性や継続性を保証するものではありません。重要な記録は設定画面の「JSONバックアップ出力」をご活用ください。本規約は必要に応じて改定することがあり、重要な変更時はアプリ内で通知します。</p>
+          </section>
+
+          <section class="policy-section">
+            <h3>8. お問い合わせ</h3>
+            <p>本アプリに関するご質問・ご要望・不具合のご報告は、設定画面の<strong>「ご意見・不具合報告」</strong>フォーム、またはクローズドβテスト招待時の連絡先までご連絡ください。</p>
+          </section>
+
+          <div style="padding-top:8px;">
+            <button type="button" class="btn btn-primary btn-block" data-modal-close>閉じる</button>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  /**
+   * 退会（アカウント完全削除）確認モーダル
+   */
+  openDeleteAccountModal({ isOwner = false, onConfirmDelete }) {
+    this._openShell({
+      title: 'アカウントを削除（退会）',
+      subtitle: 'この操作は取り消すことができません',
+      bodyHtml: isOwner
+        ? `
+          <div class="owner-protect-box">
+            <strong>運営オーナーアカウントは保護されています</strong>
+            <p>誤削除による運営不能を防ぐため、オーナー権限（<code>owner_admins</code>）が付与されたアカウントはアプリ画面から退会できません。</p>
+          </div>
+          <div style="padding-top:14px;">
+            <button type="button" class="btn btn-secondary btn-block" data-modal-close>閉じる</button>
+          </div>
+        `
+        : `
+          <div class="danger-warning-box">
+            <strong>削除されるデータ（復元不可）</strong>
+            <ul>
+              <li>登録したすべての車両（所有・レンタル・気になる）</li>
+              <li>すべての給油・燃費記録・メンテナンス記録・旅ログ</li>
+              <li>アップロード済みの全写真・アバター・添付画像</li>
+              <li>プロフィール・フレンド関係・ご意見履歴・ログインアカウント</li>
+            </ul>
+            <p>必要なデータは退会前に設定画面の「JSONバックアップ出力」で保存してください。</p>
+          </div>
+          <div class="field" style="margin-top:12px;">
+            <label for="delete-account-confirm-input">確認のため <strong>削除</strong> または <strong>DELETE</strong> と入力してください</label>
+            <input id="delete-account-confirm-input" type="text" autocomplete="off" placeholder="削除 または DELETE" />
+          </div>
+          <div class="form-error" id="delete-account-error" hidden></div>
+          <div style="padding-top:14px; display:flex; gap:8px;">
+            <button type="button" class="btn btn-secondary" data-modal-close style="flex:1;">キャンセル</button>
+            <button type="button" class="btn btn-danger" id="delete-account-exec-btn" disabled style="flex:1.4;">完全に削除して退会</button>
+          </div>
+        `,
+      onMount: (root) => {
+        if (isOwner) return;
+        const inputEl = root.querySelector('#delete-account-confirm-input');
+        const execBtn = root.querySelector('#delete-account-exec-btn');
+        const errEl = root.querySelector('#delete-account-error');
+        let busy = false;
+
+        const isConfirmed = () => {
+          const val = String(inputEl?.value || '').trim();
+          return val === '削除' || val.toUpperCase() === 'DELETE';
+        };
+
+        inputEl?.addEventListener('input', () => {
+          if (execBtn) execBtn.disabled = busy || !isConfirmed();
+          if (errEl) errEl.hidden = true;
+        });
+
+        execBtn?.addEventListener('click', async () => {
+          if (busy || !isConfirmed()) return;
+          busy = true;
+          execBtn.disabled = true;
+          execBtn.textContent = '削除処理中...';
+          if (errEl) errEl.hidden = true;
+          try {
+            await onConfirmDelete?.();
+            this.close();
+          } catch (err) {
+            busy = false;
+            execBtn.disabled = !isConfirmed();
+            execBtn.textContent = '完全に削除して退会';
+            if (errEl) {
+              errEl.textContent = err?.message || '退会処理に失敗しました。時間をおいて再度お試しください。';
+              errEl.hidden = false;
+            }
+          }
+        });
+      },
+    });
+  }
+
+  /**
+   * オーナー専用：フィードバック運営管理モーダル（全画面／PC大きめパネル）
+   */
+  openOwnerFeedbackAdminModal({
+    reports = [],
+    attachmentUrlMap = new Map(),
+    onUpdateReport,
+    onOpenLightbox,
+    onRefresh,
+  }) {
+    const STATUS_META = {
+      received: { label: '受付済み', cls: 'is-received' },
+      reviewing: { label: '確認中', cls: 'is-reviewing' },
+      planned: { label: '対応予定', cls: 'is-planned' },
+      done: { label: '完了', cls: 'is-done' },
+      wontfix: { label: '見送り', cls: 'is-wontfix' },
+    };
+    const CAT_LABELS = {
+      bug: '不具合',
+      feature: '機能要望',
+      ux: '使いやすさ',
+      other: 'その他',
+    };
+
+    let currentReports = Array.isArray(reports) ? [...reports] : [];
+    let currentUrls = attachmentUrlMap instanceof Map ? new Map(attachmentUrlMap) : new Map();
+    let activeFilter = 'all';
+
+    const formatDt = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${y}/${m}/${day} ${hh}:${mm}`;
+    };
+
+    this._openShell({
+      title: '運営管理（ご意見・不具合）',
+      subtitle: `全 ${currentReports.length} 件`,
+      sheetClass: 'modal-sheet-admin-wide',
+      bodyHtml: `
+        <div class="owner-fb-toolbar">
+          <span class="owner-fb-summary-text" id="owner-fb-summary-sub">全 ${currentReports.length} 件</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="owner-fb-refresh-btn">最新を取得</button>
+        </div>
+        <div class="owner-fb-filter-bar" id="owner-fb-filter-bar" role="tablist" aria-label="ステータス絞り込み"></div>
+        <div class="owner-fb-list-body" id="owner-fb-list-body"></div>
+      `,
+      onMount: (root) => {
+        const subEl = root.querySelector('#owner-fb-summary-sub');
+        const filterBarEl = root.querySelector('#owner-fb-filter-bar');
+        const listBodyEl = root.querySelector('#owner-fb-list-body');
+        const refreshBtn = root.querySelector('#owner-fb-refresh-btn');
+
+        const renderBody = () => {
+          const counts = {
+            all: currentReports.length,
+            received: 0,
+            reviewing: 0,
+            planned: 0,
+            done: 0,
+            wontfix: 0,
+          };
+          for (const r of currentReports) {
+            if (counts[r.status] != null) counts[r.status] += 1;
+          }
+          if (subEl) {
+            subEl.textContent = `全 ${counts.all} 件 ・ 未確認（受付済み） ${counts.received} 件`;
+          }
+
+          const filterTabs = [
+            { id: 'all', label: 'すべて' },
+            { id: 'received', label: '受付済み' },
+            { id: 'reviewing', label: '確認中' },
+            { id: 'planned', label: '対応予定' },
+            { id: 'done', label: '完了' },
+            { id: 'wontfix', label: '見送り' },
+          ];
+          if (filterBarEl) {
+            filterBarEl.innerHTML = filterTabs
+              .map(
+                (t) => `
+                <button type="button" class="owner-fb-filter-chip ${activeFilter === t.id ? 'is-active' : ''}" data-owner-fb-filter="${t.id}" role="tab" aria-selected="${activeFilter === t.id ? 'true' : 'false'}">
+                  ${escapeHtml(t.label)} <span class="owner-fb-filter-cnt">${counts[t.id]}</span>
+                </button>
+              `
+              )
+              .join('');
+            filterBarEl.querySelectorAll('[data-owner-fb-filter]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                activeFilter = btn.getAttribute('data-owner-fb-filter') || 'all';
+                renderBody();
+              });
+            });
+          }
+
+          const filtered =
+            activeFilter === 'all'
+              ? currentReports
+              : currentReports.filter((r) => r.status === activeFilter);
+
+          if (!listBodyEl) return;
+          if (filtered.length === 0) {
+            listBodyEl.innerHTML = `
+              <div class="empty-state" style="padding:32px 14px;">
+                <div class="empty-state-icon">📭</div>
+                <h3>該当する報告はありません</h3>
+                <p>別のステータスフィルタを選択するか、右上の「更新」で最新状態を取得できます。</p>
+              </div>
+            `;
+            return;
+          }
+
+          listBodyEl.innerHTML = filtered
+            .map((r) => {
+              const st = STATUS_META[r.status] || STATUS_META.received;
+              const catLabel = CAT_LABELS[r.category] || 'その他';
+              const attUrl = r.attachment_path ? currentUrls.get(r.attachment_path) || '' : '';
+              const ci = r.client_info && typeof r.client_info === 'object' ? r.client_info : {};
+              const envParts = [
+                r.app_version ? `アプリ ${r.app_version}` : '',
+                ci.viewport ? `画面 ${ci.viewport}` : '',
+                ci.activeTab ? `タブ ${ci.activeTab}` : '',
+              ].filter(Boolean);
+              const uidShort = r.user_id ? String(r.user_id).slice(0, 8) : '';
+
+              return `
+                <article class="owner-fb-card" data-owner-fb-card="${escapeHtml(r.id)}">
+                  <div class="owner-fb-card-head">
+                    <div class="owner-fb-badges">
+                      <span class="fb-cat-badge is-${escapeHtml(r.category || 'other')}">${escapeHtml(catLabel)}</span>
+                      <span class="fb-status-badge ${st.cls}">${escapeHtml(st.label)}</span>
+                    </div>
+                    <span class="owner-fb-date">${escapeHtml(formatDt(r.created_at))}</span>
+                  </div>
+                  <p class="owner-fb-message">${escapeHtml(r.message || '').replace(/\n/g, '<br>')}</p>
+                  ${
+                    attUrl
+                      ? `
+                    <button type="button" class="fb-attach-thumb-btn" data-owner-fb-zoom="${escapeHtml(attUrl)}" aria-label="添付スクリーンショットを拡大">
+                      <img src="${escapeHtml(attUrl)}" alt="添付スクリーンショット" loading="lazy" />
+                      <span>🔍 添付画像を拡大</span>
+                    </button>
+                  `
+                      : ''
+                  }
+                  <div class="owner-fb-env">
+                    ${envParts.length ? `<span>${escapeHtml(envParts.join(' / '))}</span>` : ''}
+                    ${uidShort ? `<span>送信ID: ${escapeHtml(uidShort)}…</span>` : ''}
+                  </div>
+                  <div class="owner-fb-edit-box">
+                    <div class="owner-fb-edit-row">
+                      <label class="owner-fb-edit-label" for="owner-fb-status-${escapeHtml(r.id)}">ステータス</label>
+                      <select class="owner-fb-status-select" id="owner-fb-status-${escapeHtml(r.id)}" data-owner-fb-status="${escapeHtml(r.id)}">
+                        ${Object.entries(STATUS_META)
+                          .map(
+                            ([k, meta]) =>
+                              `<option value="${k}" ${r.status === k ? 'selected' : ''}>${escapeHtml(meta.label)}</option>`
+                          )
+                          .join('')}
+                      </select>
+                    </div>
+                    <div class="field" style="margin:0;">
+                      <label for="owner-fb-reply-${escapeHtml(r.id)}">オーナー返信（任意・最大1000文字）</label>
+                      <textarea id="owner-fb-reply-${escapeHtml(r.id)}" rows="2" maxlength="1000" placeholder="テスターへ表示される返信コメントを入力..." data-owner-fb-reply="${escapeHtml(r.id)}">${escapeHtml(r.owner_reply || '')}</textarea>
+                    </div>
+                    <div class="owner-fb-edit-actions">
+                      <span class="owner-fb-save-note" data-owner-fb-note="${escapeHtml(r.id)}"></span>
+                      <button type="button" class="btn btn-primary btn-xs" data-owner-fb-save="${escapeHtml(r.id)}">ステータス・返信を保存</button>
+                    </div>
+                  </div>
+                </article>
+              `;
+            })
+            .join('');
+
+          listBodyEl.querySelectorAll('[data-owner-fb-zoom]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const url = btn.getAttribute('data-owner-fb-zoom');
+              if (url) onOpenLightbox?.(url);
+            });
+          });
+
+          listBodyEl.querySelectorAll('[data-owner-fb-save]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const reportId = btn.getAttribute('data-owner-fb-save');
+              if (!reportId) return;
+              const statusEl = listBodyEl.querySelector(`[data-owner-fb-status="${CSS.escape(reportId)}"]`);
+              const replyEl = listBodyEl.querySelector(`[data-owner-fb-reply="${CSS.escape(reportId)}"]`);
+              const noteEl = listBodyEl.querySelector(`[data-owner-fb-note="${CSS.escape(reportId)}"]`);
+              const nextStatus = statusEl?.value || 'received';
+              const nextReply = replyEl?.value || '';
+
+              btn.disabled = true;
+              btn.textContent = '保存中...';
+              if (noteEl) noteEl.textContent = '';
+              try {
+                const updated = await onUpdateReport?.(reportId, {
+                  status: nextStatus,
+                  ownerReply: nextReply,
+                });
+                if (updated) {
+                  const idx = currentReports.findIndex((item) => String(item.id) === String(reportId));
+                  if (idx >= 0) {
+                    currentReports[idx] = { ...currentReports[idx], ...updated };
+                  }
+                }
+                renderBody();
+              } catch (err) {
+                btn.disabled = false;
+                btn.textContent = 'ステータス・返信を保存';
+                if (noteEl) {
+                  noteEl.textContent = err?.message || '保存に失敗しました';
+                  noteEl.classList.add('is-error');
+                }
+              }
+            });
+          });
+        };
+
+        refreshBtn?.addEventListener('click', async () => {
+          if (typeof onRefresh !== 'function') return;
+          refreshBtn.disabled = true;
+          refreshBtn.textContent = '更新中...';
+          try {
+            const res = await onRefresh();
+            if (Array.isArray(res?.reports)) currentReports = res.reports;
+            if (res?.attachmentUrlMap instanceof Map) currentUrls = res.attachmentUrlMap;
+            renderBody();
+          } finally {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = '更新';
+          }
+        });
+
+        renderBody();
       },
     });
   }

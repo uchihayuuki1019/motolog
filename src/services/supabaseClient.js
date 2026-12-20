@@ -1,4 +1,4 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../../config.js';
+import { APP_CONFIG, isSupabaseConfigured } from '../../config.js?v=123';
 
 let supabaseInstance = null;
 let loadError = null;
@@ -73,7 +73,7 @@ export async function signInWithEmail(email, password) {
   return data;
 }
 
-export async function signUpWithEmail(email, password) {
+export async function signUpWithEmail(email, password, metadata = null) {
   const client = await getSupabaseClient();
   if (!client) {
     throw new Error('Supabase が未設定、またはオフラインのため接続できません');
@@ -82,12 +82,44 @@ export async function signUpWithEmail(email, password) {
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
       : undefined;
+  const options = {};
+  if (emailRedirectTo) options.emailRedirectTo = emailRedirectTo;
+  if (metadata && typeof metadata === 'object') options.data = metadata;
+
   const { data, error } = await client.auth.signUp({
     email: email.trim(),
     password,
-    options: emailRedirectTo ? { emailRedirectTo } : undefined,
+    options: Object.keys(options).length > 0 ? options : undefined,
   });
   if (error) throw error;
+  return data;
+}
+
+export async function invokeDeleteAccount() {
+  const client = await getSupabaseClient();
+  if (!client) {
+    throw new Error('オフラインまたは Supabase 未接続のため退会処理を実行できません');
+  }
+  const { data, error } = await client.functions.invoke('delete-account', {
+    body: { confirm: 'DELETE' },
+  });
+  if (error) {
+    // Edge Function の JSON エラー本文を可能な限り抽出して分かりやすく通知
+    let detailMsg = '';
+    try {
+      const ctxRes = error.context;
+      if (ctxRes && typeof ctxRes.json === 'function') {
+        const parsed = await ctxRes.json();
+        detailMsg = parsed?.message || '';
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(detailMsg || error.message || 'アカウント削除処理に失敗しました');
+  }
+  if (!data?.ok) {
+    throw new Error(data?.message || 'アカウント削除処理に失敗しました');
+  }
   return data;
 }
 

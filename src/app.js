@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=122';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=122';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=123';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=123';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=122';
+} from './services/offlineStore.js?v=123';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,7 +15,7 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=122';
+} from './services/repository.js?v=123';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -23,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=122';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=122';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=122';
-import { ModalManager } from './ui/modals.js?v=122';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=122';
+} from './services/supabaseClient.js?v=123';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=123';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=123';
+import { ModalManager } from './ui/modals.js?v=123';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=123';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=122';
+} from './utils/bikeKnowledge.js?v=123';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=122';
+} from './utils/currency.js?v=123';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=122';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=122';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=122';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=122';
+} from './utils/fuelCalculator.js?v=123';
+import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=123';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=123';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=123';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -328,6 +328,18 @@ const state = {
   settingsRateOpen: false,
   settingsSharingOpen: false,
   settingsSubView: 'main', // 'main' | 'friends'
+  lastContentNav: 'garage',
+  authPolicyAgreed: false,
+  isOwnerAdmin: false,
+  ownerReceivedFeedbackCount: 0,
+  myFeedbackReports: [],
+  feedbackAttachmentUrlMap: new Map(),
+  feedbackMissingMigration: false,
+  feedbackLoaded: false,
+  feedbackDraftCategory: 'bug',
+  feedbackDraftMessage: '',
+  feedbackDraftAttachment: null,
+  isSubmittingFeedback: false,
   friendsOverview: {
     missingMigration: false,
     my_username: null,
@@ -1292,6 +1304,157 @@ async function runFriendLookup(rawQuery) {
   }
 }
 
+async function refreshOwnerAdminAndFeedback({ loadMine = false, rerender = false } = {}) {
+  try {
+    const isOwner = await repo.checkIsOwnerAdmin();
+    state.isOwnerAdmin = Boolean(isOwner);
+    if (state.isOwnerAdmin) {
+      state.ownerReceivedFeedbackCount = await repo.countReceivedFeedbackForOwner();
+    } else {
+      state.ownerReceivedFeedbackCount = 0;
+    }
+    if (loadMine || state.activeNav === 'settings') {
+      await loadMyFeedbackReports({ rerender: false });
+    }
+    if (rerender) render();
+  } catch {
+    // 非必須の運営メタデータ取得失敗ではメイン画面を壊さない
+  }
+}
+
+async function loadMyFeedbackReports({ rerender = false } = {}) {
+  try {
+    const res = await repo.listMyFeedbackReports();
+    state.feedbackMissingMigration = Boolean(res?.missingMigration);
+    state.myFeedbackReports = Array.isArray(res?.reports) ? res.reports : [];
+    state.feedbackLoaded = true;
+    const attPaths = state.myFeedbackReports
+      .map((r) => r.attachment_path)
+      .filter((p) => typeof p === 'string' && p.length > 0);
+    if (attPaths.length > 0) {
+      const resolved = await repo.resolveFeedbackAttachmentUrls(attPaths);
+      for (const [k, v] of resolved.entries()) {
+        state.feedbackAttachmentUrlMap.set(k, v);
+      }
+    }
+    if (rerender) render();
+  } catch {
+    // ignore
+  }
+}
+
+async function syncPolicyAgreementIfNeeded() {
+  if (state.mode !== 'supabase' || !state.user?.id || !repo.isOnline()) return;
+  const targetVer = APP_CONFIG.POLICY_VERSION || 'v1.0';
+  const myProf = (state.profiles || []).find((p) => String(p.id) === String(state.user.id)) || null;
+  if (myProf?.agreed_policy_version === targetVer) return;
+
+  const meta = state.user?.user_metadata || {};
+  if (meta.agreed_policy_version === targetVer) {
+    try {
+      const res = await repo.savePolicyAgreement(
+        meta.agreed_policy_version,
+        meta.agreed_policy_at || new Date().toISOString()
+      );
+      if (res?.ok && myProf) {
+        myProf.agreed_policy_version = res.agreed_policy_version;
+        myProf.agreed_policy_at = res.agreed_policy_at;
+      }
+    } catch {
+      // 初回ロードを壊さない
+    }
+  }
+}
+
+function purgeAllLocalDataAfterAccountDeletion() {
+  clearSignedUrlCache();
+  cachedKeyImagePaths.clear();
+  saveCachedKeyImagePaths();
+  clearLastAuthUser();
+  try {
+    sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('motolog_')) keysToRemove.push(k);
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+      indexedDB.deleteDatabase('motolog_offline_db_v1');
+    }
+  } catch {
+    // ignore
+  }
+  state.keyImageCacheStats = null;
+  state.photoUrlMap.clear();
+  state.feedbackAttachmentUrlMap.clear();
+  state.isOwnerAdmin = false;
+  state.ownerReceivedFeedbackCount = 0;
+  state.myFeedbackReports = [];
+  state.feedbackLoaded = false;
+  state.bikes = [];
+  state.fuelLogs = [];
+  state.maintenanceLogs = [];
+  state.tripLogs = [];
+  state.profiles = [];
+  state.user = null;
+  state.pendingSyncCount = 0;
+  state.loadError = null;
+  state.screen = 'auth';
+}
+
+async function openOwnerFeedbackAdminScreen() {
+  if (!state.isOwnerAdmin) return;
+  try {
+    const fetchAllWithUrls = async () => {
+      const res = await repo.listAllFeedbackReportsForOwner();
+      const reports = Array.isArray(res?.reports) ? res.reports : [];
+      const paths = reports
+        .map((r) => r.attachment_path)
+        .filter((p) => typeof p === 'string' && p.length > 0);
+      const urlMap = paths.length > 0 ? await repo.resolveFeedbackAttachmentUrls(paths) : new Map();
+      state.ownerReceivedFeedbackCount = reports.filter((r) => r.status === 'received').length;
+      return { reports, attachmentUrlMap: urlMap };
+    };
+
+    const initial = await fetchAllWithUrls();
+    render();
+
+    modals.openOwnerFeedbackAdminModal({
+      reports: initial.reports,
+      attachmentUrlMap: initial.attachmentUrlMap,
+      onOpenLightbox: (url) => {
+        lightbox.open([url], 0, 'フィードバック添付画像');
+      },
+      onRefresh: async () => {
+        const refreshed = await fetchAllWithUrls();
+        render();
+        return refreshed;
+      },
+      onUpdateReport: async (reportId, { status, ownerReply }) => {
+        const updated = await repo.updateFeedbackReportByOwner(reportId, { status, ownerReply });
+        // 自分の履歴リスト・オーナー新着バッジ件数を即時同期
+        const myIdx = state.myFeedbackReports.findIndex((r) => String(r.id) === String(reportId));
+        if (myIdx >= 0 && updated) {
+          state.myFeedbackReports[myIdx] = { ...state.myFeedbackReports[myIdx], ...updated };
+        }
+        state.ownerReceivedFeedbackCount = await repo.countReceivedFeedbackForOwner();
+        render();
+        showToast('ステータスと返信を保存しました', 'success');
+        return updated;
+      },
+    });
+  } catch (err) {
+    showToast(`運営管理の読み込みに失敗しました: ${err?.message || err}`, 'error');
+  }
+}
+
 async function refreshAllData({
   silent = false,
   verifySession = false,
@@ -1302,6 +1465,7 @@ async function refreshAllData({
     const data = await repo.loadAllData();
     applyLoadedDataToState(data);
     await refreshFriendsOverview({ silent: true });
+    await loadMyFeedbackReports({ rerender: false });
     await hydratePhotoUrls();
     render();
     await consumePendingFriendLinkIfAny();
@@ -1370,6 +1534,12 @@ async function refreshAllData({
       await refreshFriendsOverview({ silent: true });
       await hydratePhotoUrls();
       render();
+      // 同意記録の自動同期・オーナー権限／新着フィードバック件数確認は裏側で安全実行
+      syncPolicyAgreementIfNeeded().catch(() => {});
+      refreshOwnerAdminAndFeedback({
+        loadMine: state.activeNav === 'settings',
+        rerender: true,
+      }).catch(() => {});
       await consumePendingFriendLinkIfAny();
 
       // 3. Realtime 購読がまだ無ければ接続
@@ -1658,6 +1828,17 @@ async function enterApp({ mode, user, verifySessionInBackground = false }) {
   repo.configure({
     mode,
     user,
+    onUserChanged: () => {
+      cachedKeyImagePaths.clear();
+      saveCachedKeyImagePaths();
+      state.keyImageCacheStats = null;
+      state.photoUrlMap.clear();
+      state.feedbackAttachmentUrlMap.clear();
+      state.isOwnerAdmin = false;
+      state.ownerReceivedFeedbackCount = 0;
+      state.myFeedbackReports = [];
+      state.feedbackLoaded = false;
+    },
     onQueueChange: (count) => {
       state.pendingSyncCount = count;
       updateSyncPillDom();
@@ -1838,6 +2019,25 @@ function renderAuthScreen() {
             <label for="auth-password">パスワード</label>
             <input id="auth-password" name="password" type="password" autocomplete="${state.authTab === 'signin' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="6文字以上" ${!configured ? 'disabled' : ''} />
           </div>
+          ${
+            state.authTab === 'signup'
+              ? `
+            <div class="auth-policy-box">
+              <label class="auth-policy-check">
+                <input type="checkbox" id="auth-policy-agree" ${state.authPolicyAgreed ? 'checked' : ''} ${!configured ? 'disabled' : ''} />
+                <span>
+                  <button type="button" class="auth-policy-link" data-open-policy-modal>プライバシーポリシー・利用規約（クローズドβ版 ${escapeHtml(APP_CONFIG.POLICY_VERSION || 'v1.0')}）</button>
+                  に同意する
+                </span>
+              </label>
+            </div>
+          `
+              : `
+            <div class="auth-policy-footer-link">
+              <button type="button" class="auth-policy-link" data-open-policy-modal>プライバシーポリシー・利用規約（クローズドβ版 ${escapeHtml(APP_CONFIG.POLICY_VERSION || 'v1.0')}）を確認</button>
+            </div>
+          `
+          }
           <div class="form-error" id="auth-error" hidden></div>
           <button type="submit" class="btn btn-primary btn-block" id="auth-submit" ${!configured ? 'disabled' : ''}>
             ${state.authTab === 'signin' ? 'Supabase にログイン' : 'アカウントを作成'}
@@ -1864,11 +2064,31 @@ function renderAuthScreen() {
   const errEl = appRoot.querySelector('#auth-error');
   const submitBtn = appRoot.querySelector('#auth-submit');
 
+  appRoot.querySelectorAll('[data-open-policy-modal]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      modals.openPolicyModal();
+    });
+  });
+
+  const policyCheckEl = appRoot.querySelector('#auth-policy-agree');
+  policyCheckEl?.addEventListener('change', () => {
+    state.authPolicyAgreed = Boolean(policyCheckEl.checked);
+    if (errEl && state.authPolicyAgreed) errEl.hidden = true;
+  });
+
   authForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     errEl.hidden = true;
     const email = authForm.email.value;
     const password = authForm.password.value;
+
+    if (state.authTab === 'signup' && !policyCheckEl?.checked) {
+      errEl.textContent = `アカウント作成にはプライバシーポリシー・利用規約（${APP_CONFIG.POLICY_VERSION || 'v1.0'}）への同意が必要です。`;
+      errEl.hidden = false;
+      return;
+    }
+
     submitBtn.disabled = true;
     submitBtn.textContent = '処理中...';
 
@@ -1879,7 +2099,12 @@ function renderAuthScreen() {
         showToast('ログインしました', 'success');
         await enterApp({ mode: 'supabase', user });
       } else {
-        const { user, session } = await signUpWithEmail(email, password);
+        const agreedAt = new Date().toISOString();
+        const policyVersion = APP_CONFIG.POLICY_VERSION || 'v1.0';
+        const { user, session } = await signUpWithEmail(email, password, {
+          agreed_policy_version: policyVersion,
+          agreed_policy_at: agreedAt,
+        });
         if (session && user) {
           sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
           showToast('アカウントを作成しログインしました', 'success');
@@ -1887,6 +2112,7 @@ function renderAuthScreen() {
         } else {
           showToast('確認メールを送信しました。認証後にログインしてください。', 'success');
           state.authTab = 'signin';
+          state.authPolicyAgreed = false;
           renderAuthScreen();
         }
       }
@@ -2061,9 +2287,13 @@ function renderMainApp() {
           ${
             (() => {
               const pendingFriendsCnt = Number(state.friendsOverview?.pending_count || 0);
-              return pendingFriendsCnt > 0
-                ? `<span class="nav-badge-dot" aria-label="未処理のフレンド申請・招待が${pendingFriendsCnt}件あります">${pendingFriendsCnt > 9 ? '9+' : pendingFriendsCnt}</span>`
-                : '';
+              const ownerNewFbCnt = state.isOwnerAdmin
+                ? Number(state.ownerReceivedFeedbackCount || 0)
+                : 0;
+              const totalCnt = pendingFriendsCnt + ownerNewFbCnt;
+              if (totalCnt <= 0) return '';
+              const label = totalCnt > 99 ? '99+' : String(totalCnt);
+              return `<span class="nav-badge-dot" aria-label="設定に未確認の通知が${totalCnt}件あります">${label}</span>`;
             })()
           }
         </span>
@@ -8408,11 +8638,190 @@ function buildSettingsViewHtml() {
     </section>
   `;
 
+  const myProfileRow = (state.profiles || []).find(
+    (p) => String(p.id) === String(state.user?.id || '')
+  );
+  const currentPolicyVer = APP_CONFIG.POLICY_VERSION || 'v1.0';
+  const hasAgreedCurrentPolicy = myProfileRow?.agreed_policy_version === currentPolicyVer;
+  const policyReconfirmCardHtml =
+    state.mode === 'supabase' && !hasAgreedCurrentPolicy
+      ? `
+      <section class="card settings-policy-banner" id="settings-policy-reconfirm-card">
+        <div class="settings-policy-banner-text">
+          <strong>プライバシーポリシー・利用規約（${escapeHtml(currentPolicyVer)}）</strong>
+          <p>クローズドβ版規約の内容をご確認のうえ、同意を記録してください。</p>
+        </div>
+        <div class="settings-policy-banner-actions">
+          <button type="button" class="btn btn-secondary btn-xs" data-open-policy-modal>内容を確認</button>
+          <button type="button" class="btn btn-primary btn-xs" id="settings-policy-agree-btn">同意して記録</button>
+        </div>
+      </section>
+    `
+      : '';
+
+  const ownerAdminCardHtml = state.isOwnerAdmin
+    ? (() => {
+        const newCnt = Number(state.ownerReceivedFeedbackCount || 0);
+        const badgeText = newCnt > 99 ? '99+' : String(newCnt);
+        return `
+        <section class="card settings-group owner-admin-entry-card" id="settings-owner-admin-card">
+          <button type="button" class="owner-admin-entry-btn" id="open-owner-feedback-admin-btn">
+            <div class="owner-admin-entry-left">
+              <div class="owner-admin-entry-title-row">
+                <h3 class="settings-title" style="margin:0;">運営管理（ご意見・不具合管理）</h3>
+                ${
+                  newCnt > 0
+                    ? `<span class="owner-new-badge" aria-label="未確認の報告が${newCnt}件あります">${badgeText}</span>`
+                    : ''
+                }
+              </div>
+              <p class="settings-desc" style="margin-top:2px;">テスターからのご意見・不具合報告の閲覧・ステータス更新・返信を行います。</p>
+            </div>
+            <span class="friends-entry-arrow" aria-hidden="true">›</span>
+          </button>
+        </section>
+      `;
+      })()
+    : '';
+
+  const FEEDBACK_CAT_OPTIONS = [
+    { id: 'bug', label: '不具合' },
+    { id: 'feature', label: '機能要望' },
+    { id: 'ux', label: '使いやすさ' },
+    { id: 'other', label: 'その他' },
+  ];
+  const FEEDBACK_STATUS_META = {
+    received: { label: '受付済み', cls: 'is-received' },
+    reviewing: { label: '確認中', cls: 'is-reviewing' },
+    planned: { label: '対応予定', cls: 'is-planned' },
+    done: { label: '完了', cls: 'is-done' },
+    wontfix: { label: '見送り', cls: 'is-wontfix' },
+  };
+  const myFeedbackListHtml =
+    state.myFeedbackReports.length === 0
+      ? `<p class="settings-desc" style="margin:6px 0 0;">送信履歴はまだありません。</p>`
+      : `
+        <div class="fb-history-list">
+          ${state.myFeedbackReports
+            .map((r) => {
+              const st = FEEDBACK_STATUS_META[r.status] || FEEDBACK_STATUS_META.received;
+              const cat =
+                FEEDBACK_CAT_OPTIONS.find((c) => c.id === r.category)?.label || 'その他';
+              const attUrl = r.attachment_path
+                ? state.feedbackAttachmentUrlMap.get(r.attachment_path) ||
+                  (String(r.attachment_path).startsWith('data:') ? r.attachment_path : '')
+                : '';
+              const dateStr = r.created_at
+                ? new Date(r.created_at).toLocaleString('ja-JP', {
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '';
+              return `
+                <article class="fb-history-item">
+                  <div class="fb-history-head">
+                    <div class="fb-history-badges">
+                      <span class="fb-cat-badge is-${escapeHtml(r.category || 'other')}">${escapeHtml(cat)}</span>
+                      <span class="fb-status-badge ${st.cls}">${escapeHtml(st.label)}</span>
+                    </div>
+                    <span class="fb-history-date">${escapeHtml(dateStr)}</span>
+                  </div>
+                  <p class="fb-history-msg">${escapeHtml(r.message || '').replace(/\n/g, '<br>')}</p>
+                  ${
+                    attUrl
+                      ? `
+                    <button type="button" class="fb-attach-thumb-btn" data-open-fb-img="${escapeHtml(attUrl)}" aria-label="添付画像を拡大">
+                      <img src="${escapeHtml(attUrl)}" alt="添付画像" loading="lazy" />
+                      <span>🔍 添付画像を拡大</span>
+                    </button>
+                  `
+                      : ''
+                  }
+                  ${
+                    r.owner_reply
+                      ? `
+                    <div class="fb-owner-reply-box">
+                      <div class="fb-owner-reply-label">運営からの返信</div>
+                      <p class="fb-owner-reply-text">${escapeHtml(r.owner_reply).replace(/\n/g, '<br>')}</p>
+                    </div>
+                  `
+                      : ''
+                  }
+                </article>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  const feedbackCardHtml = `
+    <section class="card settings-group" id="settings-feedback-card">
+      <div>
+        <h3 class="settings-title">ご意見・不具合報告</h3>
+        <p class="settings-desc">バグ報告・欲しい機能・使いにくい点などをお気軽にお送りください。</p>
+      </div>
+      <form id="feedback-report-form" class="form-stack">
+        <div class="field">
+          <label>カテゴリ</label>
+          <div class="quick-chip-row" role="group" aria-label="フィードバックカテゴリ">
+            ${FEEDBACK_CAT_OPTIONS.map(
+              (c) => `
+              <button type="button" class="quick-chip ${state.feedbackDraftCategory === c.id ? 'is-active' : ''}" data-fb-cat="${c.id}">
+                ${escapeHtml(c.label)}
+              </button>
+            `
+            ).join('')}
+          </div>
+        </div>
+        <div class="field">
+          <label for="feedback-message-input">内容（最大2000文字）</label>
+          <textarea id="feedback-message-input" rows="3" maxlength="2000" required placeholder="起きた状況やご要望をご記入ください...">${escapeHtml(state.feedbackDraftMessage || '')}</textarea>
+        </div>
+        <div class="field">
+          <label>スクリーンショット添付（任意・1枚）</label>
+          <div class="fb-attach-controls">
+            <button type="button" class="btn btn-secondary btn-xs" id="feedback-attach-pick-btn">🖼️ 画像を選ぶ</button>
+            ${
+              state.feedbackDraftAttachment
+                ? `<button type="button" class="btn btn-danger-ghost btn-xs" id="feedback-attach-clear-btn">添付を削除</button>`
+                : ''
+            }
+            <input type="file" id="feedback-attach-input" accept="image/*" hidden />
+          </div>
+          ${
+            state.feedbackDraftAttachment?.dataUrl
+              ? `
+            <div class="fb-attach-draft-preview">
+              <img src="${escapeHtml(state.feedbackDraftAttachment.dataUrl)}" alt="添付プレビュー" />
+              <span>${state.feedbackDraftAttachment.width}×${state.feedbackDraftAttachment.height} (${formatBytes(state.feedbackDraftAttachment.compressedSize)})</span>
+            </div>
+          `
+              : ''
+          }
+          <span class="field-hint">送信時にアプリバージョン（${escapeHtml(APP_CONFIG.APP_VERSION || 'v123')}）・画面幅・ブラウザ種別・直近タブ名を自動添付します（GPS座標・メールアドレスは送信されません）。</span>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="feedback-submit-btn" ${state.isSubmittingFeedback ? 'disabled' : ''}>
+          ${state.isSubmittingFeedback ? '送信中...' : 'ご意見・不具合を送信'}
+        </button>
+      </form>
+
+      <div class="fb-history-section">
+        <div class="fb-history-title-row">
+          <h4>あなたの送信履歴 (${state.myFeedbackReports.length}件)</h4>
+        </div>
+        ${myFeedbackListHtml}
+      </div>
+    </section>
+  `;
+
   const syncDataActionsCardHtml = `
     <section class="card settings-group" id="settings-sync-actions-card">
       <div>
-        <h3 class="settings-title">同期・データ管理</h3>
-        <p class="settings-desc">最新データの同期・キャッシュ更新・バックアップ出力・ログアウトを行えます。</p>
+        <h3 class="settings-title">同期・データ管理・アカウント</h3>
+        <p class="settings-desc">最新データの同期・バックアップ出力・規約確認・ログアウト・退会を行えます。</p>
       </div>
 
       <div class="form-stack">
@@ -8420,6 +8829,7 @@ function buildSettingsViewHtml() {
           ${state.isManualSyncing ? '🔄 同期・キャッシュ更新中...' : '🔄 データを同期'}
         </button>
         <button type="button" class="btn btn-secondary btn-block" id="export-json-btn">💾 全データをJSONバックアップ出力</button>
+        <button type="button" class="btn btn-secondary btn-block" data-open-policy-modal>📄 プライバシーポリシー・利用規約（${escapeHtml(currentPolicyVer)}）</button>
         ${
           state.mode === 'demo'
             ? `<button type="button" class="btn btn-secondary btn-block" id="reset-demo-btn">🧪 デモ用サンプルデータを初期化</button>`
@@ -8428,6 +8838,22 @@ function buildSettingsViewHtml() {
         <button type="button" class="btn btn-danger-ghost btn-block" id="logout-btn">
           ${state.mode === 'supabase' ? 'ログアウト' : 'ログイン画面へ戻る'}
         </button>
+        ${
+          state.mode === 'supabase'
+            ? `
+          <div class="settings-danger-zone">
+            <button type="button" class="btn btn-danger-outline btn-block" id="open-delete-account-btn" ${state.isOwnerAdmin ? 'title="運営オーナーアカウントは安全保護のためアプリから削除できません"' : ''}>
+              アカウントを削除（退会）
+            </button>
+            ${
+              state.isOwnerAdmin
+                ? `<span class="field-hint">※運営オーナーアカウントは誤削除防止のため保護されています。</span>`
+                : ''
+            }
+          </div>
+        `
+            : ''
+        }
       </div>
     </section>
   `;
@@ -8536,7 +8962,11 @@ function buildSettingsViewHtml() {
   `;
 
   return `
+    ${policyReconfirmCardHtml}
+
     ${accountCardHtml}
+
+    ${ownerAdminCardHtml}
 
     ${friendsEntryCardHtml}
 
@@ -8678,6 +9108,8 @@ function buildSettingsViewHtml() {
       `;
     })()}
 
+    ${feedbackCardHtml}
+
     ${syncDataActionsCardHtml}
 
     <section class="card settings-group">
@@ -8685,7 +9117,7 @@ function buildSettingsViewHtml() {
       <div class="log-meta-strip" style="flex-direction:column;gap:5px;">
         <span>• ローカルデータ保存: <strong>IndexedDB 自動保存（起動時即時表示＋裏側自動同期）</strong></span>
         <span>• オフライン未同期キュー: <strong>${state.pendingSyncCount > 0 ? `未同期 ${state.pendingSyncCount} 件（オンライン復帰時に自動送信）` : '0 件（同期済み）'}</strong></span>
-        <span>• 主要画像ローカルキャッシュ: <strong id="settings-key-image-stats">${state.keyImageCacheStats ? `${state.keyImageCacheStats.count} / ${state.keyImageCacheStats.max} 枚（車両カバー・旅ヘッダー・プロフィール）` : '最大 50 枚まで自動管理'}</strong></span>
+        <span>• 主要画像ローカルキャッシュ: <strong id="settings-key-image-stats">${state.keyImageCacheStats ? `${state.keyImageCacheStats.count} / ${state.keyImageCacheStats.max} 枚（車両カバー・旅ヘッダー・プロフィール）` : '最大 180 枚まで自動管理'}</strong></span>
         <span>• 対応通貨: JPY / NTD / USD / EUR / KRW / THB（6通貨・自動為替換算）</span>
         <span>• 写真自動圧縮: 長辺 ${APP_CONFIG.IMAGE_MAX_DIMENSION}px 以下 / JPEG 品質 ${Math.round(APP_CONFIG.IMAGE_JPEG_QUALITY * 100)}%</span>
         <span>• オイル交換目安: 車両ごとに設定可能（既定 ${formatNumber(APP_CONFIG.OIL_CHANGE_INTERVAL_KM)} km）</span>
@@ -8734,6 +9166,11 @@ function bindMainEvents() {
     saveCachedKeyImagePaths();
     state.keyImageCacheStats = null;
     state.photoUrlMap.clear();
+    state.feedbackAttachmentUrlMap.clear();
+    state.isOwnerAdmin = false;
+    state.ownerReceivedFeedbackCount = 0;
+    state.myFeedbackReports = [];
+    state.feedbackLoaded = false;
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.loadError = null;
@@ -8768,11 +9205,28 @@ function bindMainEvents() {
       if (nextNav === 'garage' && state.activeNav !== 'garage') {
         state.shouldEnsureSelectedPillVisible = true;
       }
+      if (nextNav !== 'settings') {
+        state.lastContentNav = nextNav;
+      }
       state.activeNav = nextNav;
       state.customTrackersOpen = false;
       state.editingRentalSessionId = null;
       state.careTipsOpen = false;
       state.settingsHomeCurrencyOpen = false;
+      if (nextNav === 'settings') {
+        loadMyFeedbackReports({ rerender: true }).catch(() => {});
+        if (state.isOwnerAdmin) {
+          repo
+            .countReceivedFeedbackForOwner()
+            .then((cnt) => {
+              if (cnt !== state.ownerReceivedFeedbackCount) {
+                state.ownerReceivedFeedbackCount = cnt;
+                render();
+              }
+            })
+            .catch(() => {});
+        }
+      }
       state.settingsRateOpen = false;
       state.settingsSharingOpen = false;
       state.profileDraftNickname = null;
@@ -11467,6 +11921,153 @@ function bindMainEvents() {
     runFullSyncAndCacheReset();
   });
 
+  // プライバシーポリシー・利用規約モーダル＆ワンタップ同意
+  appRoot.querySelectorAll('[data-open-policy-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      modals.openPolicyModal();
+    });
+  });
+
+  document.getElementById('settings-policy-agree-btn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn) btn.disabled = true;
+    try {
+      const ver = APP_CONFIG.POLICY_VERSION || 'v1.0';
+      const nowIso = new Date().toISOString();
+      const res = await repo.savePolicyAgreement(ver, nowIso);
+      if (res?.ok) {
+        const myProf = (state.profiles || []).find(
+          (p) => String(p.id) === String(state.user?.id || '')
+        );
+        if (myProf) {
+          myProf.agreed_policy_version = ver;
+          myProf.agreed_policy_at = nowIso;
+        }
+        showToast(`規約（${ver}）への同意を記録しました`, 'success');
+        render();
+      } else {
+        showToast('同意の記録を完了できませんでした（マイグレーション未適用またはオフライン）', 'warn');
+        if (btn) btn.disabled = false;
+      }
+    } catch (err) {
+      showToast(`同意の記録に失敗しました: ${err?.message || err}`, 'error');
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // オーナー専用運営管理画面を開く
+  document.getElementById('open-owner-feedback-admin-btn')?.addEventListener('click', () => {
+    openOwnerFeedbackAdminScreen();
+  });
+
+  // ご意見・不具合報告フォーム
+  appRoot.querySelectorAll('[data-fb-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.feedbackDraftCategory = btn.getAttribute('data-fb-cat') || 'bug';
+      appRoot.querySelectorAll('[data-fb-cat]').forEach((el) => {
+        el.classList.toggle('is-active', el.getAttribute('data-fb-cat') === state.feedbackDraftCategory);
+      });
+    });
+  });
+
+  const fbMsgInput = document.getElementById('feedback-message-input');
+  fbMsgInput?.addEventListener('input', () => {
+    state.feedbackDraftMessage = fbMsgInput.value;
+  });
+
+  const fbAttachInput = document.getElementById('feedback-attach-input');
+  document.getElementById('feedback-attach-pick-btn')?.addEventListener('click', () => {
+    fbAttachInput?.click();
+  });
+  document.getElementById('feedback-attach-clear-btn')?.addEventListener('click', () => {
+    state.feedbackDraftAttachment = null;
+    render();
+  });
+  fbAttachInput?.addEventListener('change', async () => {
+    const file = fbAttachInput.files?.[0];
+    fbAttachInput.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: APP_CONFIG.FEEDBACK_IMAGE_MAX_DIMENSION || 1440,
+        quality: APP_CONFIG.FEEDBACK_IMAGE_JPEG_QUALITY ?? 0.82,
+      });
+      state.feedbackDraftAttachment = compressed;
+      render();
+    } catch (err) {
+      showToast(`添付画像の読み込みに失敗しました: ${err?.message || err}`, 'error');
+    }
+  });
+
+  document.getElementById('feedback-report-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (state.isSubmittingFeedback) return;
+    const msg = String(document.getElementById('feedback-message-input')?.value || '').trim();
+    if (!msg) {
+      showToast('内容を入力してください', 'warn');
+      return;
+    }
+    state.isSubmittingFeedback = true;
+    state.feedbackDraftMessage = msg;
+    render();
+    try {
+      const created = await repo.submitFeedbackReport({
+        category: state.feedbackDraftCategory,
+        message: msg,
+        compressedAttachment: state.feedbackDraftAttachment,
+        appVersion: APP_CONFIG.APP_VERSION || 'v123',
+        clientInfo: {
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+          userAgent: navigator.userAgent || '',
+          activeTab: state.lastContentNav || 'settings',
+        },
+      });
+      state.feedbackDraftMessage = '';
+      state.feedbackDraftAttachment = null;
+      state.isSubmittingFeedback = false;
+      if (created) {
+        state.myFeedbackReports = [created, ...state.myFeedbackReports];
+        if (created.attachment_path) {
+          const resolved = await repo.resolveFeedbackAttachmentUrls([created.attachment_path]);
+          for (const [k, v] of resolved.entries()) {
+            state.feedbackAttachmentUrlMap.set(k, v);
+          }
+        }
+      }
+      if (state.isOwnerAdmin) {
+        state.ownerReceivedFeedbackCount = await repo.countReceivedFeedbackForOwner();
+      }
+      showToast('ご意見・不具合報告を送信しました。ありがとうございます！', 'success');
+      render();
+    } catch (err) {
+      state.isSubmittingFeedback = false;
+      showToast(`送信に失敗しました: ${err?.message || err}`, 'error');
+      render();
+    }
+  });
+
+  appRoot.querySelectorAll('[data-open-fb-img]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const url = btn.getAttribute('data-open-fb-img');
+      if (url) lightbox.open([url], 0, '添付スクリーンショット');
+    });
+  });
+
+  // アカウント削除（退会）モーダル
+  document.getElementById('open-delete-account-btn')?.addEventListener('click', () => {
+    modals.openDeleteAccountModal({
+      isOwner: Boolean(state.isOwnerAdmin),
+      onConfirmDelete: async () => {
+        await repo.unsubscribeRealtime();
+        await repo.deleteMyAccount();
+        await signOutUser().catch(() => {});
+        purgeAllLocalDataAfterAccountDeletion();
+        render();
+        showToast('アカウントとデータを完全に削除しました', 'success');
+      },
+    });
+  });
+
   document.getElementById('export-json-btn')?.addEventListener('click', () => {
     const payload = {
       exported_at: new Date().toISOString(),
@@ -11512,6 +12113,11 @@ function bindMainEvents() {
     saveCachedKeyImagePaths();
     state.keyImageCacheStats = null;
     state.photoUrlMap.clear();
+    state.feedbackAttachmentUrlMap.clear();
+    state.isOwnerAdmin = false;
+    state.ownerReceivedFeedbackCount = 0;
+    state.myFeedbackReports = [];
+    state.feedbackLoaded = false;
     clearLastAuthUser();
     sessionStorage.removeItem(DEMO_MODE_SESSION_KEY);
     state.user = null;

@@ -1,19 +1,19 @@
-import { APP_CONFIG } from '../../config.js?v=122';
+import { APP_CONFIG } from '../../config.js?v=123';
 import {
   getThemeColorMeta,
   normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=122';
+} from '../utils/bikeKnowledge.js?v=123';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=122';
-import { getSupabaseClient } from './supabaseClient.js';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=123';
+import { getSupabaseClient, invokeDeleteAccount } from './supabaseClient.js?v=123';
 import {
   countOfflineOps,
   enqueueOfflineOp,
@@ -31,6 +31,7 @@ const SETTINGS_CACHE_KEY = 'motolog_settings_cache_v1';
 
 // Signed URL メモリキャッシュ（path -> { url, expiresAt }）＋ localStorage 永続化
 const signedUrlCache = new Map();
+const feedbackAttachmentUrlCache = new Map();
 let signedUrlCacheUserId = null;
 let signedUrlCacheHydrated = false;
 
@@ -212,6 +213,7 @@ function evictKeyImageCachePaths(paths = []) {
 
 export function clearSignedUrlCache() {
   signedUrlCache.clear();
+  feedbackAttachmentUrlCache.clear();
   signedUrlCacheUserId = null;
   signedUrlCacheHydrated = false;
   try {
@@ -1689,13 +1691,21 @@ export class MotoRepository {
     this._isFlushingQueue = false;
   }
 
-  configure({ mode, user, onQueueChange }) {
+  configure({ mode, user, onQueueChange, onUserChanged }) {
     const prevUid = this.user?.id ? String(this.user.id) : null;
     this.mode = mode;
     this.user = user || null;
     const nextUid = this.isSupabase() ? String(this.user.id) : null;
+    if (typeof onUserChanged === 'function') {
+      this.onUserChanged = onUserChanged;
+    }
     if (prevUid && prevUid !== nextUid) {
       clearSignedUrlCache();
+      try {
+        this.onUserChanged?.({ prevUid, nextUid });
+      } catch {
+        // ignore
+      }
     }
     if (nextUid) {
       hydrateSignedUrlCacheForUser(nextUid);
@@ -5240,6 +5250,378 @@ export class MotoRepository {
       throw error;
     }
     return data || { ok: false, code: 'UNKNOWN' };
+  }
+
+  // --- クローズドβ運営機能：オーナー権限・利用規約同意・フィードバック・退会 ---
+
+  _isMissingGovernanceTableError(error) {
+    const code = String(error?.code || '');
+    const msg = String(error?.message || '').toLowerCase();
+    return (
+      code === '42P01' ||
+      code === 'PGRST205' ||
+      code === '42703' ||
+      code === 'PGRST204' ||
+      msg.includes('owner_admins') ||
+      msg.includes('feedback_reports') ||
+      msg.includes('agreed_policy_')
+    );
+  }
+
+  /**
+   * オーナー管理権限（public.owner_admins）を DB（RLS: 自ユーザー行のみ参照可）から確認する
+   * ※メール文字列や localStorage での判定は禁止
+   */
+  async checkIsOwnerAdmin() {
+    if (!this.isSupabase()) return false;
+    if (!this.isOnline()) return false;
+    try {
+      const client = await this._getOnlineClientOrNull();
+      if (!client) return false;
+      const { data, error } = await client
+        .from('owner_admins')
+        .select('user_id')
+        .eq('user_id', this.user.id)
+        .maybeSingle();
+      if (error) {
+        return false;
+      }
+      return Boolean(data?.user_id && String(data.user_id) === String(this.user.id));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * プライバシーポリシー・利用規約の同意バージョンと日時を profiles に記録する
+   */
+  async savePolicyAgreement(policyVersion = APP_CONFIG.POLICY_VERSION, agreedAtIso = null) {
+    const version = String(policyVersion || APP_CONFIG.POLICY_VERSION || 'v1.0').trim();
+    const agreedAt = agreedAtIso || new Date().toISOString();
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.profiles)) db.profiles = [];
+      const uid = this.user?.id || 'demo-user';
+      const idx = db.profiles.findIndex((p) => String(p.id) === String(uid));
+      if (idx >= 0) {
+        db.profiles[idx] = {
+          ...db.profiles[idx],
+          agreed_policy_version: version,
+          agreed_policy_at: agreedAt,
+        };
+      } else {
+        db.profiles.push({
+          id: uid,
+          nickname: 'デモユーザー',
+          avatar_url: '',
+          agreed_policy_version: version,
+          agreed_policy_at: agreedAt,
+          updated_at: agreedAt,
+        });
+      }
+      writeDemoDb(db);
+      return { ok: true, agreed_policy_version: version, agreed_policy_at: agreedAt };
+    }
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) return { ok: false, offline: true };
+
+    try {
+      const { error } = await client
+        .from('profiles')
+        .upsert(
+          {
+            id: this.user.id,
+            agreed_policy_version: version,
+            agreed_policy_at: agreedAt,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      if (error) {
+        if (this._isMissingGovernanceTableError(error)) {
+          return { ok: false, missingColumn: true };
+        }
+        throw error;
+      }
+      return { ok: true, agreed_policy_version: version, agreed_policy_at: agreedAt };
+    } catch (err) {
+      if (this._isMissingGovernanceTableError(err)) {
+        return { ok: false, missingColumn: true };
+      }
+      throw err;
+    }
+  }
+
+  async uploadFeedbackAttachment(compressedPhoto) {
+    if (!compressedPhoto) return '';
+    if (!this.isSupabase()) {
+      return compressedPhoto.dataUrl || '';
+    }
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのため添付画像をアップロードできません');
+    }
+    const bucket = APP_CONFIG.FEEDBACK_STORAGE_BUCKET || 'feedback-attachments';
+    const path = `${this.user.id}/${generateId()}.jpg`;
+    const { error } = await client.storage.from(bucket).upload(path, compressedPhoto.blob, {
+      contentType: 'image/jpeg',
+      cacheControl: String(APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE || '31536000'),
+      upsert: false,
+    });
+    if (error) {
+      throw new Error(`添付画像のアップロードに失敗しました: ${error.message}`);
+    }
+    return path;
+  }
+
+  async resolveFeedbackAttachmentUrls(paths = []) {
+    const result = new Map();
+    const missing = [];
+    const now = Date.now();
+    for (const raw of paths || []) {
+      const p = String(raw || '').trim();
+      if (!p) continue;
+      if (p.startsWith('data:') || p.startsWith('http://') || p.startsWith('https://')) {
+        result.set(p, p);
+        continue;
+      }
+      const cached = feedbackAttachmentUrlCache.get(p);
+      if (cached && cached.expiresAt > now + 60 * 1000) {
+        result.set(p, cached.url);
+      } else {
+        missing.push(p);
+      }
+    }
+    if (missing.length > 0 && this.isSupabase() && this.isOnline()) {
+      try {
+        const client = await this._getOnlineClientOrNull();
+        if (client) {
+          const bucket = APP_CONFIG.FEEDBACK_STORAGE_BUCKET || 'feedback-attachments';
+          const { data, error } = await client.storage.from(bucket).createSignedUrls(missing, 3600);
+          if (!error && Array.isArray(data)) {
+            const expiresAt = now + 45 * 60 * 1000;
+            for (const item of data) {
+              if (item.path && item.signedUrl) {
+                feedbackAttachmentUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
+                result.set(item.path, item.signedUrl);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore attachment resolve error
+      }
+    }
+    return result;
+  }
+
+  async submitFeedbackReport({
+    category = 'other',
+    message = '',
+    compressedAttachment = null,
+    appVersion = APP_CONFIG.APP_VERSION || 'v123',
+    clientInfo = {},
+  }) {
+    const cleanCat = ['bug', 'feature', 'ux', 'other'].includes(category) ? category : 'other';
+    const cleanMsg = String(message || '').trim();
+    if (!cleanMsg || cleanMsg.length > 2000) {
+      throw new Error('本文は 1〜2000 文字で入力してください');
+    }
+
+    const safeClientInfo = {
+      viewport: String(clientInfo?.viewport || '').slice(0, 40),
+      userAgent: String(clientInfo?.userAgent || '').slice(0, 240),
+      activeTab: String(clientInfo?.activeTab || '').slice(0, 40),
+    };
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.feedback_reports)) db.feedback_reports = [];
+      const nowIso = new Date().toISOString();
+      const row = {
+        id: generateId(),
+        user_id: this.user?.id || 'demo-user',
+        category: cleanCat,
+        message: cleanMsg,
+        attachment_path: compressedAttachment?.dataUrl || null,
+        app_version: String(appVersion || ''),
+        client_info: safeClientInfo,
+        status: 'received',
+        owner_reply: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.feedback_reports.unshift(row);
+      writeDemoDb(db);
+      return row;
+    }
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのため送信できません。オンライン時に再度お試しください');
+    }
+
+    let attachmentPath = null;
+    if (compressedAttachment) {
+      attachmentPath = await this.uploadFeedbackAttachment(compressedAttachment);
+    }
+
+    const { data, error } = await client
+      .from('feedback_reports')
+      .insert({
+        user_id: this.user.id,
+        category: cleanCat,
+        message: cleanMsg,
+        attachment_path: attachmentPath,
+        app_version: String(appVersion || ''),
+        client_info: safeClientInfo,
+        status: 'received',
+        owner_reply: null,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      if (attachmentPath) {
+        const bucket = APP_CONFIG.FEEDBACK_STORAGE_BUCKET || 'feedback-attachments';
+        await client.storage.from(bucket).remove([attachmentPath]).catch(() => {});
+      }
+      if (this._isMissingGovernanceTableError(error)) {
+        throw new Error('フィードバック機能のマイグレーション SQL がまだ適用されていません');
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  async listMyFeedbackReports() {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      return {
+        missingMigration: false,
+        reports: Array.isArray(db.feedback_reports) ? db.feedback_reports : [],
+      };
+    }
+    if (!this.isOnline()) return { missingMigration: false, reports: [] };
+    try {
+      const client = await this._getOnlineClientOrNull();
+      if (!client) return { missingMigration: false, reports: [] };
+      const { data, error } = await client
+        .from('feedback_reports')
+        .select('*')
+        .eq('user_id', this.user.id)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (error) {
+        if (this._isMissingGovernanceTableError(error)) {
+          return { missingMigration: true, reports: [] };
+        }
+        throw error;
+      }
+      return { missingMigration: false, reports: Array.isArray(data) ? data : [] };
+    } catch (err) {
+      if (this._isMissingGovernanceTableError(err)) {
+        return { missingMigration: true, reports: [] };
+      }
+      throw err;
+    }
+  }
+
+  async countReceivedFeedbackForOwner() {
+    if (!this.isSupabase() || !this.isOnline()) return 0;
+    try {
+      const client = await this._getOnlineClientOrNull();
+      if (!client) return 0;
+      const { count, error } = await client
+        .from('feedback_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'received');
+      if (error) return 0;
+      return Number(count || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  async listAllFeedbackReportsForOwner() {
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      return {
+        missingMigration: false,
+        reports: Array.isArray(db.feedback_reports) ? db.feedback_reports : [],
+      };
+    }
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのためフィードバック一覧を取得できません');
+    }
+    const { data, error } = await client
+      .from('feedback_reports')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) {
+      if (this._isMissingGovernanceTableError(error)) {
+        return { missingMigration: true, reports: [] };
+      }
+      throw error;
+    }
+    return { missingMigration: false, reports: Array.isArray(data) ? data : [] };
+  }
+
+  async updateFeedbackReportByOwner(reportId, { status, ownerReply }) {
+    const cleanStatus = ['received', 'reviewing', 'planned', 'done', 'wontfix'].includes(status)
+      ? status
+      : 'received';
+    const trimmedReply = ownerReply == null ? '' : String(ownerReply).trim();
+    if (trimmedReply.length > 1000) {
+      throw new Error('返信コメントは 1000 文字以内で入力してください');
+    }
+    const replyVal = trimmedReply.length > 0 ? trimmedReply : null;
+
+    if (!this.isSupabase()) {
+      const db = readDemoDb();
+      if (!Array.isArray(db.feedback_reports)) db.feedback_reports = [];
+      const idx = db.feedback_reports.findIndex((r) => String(r.id) === String(reportId));
+      if (idx === -1) throw new Error('対象の報告が見つかりません');
+      db.feedback_reports[idx] = {
+        ...db.feedback_reports[idx],
+        status: cleanStatus,
+        owner_reply: replyVal,
+        updated_at: new Date().toISOString(),
+      };
+      writeDemoDb(db);
+      return db.feedback_reports[idx];
+    }
+
+    const client = await this._getOnlineClientOrNull();
+    if (!client) {
+      throw new Error('オフラインのため更新できません');
+    }
+    const { data, error } = await client
+      .from('feedback_reports')
+      .update({
+        status: cleanStatus,
+        owner_reply: replyVal,
+      })
+      .eq('id', reportId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async deleteMyAccount() {
+    if (!this.isSupabase()) {
+      clearSignedUrlCache();
+      this.resetDemoData();
+      return { ok: true, demo: true };
+    }
+    const res = await invokeDeleteAccount();
+    clearSignedUrlCache();
+    return res;
   }
 }
 

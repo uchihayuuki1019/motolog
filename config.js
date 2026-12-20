@@ -41,6 +41,16 @@ export const APP_CONFIG = {
   IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE: '31536000', // ユニーク名イミュータブル画像（1年）
   IMAGE_STORAGE_CACHE_CONTROL_MUTABLE: '3600',       // アバター等（安全側：1時間）
 
+  // アプリ・規約バージョン（クローズドβ版）
+  APP_VERSION: 'v123',
+  POLICY_VERSION: 'v1.0',
+  POLICY_UPDATED_AT: '2026-12-20',
+
+  // フィードバック添付バケット・圧縮設定
+  FEEDBACK_STORAGE_BUCKET: 'feedback-attachments',
+  FEEDBACK_IMAGE_MAX_DIMENSION: 1440,
+  FEEDBACK_IMAGE_JPEG_QUALITY: 0.82,
+
   // 署名付き URL キャッシュ設定（ブラウザキャッシュ再利用による Storage Egress 削減）
   SIGNED_URL_EXPIRES_IN_SECONDS: 86400,      // 署名付き URL 有効期限（24時間）
   SIGNED_URL_REFRESH_BUFFER_SECONDS: 1800,   // 再発行マージン（残り30分未満で再発行）

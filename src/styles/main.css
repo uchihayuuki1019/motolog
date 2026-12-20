@@ -12282,3 +12282,560 @@ input[type="number"] {
   font-size: 12px;
   color: var(--text-sub, #475569);
 }
+
+/* ==========================================================================
+   クローズドβ準備：規約同意・ご意見不具合報告・オーナー運営管理・退会モーダル
+   ========================================================================== */
+.auth-policy-box {
+  background: #f8fafc;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.auth-policy-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #334155;
+  cursor: pointer;
+}
+
+.auth-policy-check input[type='checkbox'] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: #2563eb;
+}
+
+.auth-policy-link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #2563eb;
+  font-weight: 700;
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  display: inline;
+  text-align: left;
+}
+
+.auth-policy-footer-link {
+  text-align: center;
+  font-size: 12px;
+}
+
+.modal-sheet-policy {
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.policy-doc-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 12px;
+}
+
+.policy-section h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.policy-section p,
+.policy-section li {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #334155;
+}
+
+.policy-section ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.settings-policy-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.settings-policy-banner-text strong {
+  font-size: 13.5px;
+  color: #1e3a8a;
+  display: block;
+}
+
+.settings-policy-banner-text p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #1e40af;
+}
+
+.settings-policy-banner-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* オーナー専用運営管理エントリー＆新着バッジ */
+.owner-admin-entry-card {
+  padding: 0;
+  overflow: hidden;
+  border: 1.5px solid #cbd5e1;
+  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+}
+
+.owner-admin-entry-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.owner-admin-entry-left {
+  min-width: 0;
+  flex: 1;
+}
+
+.owner-admin-entry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.owner-new-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* フィードバック送信＆履歴 */
+.fb-attach-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fb-attach-draft-preview {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.fb-attach-draft-preview img {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.fb-attach-draft-preview span {
+  font-size: 12px;
+  color: #475569;
+}
+
+.fb-history-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+
+.fb-history-title-row h4 {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.fb-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fb-history-item {
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fb-history-head,
+.owner-fb-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fb-history-badges,
+.owner-fb-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fb-history-date,
+.owner-fb-date {
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.fb-cat-badge.is-bug {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.fb-cat-badge.is-feature {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.fb-cat-badge.is-ux {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.fb-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.fb-status-badge.is-received {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.fb-status-badge.is-reviewing {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.fb-status-badge.is-planned {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.fb-status-badge.is-done {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.fb-status-badge.is-wontfix {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.fb-history-msg,
+.owner-fb-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.fb-attach-thumb-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fb-attach-thumb-btn img {
+  width: 44px;
+  height: 44px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.fb-owner-reply-box {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border-left: 3px solid #2563eb;
+}
+
+.fb-owner-reply-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: #1d4ed8;
+  margin-bottom: 3px;
+}
+
+.fb-owner-reply-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #1e293b;
+  word-break: break-word;
+}
+
+/* オーナー専用フィードバック管理モーダル（全画面／PC大パネル） */
+.modal-sheet-admin-wide {
+  width: 100%;
+  max-width: 780px;
+  height: 92dvh;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.owner-fb-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.owner-fb-summary-text {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.owner-fb-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  flex-shrink: 0;
+}
+
+.owner-fb-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.owner-fb-filter-chip.is-active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.owner-fb-filter-cnt {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.owner-fb-list-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 24px;
+}
+
+.owner-fb-card {
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.owner-fb-env {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.owner-fb-edit-box {
+  padding-top: 9px;
+  border-top: 1px dashed var(--border, #e2e8f0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-fb-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.owner-fb-edit-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.owner-fb-status-select {
+  flex: 1;
+  max-width: 180px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.owner-fb-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.owner-fb-save-note {
+  font-size: 11.5px;
+  color: #16a34a;
+  font-weight: 700;
+}
+
+.owner-fb-save-note.is-error {
+  color: #dc2626;
+}
+
+/* 退会・危険操作ゾーン */
+.settings-danger-zone {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed #fecaca;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.btn-danger-outline {
+  border: 1.5px solid #ef4444;
+  background: #fff5f5;
+  color: #dc2626;
+  font-weight: 800;
+}
+
+.btn-danger-outline:hover {
+  background: #fee2e2;
+}
+
+.btn-danger {
+  background: #dc2626;
+  border: 1px solid #b91c1c;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.danger-warning-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.danger-warning-box ul {
+  margin: 6px 0 8px;
+  padding-left: 18px;
+}
+
+.danger-warning-box p {
+  margin: 0;
+  font-weight: 700;
+}
+
+.owner-protect-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.owner-protect-box p {
+  margin: 6px 0 0;
+}
