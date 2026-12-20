@@ -2749,16 +2749,6 @@ function buildGarageViewHtml() {
     `
     : '';
 
-  const heroMetaBadgesHtml =
-    activeBike.displacement_cc || activeBike.default_fuel_type
-      ? `
-              <div class="bike-hero-badges">
-                ${activeBike.displacement_cc ? `<span class="hero-badge">${formatNumber(activeBike.displacement_cc)} cc</span>` : ''}
-                ${activeBike.default_fuel_type ? `<span class="hero-badge">⛽ ${escapeHtml(activeBike.default_fuel_type)}</span>` : ''}
-              </div>
-      `
-      : '';
-
   const inlinePlateHtml = !isRental ? plateHtml : '';
   const belowRentalPlateHtml = isRental ? plateHtml : '';
 
@@ -2776,7 +2766,6 @@ function buildGarageViewHtml() {
             <div class="bike-hero-left">
               ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
               <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
-              ${heroMetaBadgesHtml}
               ${inlinePlateHtml}
             </div>
             ${heroOdoBlockHtml}
@@ -2793,7 +2782,6 @@ function buildGarageViewHtml() {
           <div class="bike-hero-left">
             ${makerLineText ? `<div class="bike-hero-maker">${escapeHtml(makerLineText)}</div>` : ''}
             <h2 class="bike-hero-name">${escapeHtml(activeBike.name)}</h2>
-            ${heroMetaBadgesHtml}
             ${inlinePlateHtml}
           </div>
           ${heroOdoBlockHtml}
