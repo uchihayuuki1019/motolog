@@ -42,7 +42,7 @@ export const APP_CONFIG = {
   IMAGE_STORAGE_CACHE_CONTROL_MUTABLE: '3600',       // アバター等（安全側：1時間）
 
   // アプリ・規約バージョン（クローズドβ版）
-  APP_VERSION: 'v124',
+  APP_VERSION: 'v125',
   POLICY_VERSION: 'v1.0',
   POLICY_UPDATED_AT: '2026-12-20',
 

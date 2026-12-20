@@ -1,4 +1,4 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../../config.js?v=124';
+import { APP_CONFIG, isSupabaseConfigured } from '../../config.js?v=125';
 
 let supabaseInstance = null;
 let loadError = null;

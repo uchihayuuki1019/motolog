@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=124';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=124';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=125';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=125';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=124';
+} from './services/offlineStore.js?v=125';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,7 +15,7 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=124';
+} from './services/repository.js?v=125';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -23,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=124';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=124';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=124';
-import { ModalManager } from './ui/modals.js?v=124';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=124';
+} from './services/supabaseClient.js?v=125';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=125';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=125';
+import { ModalManager } from './ui/modals.js?v=125';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=125';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=124';
+} from './utils/bikeKnowledge.js?v=125';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=124';
+} from './utils/currency.js?v=125';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=124';
-import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=124';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=124';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=124';
+} from './utils/fuelCalculator.js?v=125';
+import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=125';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=125';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=125';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -8849,22 +8849,6 @@ function buildSettingsViewHtml() {
         <button type="button" class="btn btn-danger-ghost btn-block" id="logout-btn">
           ${state.mode === 'supabase' ? 'ログアウト' : 'ログイン画面へ戻る'}
         </button>
-        ${
-          state.mode === 'supabase'
-            ? `
-          <div class="settings-danger-zone">
-            <button type="button" class="btn btn-danger-outline btn-block" id="open-delete-account-btn" ${state.isOwnerAdmin ? 'title="運営オーナーアカウントは安全保護のためアプリから削除できません"' : ''}>
-              アカウントを削除（退会）
-            </button>
-            ${
-              state.isOwnerAdmin
-                ? `<span class="field-hint">※運営オーナーアカウントは誤削除防止のため保護されています。</span>`
-                : ''
-            }
-          </div>
-        `
-            : ''
-        }
       </div>
     </section>
   `;
@@ -9135,6 +9119,23 @@ function buildSettingsViewHtml() {
         <span>• Supabase 設定状態: ${isSupabaseConfigured() ? '設定済み' : '未設定（config.js を編集してください）'}</span>
       </div>
     </section>
+
+    ${
+      state.mode === 'supabase'
+        ? `
+      <section class="card settings-group" id="settings-delete-account-card">
+        <button type="button" class="btn btn-danger-outline btn-block" id="open-delete-account-btn" ${state.isOwnerAdmin ? 'title="運営オーナーアカウントは安全保護のためアプリから削除できません"' : ''}>
+          アカウントを削除（退会）
+        </button>
+        ${
+          state.isOwnerAdmin
+            ? `<span class="field-hint">※運営オーナーアカウントは誤削除防止のため保護されています。</span>`
+            : ''
+        }
+      </section>
+    `
+        : ''
+    }
   `;
 }
 
