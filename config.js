@@ -31,9 +31,15 @@ export const APP_CONFIG = {
   // オイル交換の目安距離（km）※ゲージ表示に使用
   OIL_CHANGE_INTERVAL_KM: 3000,
 
-  // 写真圧縮設定
-  IMAGE_MAX_DIMENSION: 1200, // 長辺の最大ピクセル数
-  IMAGE_JPEG_QUALITY: 0.8,   // JPEG 品質 (0.0〜1.0)
+  // 写真圧縮設定（将来の高画質プラン・原本保存へ拡張しやすいよう定数で一元管理）
+  IMAGE_MAX_DIMENSION: 2048,       // 表示用メイン画像の長辺最大ピクセル数
+  IMAGE_JPEG_QUALITY: 0.86,        // 表示用メイン画像の JPEG 品質 (0.0〜1.0)
+  IMAGE_THUMB_MAX_DIMENSION: 480,  // 一覧・マップピン用サムネイルの長辺最大ピクセル数
+  IMAGE_THUMB_JPEG_QUALITY: 0.80,  // サムネイルの JPEG 品質 (0.0〜1.0)
+  IMAGE_AVATAR_MAX_DIMENSION: 512, // プロフィールアバターの長辺最大ピクセル数
+  IMAGE_AVATAR_JPEG_QUALITY: 0.82, // プロフィールアバターの JPEG 品質 (0.0〜1.0)
+  IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE: '31536000', // ユニーク名イミュータブル画像（1年）
+  IMAGE_STORAGE_CACHE_CONTROL_MUTABLE: '3600',       // アバター等（安全側：1時間）
 };
 
 /**

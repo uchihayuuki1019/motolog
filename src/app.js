@@ -1,12 +1,18 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=117';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=117';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=118';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=118';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=117';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=117';
+} from './services/offlineStore.js?v=118';
+import {
+  MotoRepository,
+  deriveThumbnailPath,
+  getDemoThumbnailDataUrl,
+  loadCachedSettings,
+  normalizeAndValidateUsername,
+} from './services/repository.js?v=118';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +20,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=117';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=117';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=117';
-import { ModalManager } from './ui/modals.js?v=117';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=117';
+} from './services/supabaseClient.js?v=118';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=118';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=118';
+import { ModalManager } from './ui/modals.js?v=118';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=118';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +43,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=117';
+} from './utils/bikeKnowledge.js?v=118';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +64,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=117';
+} from './utils/currency.js?v=118';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +89,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=117';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=117';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=117';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=117';
+} from './utils/fuelCalculator.js?v=118';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=118';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=118';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=118';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -1004,6 +1010,24 @@ function getResolvedPhotoUrl(path) {
     state.photoUrlMap.get(raw) ||
     (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://') ? raw : '')
   );
+}
+
+/**
+ * 一覧カード・マップピン用の軽量サムネイル（480px）URL を優先取得する。
+ * 過去写真（_v2.jpg 以外）やサムネイル未生成の場合は 404 を出さずにメイン画像 URL へフォールバックする。
+ */
+function getResolvedThumbUrl(path) {
+  const raw = String(path || '');
+  if (!raw) return '';
+  if (raw.startsWith('data:')) {
+    return getDemoThumbnailDataUrl(raw) || raw;
+  }
+  const thumbPath = deriveThumbnailPath(raw);
+  if (thumbPath) {
+    const thumbUrl = state.photoUrlMap.get(thumbPath);
+    if (thumbUrl) return thumbUrl;
+  }
+  return getResolvedPhotoUrl(raw);
 }
 
 function getBikeCoverUrl(bike) {
@@ -2589,6 +2613,7 @@ function collectBikeShowcasePhotos(bike) {
       id: up.id || up.path,
       path: up.path,
       url: getResolvedPhotoUrl(up.path),
+      thumbUrl: getResolvedThumbUrl(up.path),
       caption: up.caption || bike.name || 'ベストショット',
       date: up.date || '',
       source: 'uploaded',
@@ -2609,6 +2634,7 @@ function collectBikeShowcasePhotos(bike) {
           id: p,
           path: p,
           url: getResolvedPhotoUrl(p),
+          thumbUrl: getResolvedThumbUrl(p),
           caption: sp.place_name || sp.memo || trip.title || '旅の写真',
           date: tripDate,
           source: 'trip',
@@ -2621,6 +2647,7 @@ function collectBikeShowcasePhotos(bike) {
         id: coverMeta.photo_path,
         path: coverMeta.photo_path,
         url: getKeyCachedPhotoUrl(coverMeta.photo_path) || getResolvedPhotoUrl(coverMeta.photo_path),
+        thumbUrl: getResolvedThumbUrl(coverMeta.photo_path),
         caption: trip.title || '旅のカバー写真',
         date: tripDate,
         source: 'trip',
@@ -2643,6 +2670,7 @@ function collectBikeShowcasePhotos(bike) {
         id: p,
         path: p,
         url: getResolvedPhotoUrl(p),
+        thumbUrl: getResolvedThumbUrl(p),
         caption: m.details || '整備写真',
         date: mDate,
         source: 'maintenance',
@@ -3168,7 +3196,7 @@ function buildShowcaseTabHtml(bike, stats) {
                 trStats.coverMeta?.photo_path ||
                 (trStats.spots.length > 0 ? getSpotPhotoPaths(trStats.spots[0])[0] || '' : '');
               const trCoverUrl = trCoverPath
-                ? getKeyCachedPhotoUrl(trCoverPath) || getResolvedPhotoUrl(trCoverPath)
+                ? getResolvedThumbUrl(trCoverPath) || getKeyCachedPhotoUrl(trCoverPath)
                 : '';
               const trDate = trStats.startDate ? trStats.startDate.replace(/-/g, '/') : '';
               return `
@@ -3311,7 +3339,7 @@ function buildShowcaseGalleryPageHtml(bike) {
                 aria-label="${escapeHtml(captionForPreview || '写真')}${isSelectMode ? (isSelected ? '（選択中）' : '（未選択）') : 'を拡大'}"
                 ${isSelectMode ? `aria-pressed="${isSelected ? 'true' : 'false'}"` : ''}
               >
-                <img src="${escapeHtml(ph.url)}" alt="${escapeHtml(captionForPreview || bike.name)}" loading="lazy" />
+                <img src="${escapeHtml(ph.thumbUrl || ph.url)}" alt="${escapeHtml(captionForPreview || bike.name)}" loading="lazy" />
                 ${
                   activeFilter === 'pinned' && isFixedPin && !isSelectMode
                     ? `<span class="showcase-gallery-fixed-pin" aria-label="先頭に固定中">
@@ -4186,7 +4214,7 @@ function buildMaintenanceLogCardHtml(bike, log) {
       <div class="photo-thumb-grid">
         ${photoPaths
           .map((p, idx) => {
-            const url = state.photoUrlMap.get(p) || (p.startsWith('data:') ? p : '');
+            const url = getResolvedThumbUrl(p);
             return `
               <button type="button" class="photo-thumb-btn"
                 data-open-lightbox="${escapeHtml(log.id)}" data-photo-index="${idx}"
@@ -5451,7 +5479,7 @@ function buildTripAlbumPageHtml(trip) {
         spot: s,
         photoPath,
         photoIndex,
-        url: getResolvedPhotoUrl(photoPath),
+        url: getResolvedThumbUrl(photoPath),
       }))
       .filter((entry) => Boolean(entry.url))
   );
@@ -5529,7 +5557,7 @@ function buildTripDetailViewHtml(trip) {
         spot: s,
         photoPath,
         photoIndex,
-        url: getResolvedPhotoUrl(photoPath),
+        url: getResolvedThumbUrl(photoPath),
       }))
       .filter((entry) => Boolean(entry.url))
   );
@@ -5644,7 +5672,7 @@ function buildTripDetailViewHtml(trip) {
           ${stats.spots
             .map((spot, idx) => {
               const spotPhotos = getSpotPhotoPaths(spot)
-                .map((p, pIdx) => ({ path: p, pIdx, url: getResolvedPhotoUrl(p) }))
+                .map((p, pIdx) => ({ path: p, pIdx, url: getResolvedThumbUrl(p) }))
                 .filter((p) => Boolean(p.url));
               const hasPlaceName = Boolean(spot.place_name);
               const authorHtml = buildAuthorMetaHtml(spot.author_id, spot.author_name, trip.user_id);
@@ -6575,7 +6603,7 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
       const numLabel = spotOrderCounter;
       const wpPhotoIds = !isVia ? getWaypointPhotoIds(wp) : [];
       const wpPhotos = wpPhotoIds
-        .map((pid) => ({ id: pid, url: getResolvedPhotoUrl(pid) }))
+        .map((pid) => ({ id: pid, url: getResolvedThumbUrl(pid) }))
         .filter((p) => Boolean(p.url));
       const photoUrl = wpPhotos[0]?.url || '';
       const isEditing = state.tripMapEditingWaypointId === wp.id;
@@ -6946,7 +6974,7 @@ function updateTripTraceSpotPopupDom(wp) {
   }
   el.textContent = '';
   const wpPhotoIds = getWaypointPhotoIds(wp);
-  const photoUrl = wpPhotoIds[0] ? getResolvedPhotoUrl(wpPhotoIds[0]) : '';
+  const photoUrl = wpPhotoIds[0] ? getResolvedThumbUrl(wpPhotoIds[0]) : '';
   if (photoUrl) {
     const img = document.createElement('img');
     img.src = photoUrl;
@@ -7056,7 +7084,7 @@ async function mountActiveTripRouteMap(container) {
     routeData,
     themeColor,
     vehicleType: bike?.vehicle_type === 'car' ? 'car' : 'motorcycle',
-    resolvePhotoUrl: (photoId) => getResolvedPhotoUrl(photoId),
+    resolvePhotoUrl: (photoId) => getResolvedThumbUrl(photoId),
     tapMode: null,
     interactive: false,
     markerDisplayMode: state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo',
@@ -7114,7 +7142,7 @@ async function mountFullscreenTripRouteMap(container) {
     routeData,
     themeColor,
     vehicleType: bike?.vehicle_type === 'car' ? 'car' : 'motorcycle',
-    resolvePhotoUrl: (photoId) => getResolvedPhotoUrl(photoId),
+    resolvePhotoUrl: (photoId) => getResolvedThumbUrl(photoId),
     tapMode: state.tripMapTapMode,
     interactive: true,
     focusPoints,
@@ -10904,8 +10932,8 @@ function bindMainEvents() {
       }
       const item = dedupe.accepted[0];
       const compressed = await compressImageFile(item.file, {
-        maxDimension: 512,
-        quality: 0.82,
+        maxDimension: APP_CONFIG.IMAGE_AVATAR_MAX_DIMENSION || 512,
+        quality: APP_CONFIG.IMAGE_AVATAR_JPEG_QUALITY ?? 0.82,
       });
       compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
       await rememberPhotoFingerprint({
@@ -13626,7 +13654,13 @@ async function uploadShowcaseGalleryPhotos(bike, files) {
     for (const item of dedupe.accepted) {
       // Canvas 圧縮前に元の File から EXIF 撮影日を抽出（フォールバック: lastModified → 当日）
       const takenDate = await extractPhotoDateFromFile(item.file);
-      const c = await compressImageFile(item.file);
+      const c = await compressImageFile(item.file, {
+        maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
+        quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+        generateThumbnail: true,
+        thumbMaxDimension: APP_CONFIG.IMAGE_THUMB_MAX_DIMENSION,
+        thumbQuality: APP_CONFIG.IMAGE_THUMB_JPEG_QUALITY,
+      });
       compressed.push(c);
       extractedDates.push(takenDate);
     }

@@ -1,18 +1,18 @@
-import { APP_CONFIG } from '../../config.js';
+import { APP_CONFIG } from '../../config.js?v=118';
 import {
   getThemeColorMeta,
   normalizeShowcaseProfile,
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=117';
+} from '../utils/bikeKnowledge.js?v=118';
 import {
   dateInputToIso,
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
 } from '../utils/currency.js';
-import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=117';
+import { normalizeTripRouteData } from '../utils/fuelCalculator.js?v=118';
 import { getSupabaseClient } from './supabaseClient.js';
 import {
   countOfflineOps,
@@ -31,6 +31,45 @@ const SETTINGS_CACHE_KEY = 'motolog_settings_cache_v1';
 
 // Signed URL メモリキャッシュ（path -> { url, expiresAt }）
 const signedUrlCache = new Map();
+
+// デモモード用サムネイル対応マップ（mainDataUrl -> thumbDataUrl）
+const demoThumbnailDataUrlMap = new Map();
+
+/**
+ * 新規サムネイル分離形式（*_v2.jpg）のメインパスからサムネイルパス（*_v2_thumb.jpg）を導出する。
+ * 既存写真（_v2.jpg 以外）・DataURL・外部URL に対しては必ず null を返し、404 リクエストを発生させない。
+ */
+export function deriveThumbnailPath(mainPath) {
+  const s = String(mainPath || '').trim();
+  if (!s || s.startsWith('data:') || s.startsWith('http://') || s.startsWith('https://')) {
+    return null;
+  }
+  if (!/_v2\.jpg$/i.test(s)) return null;
+  return s.replace(/_v2\.jpg$/i, '_v2_thumb.jpg');
+}
+
+export function expandPathsWithThumbnails(paths = []) {
+  const set = new Set();
+  for (const raw of paths || []) {
+    const p = String(raw || '').trim();
+    if (!p || p.startsWith('data:') || /^https?:\/\//i.test(p)) continue;
+    set.add(p);
+    const thumb = deriveThumbnailPath(p);
+    if (thumb) set.add(thumb);
+  }
+  return Array.from(set);
+}
+
+export function getDemoThumbnailDataUrl(mainDataUrl) {
+  const key = String(mainDataUrl || '');
+  if (!key) return '';
+  return demoThumbnailDataUrlMap.get(key) || '';
+}
+
+function registerDemoThumbnailDataUrl(mainDataUrl, thumbDataUrl) {
+  if (!mainDataUrl || !thumbDataUrl) return;
+  demoThumbnailDataUrlMap.set(mainDataUrl, thumbDataUrl);
+}
 
 function generateId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -2360,7 +2399,10 @@ export class MotoRepository {
         pathsToDelete.push(bikeRow.photo_url);
       }
       if (pathsToDelete.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(pathsToDelete).catch(() => {});
+        await client.storage
+          .from(APP_CONFIG.STORAGE_BUCKET)
+          .remove(expandPathsWithThumbnails(pathsToDelete))
+          .catch(() => {});
       }
 
       const { error } = await client.from('bikes').delete().eq('id', id);
@@ -2379,28 +2421,82 @@ export class MotoRepository {
     }
   }
 
+  async _uploadJpegWithOptionalThumb(client, basePathWithoutExt, compressedPhoto, cacheControl) {
+    const cc = String(cacheControl || APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE || '31536000');
+    const thumbBlob = compressedPhoto?.thumbnail?.blob || null;
+
+    if (thumbBlob) {
+      const mainPath = `${basePathWithoutExt}_v2.jpg`;
+      const thumbPath = `${basePathWithoutExt}_v2_thumb.jpg`;
+
+      const { error: mainErr } = await client.storage
+        .from(APP_CONFIG.STORAGE_BUCKET)
+        .upload(mainPath, compressedPhoto.blob, {
+          contentType: 'image/jpeg',
+          cacheControl: cc,
+          upsert: false,
+        });
+      if (mainErr) throw mainErr;
+
+      const { error: thumbErr } = await client.storage
+        .from(APP_CONFIG.STORAGE_BUCKET)
+        .upload(thumbPath, thumbBlob, {
+          contentType: 'image/jpeg',
+          cacheControl: cc,
+          upsert: false,
+        });
+      if (thumbErr) {
+        // サムネイル保存失敗時は _v2.jpg を残さず、従来パスへフォールバックして 404 不整合を防ぐ
+        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove([mainPath]).catch(() => {});
+        const fallbackPath = `${basePathWithoutExt}.jpg`;
+        const { error: fbErr } = await client.storage
+          .from(APP_CONFIG.STORAGE_BUCKET)
+          .upload(fallbackPath, compressedPhoto.blob, {
+            contentType: 'image/jpeg',
+            cacheControl: cc,
+            upsert: false,
+          });
+        if (fbErr) throw fbErr;
+        return fallbackPath;
+      }
+      return mainPath;
+    }
+
+    const legacyPath = `${basePathWithoutExt}.jpg`;
+    const { error } = await client.storage
+      .from(APP_CONFIG.STORAGE_BUCKET)
+      .upload(legacyPath, compressedPhoto.blob, {
+        contentType: 'image/jpeg',
+        cacheControl: cc,
+        upsert: false,
+      });
+    if (error) throw error;
+    return legacyPath;
+  }
+
   async _uploadBikeCoverPhoto(bikeId, compressedPhoto) {
     if (!compressedPhoto) return '';
     if (!this.isSupabase()) {
+      if (compressedPhoto.thumbnail?.dataUrl) {
+        registerDemoThumbnailDataUrl(compressedPhoto.dataUrl, compressedPhoto.thumbnail.dataUrl);
+      }
       return compressedPhoto.dataUrl;
     }
     const client = await getSupabaseClient();
-    const path = `${this.user.id}/${bikeId}/cover/${Date.now()}_${Math.random()
+    const base = `${this.user.id}/${bikeId}/cover/${Date.now()}_${Math.random()
       .toString(36)
-      .slice(2, 7)}.jpg`;
+      .slice(2, 7)}`;
 
-    const { error } = await client.storage
-      .from(APP_CONFIG.STORAGE_BUCKET)
-      .upload(path, compressedPhoto.blob, {
-        contentType: 'image/jpeg',
-        cacheControl: '3600',
-        upsert: false,
-      });
-
-    if (error) {
+    try {
+      return await this._uploadJpegWithOptionalThumb(
+        client,
+        base,
+        compressedPhoto,
+        APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE
+      );
+    } catch (error) {
       throw new Error(`愛車写真のアップロードに失敗しました: ${error.message}`);
     }
-    return path;
   }
 
   // --- Fuel Logs ---
@@ -2796,7 +2892,7 @@ export class MotoRepository {
       }
 
       if (removedPhotoPaths.length > 0) {
-        const storagePaths = removedPhotoPaths.filter((p) => !p.startsWith('data:'));
+        const storagePaths = expandPathsWithThumbnails(removedPhotoPaths);
         if (storagePaths.length > 0) {
           await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
         }
@@ -2805,7 +2901,10 @@ export class MotoRepository {
     } catch (err) {
       if (!fromQueue && isLikelyNetworkError(err)) return queueFallback();
       if (uploadedPaths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths).catch(() => {});
+        await client.storage
+          .from(APP_CONFIG.STORAGE_BUCKET)
+          .remove(expandPathsWithThumbnails(uploadedPaths))
+          .catch(() => {});
       }
       throw err;
     }
@@ -2848,7 +2947,10 @@ export class MotoRepository {
       }
 
       if (paths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths).catch(() => {});
+        await client.storage
+          .from(APP_CONFIG.STORAGE_BUCKET)
+          .remove(expandPathsWithThumbnails(paths))
+          .catch(() => {});
       }
       return { _offlineQueued: false };
     } catch (err) {
@@ -2861,28 +2963,29 @@ export class MotoRepository {
   async uploadTripCoverPhoto(bikeId, tripId, compressedPhoto) {
     if (!compressedPhoto) return '';
     if (!this.isSupabase()) {
+      if (compressedPhoto.thumbnail?.dataUrl) {
+        registerDemoThumbnailDataUrl(compressedPhoto.dataUrl, compressedPhoto.thumbnail.dataUrl);
+      }
       return compressedPhoto.dataUrl;
     }
     const client = await this._getOnlineClientOrNull();
     if (!client) {
       throw new Error('オフラインのためカバー写真をアップロードできません');
     }
-    const path = `${this.user.id}/${bikeId || 'trip'}/trips/${tripId}/cover_${Date.now()}_${Math.random()
+    const base = `${this.user.id}/${bikeId || 'trip'}/trips/${tripId}/cover_${Date.now()}_${Math.random()
       .toString(36)
-      .slice(2, 7)}.jpg`;
+      .slice(2, 7)}`;
 
-    const { error } = await client.storage
-      .from(APP_CONFIG.STORAGE_BUCKET)
-      .upload(path, compressedPhoto.blob, {
-        contentType: 'image/jpeg',
-        cacheControl: '3600',
-        upsert: false,
-      });
-
-    if (error) {
+    try {
+      return await this._uploadJpegWithOptionalThumb(
+        client,
+        base,
+        compressedPhoto,
+        APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE
+      );
+    } catch (error) {
       throw new Error(`旅のカバー写真のアップロードに失敗しました: ${error.message}`);
     }
-    return path;
   }
 
   _replaceTripCoverPath(spots, nextPhotoPath) {
@@ -3115,28 +3218,29 @@ export class MotoRepository {
   async uploadTripSpotPhoto(bikeId, tripId, compressedPhoto) {
     if (!compressedPhoto) return '';
     if (!this.isSupabase()) {
+      if (compressedPhoto.thumbnail?.dataUrl) {
+        registerDemoThumbnailDataUrl(compressedPhoto.dataUrl, compressedPhoto.thumbnail.dataUrl);
+      }
       return compressedPhoto.dataUrl;
     }
     const client = await this._getOnlineClientOrNull();
     if (!client) {
       throw new Error('オフラインのため写真をアップロードできません');
     }
-    const path = `${this.user.id}/${bikeId}/trips/${tripId}/${Date.now()}_${Math.random()
+    const base = `${this.user.id}/${bikeId}/trips/${tripId}/${Date.now()}_${Math.random()
       .toString(36)
-      .slice(2, 7)}.jpg`;
+      .slice(2, 7)}`;
 
-    const { error } = await client.storage
-      .from(APP_CONFIG.STORAGE_BUCKET)
-      .upload(path, compressedPhoto.blob, {
-        contentType: 'image/jpeg',
-        cacheControl: '3600',
-        upsert: false,
-      });
-
-    if (error) {
+    try {
+      return await this._uploadJpegWithOptionalThumb(
+        client,
+        base,
+        compressedPhoto,
+        APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE
+      );
+    } catch (error) {
       throw new Error(`スポット写真のアップロードに失敗しました: ${error.message}`);
     }
-    return path;
   }
 
   async updateTripSpots(
@@ -3259,9 +3363,7 @@ export class MotoRepository {
         throw error;
       }
 
-      const storagePaths = (removedPhotoPaths || []).filter(
-        (p) => typeof p === 'string' && p.length > 0 && !p.startsWith('data:') && !p.startsWith('http')
-      );
+      const storagePaths = expandPathsWithThumbnails(removedPhotoPaths);
       if (storagePaths.length > 0) {
         await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(storagePaths).catch(() => {});
       }
@@ -3573,7 +3675,10 @@ export class MotoRepository {
       }
 
       if (paths.length > 0) {
-        await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(paths).catch(() => {});
+        await client.storage
+          .from(APP_CONFIG.STORAGE_BUCKET)
+          .remove(expandPathsWithThumbnails(paths))
+          .catch(() => {});
       }
       return { _offlineQueued: false };
     } catch (err) {
@@ -3588,9 +3693,7 @@ export class MotoRepository {
   }
 
   async deleteShowcaseStoragePaths(paths = []) {
-    const cleanPaths = (paths || [])
-      .map((p) => String(p || '').trim())
-      .filter((p) => p && !p.startsWith('data:') && !/^https?:\/\//i.test(p));
+    const cleanPaths = expandPathsWithThumbnails(paths);
     if (!cleanPaths.length || !this.isSupabase()) return;
     try {
       const client = await this._getOnlineClientOrNull();
@@ -3604,9 +3707,14 @@ export class MotoRepository {
   async _uploadPhotos(bikeId, logId, compressedPhotos) {
     if (!compressedPhotos || compressedPhotos.length === 0) return [];
 
-    // デモモード時は圧縮済みの JPEG DataURL をそのまま保存
+    // デモモード時は圧縮済みの JPEG DataURL をそのまま保存（サムネがあれば対応マップへ登録）
     if (!this.isSupabase()) {
-      return compressedPhotos.map((p) => p.dataUrl);
+      return compressedPhotos.map((p) => {
+        if (p?.thumbnail?.dataUrl) {
+          registerDemoThumbnailDataUrl(p.dataUrl, p.thumbnail.dataUrl);
+        }
+        return p.dataUrl;
+      });
     }
 
     const client = await getSupabaseClient();
@@ -3615,25 +3723,27 @@ export class MotoRepository {
 
     for (let i = 0; i < compressedPhotos.length; i++) {
       const item = compressedPhotos[i];
-      const path = `${this.user.id}/${bikeId}/${logId}/${ts}_${i}_${Math.random()
+      const base = `${this.user.id}/${bikeId}/${logId}/${ts}_${i}_${Math.random()
         .toString(36)
-        .slice(2, 7)}.jpg`;
+        .slice(2, 7)}`;
 
-      const { error } = await client.storage
-        .from(APP_CONFIG.STORAGE_BUCKET)
-        .upload(path, item.blob, {
-          contentType: 'image/jpeg',
-          cacheControl: '3600',
-          upsert: false,
-        });
-
-      if (error) {
+      try {
+        const uploadedPath = await this._uploadJpegWithOptionalThumb(
+          client,
+          base,
+          item,
+          APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_IMMUTABLE
+        );
+        uploadedPaths.push(uploadedPath);
+      } catch (error) {
         if (uploadedPaths.length > 0) {
-          await client.storage.from(APP_CONFIG.STORAGE_BUCKET).remove(uploadedPaths);
+          await client.storage
+            .from(APP_CONFIG.STORAGE_BUCKET)
+            .remove(expandPathsWithThumbnails(uploadedPaths))
+            .catch(() => {});
         }
         throw new Error(`写真のアップロードに失敗しました: ${error.message}`);
       }
-      uploadedPaths.push(path);
     }
 
     return uploadedPaths;
@@ -3641,26 +3751,35 @@ export class MotoRepository {
 
   /**
    * Storageパス配列またはDataURL配列を表示用URLマップに変換
+   * 新規サムネイル分離形式（*_v2.jpg）のみ対応サムネイルパス（*_v2_thumb.jpg）も同一バッチで解決する
    */
   async resolvePhotoUrls(paths = []) {
     const result = new Map();
-    const missingStoragePaths = [];
+    const missingStoragePathsSet = new Set();
     const now = Date.now();
 
-    for (const p of paths) {
-      if (!p) continue;
+    const enqueuePath = (p) => {
+      if (!p) return;
       if (p.startsWith('data:') || p.startsWith('http://') || p.startsWith('https://')) {
         result.set(p, p);
-        continue;
+        return;
       }
       const cached = signedUrlCache.get(p);
       if (cached && cached.expiresAt > now) {
         result.set(p, cached.url);
       } else {
-        missingStoragePaths.push(p);
+        missingStoragePathsSet.add(p);
       }
+    };
+
+    for (const p of paths) {
+      if (!p) continue;
+      enqueuePath(p);
+      const thumbPath = deriveThumbnailPath(p);
+      if (thumbPath) enqueuePath(thumbPath);
     }
 
+    const missingStoragePaths = Array.from(missingStoragePathsSet);
     if (missingStoragePaths.length > 0 && this.isSupabase() && this.isOnline()) {
       try {
         const client = await this._getOnlineClientOrNull();
@@ -3842,7 +3961,7 @@ export class MotoRepository {
       .from(APP_CONFIG.STORAGE_BUCKET)
       .upload(path, compressedPhoto.blob, {
         contentType: 'image/jpeg',
-        cacheControl: '3600',
+        cacheControl: String(APP_CONFIG.IMAGE_STORAGE_CACHE_CONTROL_MUTABLE || '3600'),
         upsert: false,
       });
 

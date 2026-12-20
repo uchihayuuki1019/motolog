@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=117';
+} from '../utils/bikeKnowledge.js?v=118';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=117';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=117';
+} from '../utils/fuelCalculator.js?v=118';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=118';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=118';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=117';
+} from '../utils/mapsRouteUtils.js?v=118';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -1827,6 +1827,9 @@ export class ModalManager {
             const compressed = await compressImageFile(item.file, {
               maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
               quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+              generateThumbnail: true,
+              thumbMaxDimension: APP_CONFIG.IMAGE_THUMB_MAX_DIMENSION,
+              thumbQuality: APP_CONFIG.IMAGE_THUMB_JPEG_QUALITY,
             });
             compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
             newCompressedPhoto = compressed;
@@ -3125,6 +3128,9 @@ export class ModalManager {
               const compressed = await compressImageFile(item.file, {
                 maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
                 quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+                generateThumbnail: true,
+                thumbMaxDimension: APP_CONFIG.IMAGE_THUMB_MAX_DIMENSION,
+                thumbQuality: APP_CONFIG.IMAGE_THUMB_JPEG_QUALITY,
               });
               compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
               newlyCompressed.push(compressed);
@@ -4209,6 +4215,9 @@ export class ModalManager {
             const compressed = await compressImageFile(item.file, {
               maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
               quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+              generateThumbnail: true,
+              thumbMaxDimension: APP_CONFIG.IMAGE_THUMB_MAX_DIMENSION,
+              thumbQuality: APP_CONFIG.IMAGE_THUMB_JPEG_QUALITY,
             });
             compressed.dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
             newCompressedCover = compressed;
@@ -5429,6 +5438,9 @@ export class ModalManager {
               const compressed = await compressImageFile(item.file, {
                 maxDimension: APP_CONFIG.IMAGE_MAX_DIMENSION,
                 quality: APP_CONFIG.IMAGE_JPEG_QUALITY,
+                generateThumbnail: true,
+                thumbMaxDimension: APP_CONFIG.IMAGE_THUMB_MAX_DIMENSION,
+                thumbQuality: APP_CONFIG.IMAGE_THUMB_JPEG_QUALITY,
               });
               const dedupeHash = { sha256: item.sha256, dhash: item.dhash, fileSize: item.fileSize };
               compressedList.push({

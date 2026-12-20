@@ -60,55 +60,130 @@ async function loadImageSource(file) {
 }
 
 /**
+ * 大幅縮小時のジャギー・モアレを抑えるため、縮小率が 2.2 倍を超える場合は 2 段階で縮小描画する
+ */
+function renderResizedToJpegBlob(source, origW, origH, targetW, targetH, quality) {
+  let drawSource = source;
+  let stepCanvas = null;
+
+  const downscaleRatio = Math.max(origW / Math.max(1, targetW), origH / Math.max(1, targetH));
+  if (downscaleRatio > 2.2) {
+    const midW = Math.max(targetW + 1, Math.min(origW - 1, Math.round(targetW * 2)));
+    const midH = Math.max(targetH + 1, Math.min(origH - 1, Math.round(targetH * 2)));
+    if (midW > targetW && midH > targetH) {
+      stepCanvas = document.createElement('canvas');
+      stepCanvas.width = midW;
+      stepCanvas.height = midH;
+      const stepCtx = stepCanvas.getContext('2d', { alpha: false });
+      if (stepCtx) {
+        stepCtx.fillStyle = '#ffffff';
+        stepCtx.fillRect(0, 0, midW, midH);
+        stepCtx.imageSmoothingEnabled = true;
+        stepCtx.imageSmoothingQuality = 'high';
+        stepCtx.drawImage(source, 0, 0, midW, midH);
+        drawSource = stepCanvas;
+      }
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    throw new Error('Canvas 2D コンテキストの初期化に失敗しました');
+  }
+
+  // 透過PNG等をJPEG化する際の黒背景防止のため白で塗りつぶす（色空間は sRGB 維持）
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(drawSource, 0, 0, targetW, targetH);
+
+  // 中間キャンバス解放
+  if (stepCanvas) {
+    stepCanvas.width = 0;
+    stepCanvas.height = 0;
+  }
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (b) resolve(b);
+        else reject(new Error('JPEG エンコードに失敗しました'));
+      },
+      'image/jpeg',
+      quality
+    );
+  });
+}
+
+function computeTargetDimensions(origW, origH, maxDimension) {
+  let targetW = origW;
+  let targetH = origH;
+  const longest = Math.max(origW, origH);
+  if (longest > maxDimension) {
+    const scale = maxDimension / longest;
+    targetW = Math.max(1, Math.round(origW * scale));
+    targetH = Math.max(1, Math.round(origH * scale));
+  }
+  return { width: targetW, height: targetH };
+}
+
+/**
  * 画像ファイルを長辺 maxDimension 以下・JPEG quality に圧縮する
+ * options.generateThumbnail = true の場合、同じデコード済みソースからサムネイルも同時生成する
  * @param {File|Blob} file
- * @param {{ maxDimension?: number, quality?: number }} options
+ * @param {{
+ *   maxDimension?: number,
+ *   quality?: number,
+ *   generateThumbnail?: boolean,
+ *   thumbMaxDimension?: number,
+ *   thumbQuality?: number,
+ * }} options
  */
 export async function compressImageFile(file, options = {}) {
-  const maxDimension = options.maxDimension || 1200;
-  const quality = options.quality ?? 0.8;
+  const maxDimension = options.maxDimension || 2048;
+  const quality = options.quality ?? 0.86;
+  const generateThumbnail = Boolean(options.generateThumbnail);
+  const thumbMaxDimension = options.thumbMaxDimension || 480;
+  const thumbQuality = options.thumbQuality ?? 0.8;
 
   const { source, width: origW, height: origH, cleanup } = await loadImageSource(file);
 
   try {
-    let targetW = origW;
-    let targetH = origH;
-    const longest = Math.max(origW, origH);
-
-    if (longest > maxDimension) {
-      const scale = maxDimension / longest;
-      targetW = Math.max(1, Math.round(origW * scale));
-      targetH = Math.max(1, Math.round(origH * scale));
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) {
-      throw new Error('Canvas 2D コンテキストの初期化に失敗しました');
-    }
-
-    // 透過PNG等をJPEG化する際の黒背景防止のため白で塗りつぶす
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, 0, 0, targetW, targetH);
-
-    const blob = await new Promise((resolve, reject) => {
-      canvas.toBlob(
-        (b) => {
-          if (b) resolve(b);
-          else reject(new Error('JPEG エンコードに失敗しました'));
-        },
-        'image/jpeg',
-        quality
-      );
-    });
-
+    const { width: targetW, height: targetH } = computeTargetDimensions(origW, origH, maxDimension);
+    const blob = await renderResizedToJpegBlob(source, origW, origH, targetW, targetH, quality);
     const dataUrl = await blobToDataUrl(blob);
+
+    let thumbnail = null;
+    if (generateThumbnail) {
+      const { width: thumbW, height: thumbH } = computeTargetDimensions(origW, origH, thumbMaxDimension);
+      const thumbBlob = await renderResizedToJpegBlob(
+        source,
+        origW,
+        origH,
+        thumbW,
+        thumbH,
+        thumbQuality
+      );
+      const thumbDataUrl = await blobToDataUrl(thumbBlob);
+      thumbnail = {
+        blob: thumbBlob,
+        dataUrl: thumbDataUrl,
+        mimeType: 'image/jpeg',
+        width: thumbW,
+        height: thumbH,
+        compressedSize: thumbBlob.size,
+        quality: thumbQuality,
+        maxDimension: thumbMaxDimension,
+      };
+    }
+
     const originalSize = file.size || 0;
     const compressedSize = blob.size;
     const reductionPercent =
@@ -130,6 +205,7 @@ export async function compressImageFile(file, options = {}) {
       reductionPercent,
       quality,
       maxDimension,
+      ...(thumbnail ? { thumbnail } : {}),
     };
   } finally {
     cleanup();
