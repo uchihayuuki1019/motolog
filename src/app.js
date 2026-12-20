@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=116';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=116';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=117';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=117';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=116';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=116';
+} from './services/offlineStore.js?v=117';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=117';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=116';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=116';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=116';
-import { ModalManager } from './ui/modals.js?v=116';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=116';
+} from './services/supabaseClient.js?v=117';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=117';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=117';
+import { ModalManager } from './ui/modals.js?v=117';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=117';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=116';
+} from './utils/bikeKnowledge.js?v=117';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=116';
+} from './utils/currency.js?v=117';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=116';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=116';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=116';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=116';
+} from './utils/fuelCalculator.js?v=117';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=117';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=117';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=117';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -120,6 +120,32 @@ function syncTripMapTerrainButtonUi(enabled, btnEl = null) {
   btn.classList.toggle('is-active', isOn);
   btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
   btn.textContent = isOn ? '⛰️ 3D ON' : '⛰️ 3D OFF';
+}
+
+function syncTripMapFollowButtonUi(enabled) {
+  const isOn = Boolean(enabled);
+  appRoot?.querySelectorAll?.('[data-trip-map-toggle-follow]').forEach((btn) => {
+    btn.classList.toggle('is-active', isOn);
+    btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+    btn.textContent = isOn ? '🎥 追従 ON' : '🎥 追従 OFF';
+  });
+}
+
+function formatTraceDistanceText(traveledKm, totalKm) {
+  const tot = Number(totalKm) || 0;
+  const trv = Math.max(0, Math.min(tot, Number(traveledKm) || 0));
+  return `${trv.toFixed(1)} / ${tot.toFixed(1)} km`;
+}
+
+function syncTripMapTraceDistanceUi(traveledKm, totalKm, progress) {
+  const distEl = document.getElementById('trip-map-trace-dist-label');
+  if (distEl) {
+    distEl.textContent = formatTraceDistanceText(traveledKm, totalKm);
+  }
+  const pctEl = document.getElementById('trip-map-trace-pct-label');
+  if (pctEl) {
+    pctEl.textContent = `${Math.round(Math.max(0, Math.min(1, Number(progress) || 0)) * 100)}%`;
+  }
 }
 
 // ?friend=username 招待リンクを初期起動時に記憶し、URL からクリーンアップ（認証後へ自動引き継ぎ）
@@ -259,6 +285,9 @@ const state = {
   tripMapTracePlaying: false,
   tripMapTracePaused: false,
   tripMapTraceProgress: 0,
+  tripMapTraceTraveledKm: 0,
+  tripMapTraceTotalKm: 0,
+  tripMapTraceIconOverride: null, // null | 'motorcycle' | 'motor_scooter' | 'auto'
   tripMapEditingWaypointId: null,
   tripMapFocusedWaypointId: null,
   tripMapEditMode: false,
@@ -267,7 +296,7 @@ const state = {
   tripMapShowNumbers: loadTripMapShowNumbers(),
   tripMapMarkerMode: loadTripMapMarkerMode(), // 'photo' | 'pin'
   tripMapTerrainEnabled: false,
-  tripMapDroneActive: false,
+  tripMapFollowCamera: false,
   tripMapInsertViaContext: null, // { insertAt, prevWp, nextWp } | null
   tripMapAutoStartTrace: false,
   tripCostSubTab: 'summary', // 'summary' | 'records' | 'split'
@@ -2011,7 +2040,8 @@ function renderMainApp() {
     mountFullscreenTripRouteMap(tripMapFullscreenContainer);
   } else {
     state.tripMapTerrainEnabled = false;
-    state.tripMapDroneActive = false;
+    state.tripMapFollowCamera = false;
+    state.tripMapTraceIconOverride = null;
     tripMapModalController.destroy();
     const anyOtherModal = Boolean(
       document.querySelector('.modal-root.is-open, .lightbox-overlay.is-open, .cover-crop-overlay')
@@ -6453,7 +6483,8 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
   const showMapNumbers = state.tripMapShowNumbers !== false;
   const markerMode = state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo';
   const terrainEnabled = Boolean(state.tripMapTerrainEnabled);
-  const droneActive = Boolean(state.tripMapDroneActive);
+  const followCamera = Boolean(state.tripMapFollowCamera);
+  const activeTraceIconProfile = state.tripMapTraceIconOverride || activeRouteProfile;
   const tapMode = state.tripMapTapMode;
   const assignPhoto = state.tripMapAssignPhoto;
   const insertViaCtx = state.tripMapInsertViaContext;
@@ -6767,8 +6798,8 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
             <button type="button" class="trip-map-ctrl-chip ${showMapNumbers ? 'is-active' : ''}" data-trip-map-toggle-numbers aria-pressed="${showMapNumbers ? 'true' : 'false'}" title="ルート地点の番号表示を切替">
               ${showMapNumbers ? '番号 ON' : '番号 OFF'}
             </button>
-            <button type="button" class="trip-map-ctrl-chip ${droneActive ? 'is-active' : ''}" data-trip-map-toggle-drone aria-pressed="${droneActive ? 'true' : 'false'}" title="上空3Dドローン旋回を切替">
-              ${droneActive ? '⏹ 旋回停止' : '🛸 ドローン'}
+            <button type="button" class="trip-map-ctrl-chip ${followCamera ? 'is-active' : ''}" data-trip-map-toggle-follow aria-pressed="${followCamera ? 'true' : 'false'}" title="ルート再生中の追従カメラを切替">
+              ${followCamera ? '🎥 追従 ON' : '🎥 追従 OFF'}
             </button>
             <button type="button" class="trip-map-ctrl-chip ${terrainEnabled ? 'is-active' : ''}" data-trip-map-toggle-terrain aria-pressed="${terrainEnabled ? 'true' : 'false'}" title="3D立体地形を切替">
               ${terrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D OFF'}
@@ -6795,22 +6826,46 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               ? `
             <div class="trip-map-trace-bar">
               <div class="trip-map-trace-row">
-                <button type="button" class="btn btn-primary btn-xs" id="trip-map-trace-pause-btn">${isPaused ? '▶ 再開' : '⏸ 一時停止'}</button>
+                <div class="trip-map-trace-actions">
+                  <button type="button" class="btn btn-primary btn-xs" id="trip-map-trace-pause-btn">${isPaused ? '▶ 再開' : '⏸ 一時停止'}</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="trip-map-trace-restart-btn" title="最初から再生">⏮ 最初から</button>
+                  <button type="button" class="trip-map-ctrl-chip is-compact ${followCamera ? 'is-active' : ''}" data-trip-map-toggle-follow aria-pressed="${followCamera ? 'true' : 'false'}" title="再生中の追従カメラを切替">
+                    ${followCamera ? '🎥 追従 ON' : '🎥 追従 OFF'}
+                  </button>
+                </div>
                 <button type="button" class="btn btn-secondary btn-xs" id="trip-map-trace-stop-btn">■ 終了</button>
+              </div>
+              <div class="trip-map-trace-progress-row">
+                <span class="trip-map-trace-dist" id="trip-map-trace-dist-label">${formatTraceDistanceText(state.tripMapTraceTraveledKm, state.tripMapTraceTotalKm)}</span>
+                <span class="trip-map-trace-pct" id="trip-map-trace-pct-label">${Math.round((state.tripMapTraceProgress || 0) * 100)}%</span>
+              </div>
+              <input type="range" id="trip-map-trace-seek" class="trip-map-trace-seek" min="0" max="1000" value="${Math.round((state.tripMapTraceProgress || 0) * 1000)}" aria-label="再生位置" />
+              <div class="trip-map-trace-subrow">
                 <div class="trip-map-speed-group" role="group" aria-label="再生速度">
-                  ${[1, 2, 4]
+                  ${[0.5, 1, 2]
                     .map(
                       (sp) =>
                         `<button type="button" class="trip-map-speed-btn ${state.tripMapTraceSpeed === sp ? 'is-active' : ''}" data-trip-map-speed="${sp}">${sp}x</button>`
                     )
                     .join('')}
                 </div>
+                <div class="trip-map-icon-group" role="group" aria-label="再生アイコン切替">
+                  ${[
+                    { id: 'motorcycle', icon: '🏍️', label: 'バイク' },
+                    { id: 'motor_scooter', icon: '🛵', label: 'スクーター' },
+                    { id: 'auto', icon: '🚗', label: '車' },
+                  ]
+                    .map(
+                      (it) =>
+                        `<button type="button" class="trip-map-icon-btn ${activeTraceIconProfile === it.id ? 'is-active' : ''}" data-trip-map-icon-profile="${it.id}" aria-pressed="${activeTraceIconProfile === it.id ? 'true' : 'false'}" title="表示アイコン: ${it.label}">${it.icon}</button>`
+                    )
+                    .join('')}
+                </div>
+                <label class="trip-map-trace-opt">
+                  <input type="checkbox" id="trip-map-trace-pause-spots" ${state.tripMapTracePauseAtSpots ? 'checked' : ''} />
+                  <span>スポット停止</span>
+                </label>
               </div>
-              <input type="range" id="trip-map-trace-seek" class="trip-map-trace-seek" min="0" max="1000" value="${Math.round((state.tripMapTraceProgress || 0) * 1000)}" aria-label="再生位置" />
-              <label class="trip-map-trace-opt">
-                <input type="checkbox" id="trip-map-trace-pause-spots" ${state.tripMapTracePauseAtSpots ? 'checked' : ''} />
-                <span>スポットで少し止まる</span>
-              </label>
             </div>
           `
               : `
@@ -7065,6 +7120,7 @@ async function mountFullscreenTripRouteMap(container) {
     focusPoints,
     markerDisplayMode: state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo',
     terrainEnabled: Boolean(state.tripMapTerrainEnabled),
+    vehicleIconProfile: state.tripMapTraceIconOverride || routeData.route_profile || null,
     callbacks: {
       onStyleWarning: (msg) => showToast(msg, 'warn'),
       onTerrainStateChange: (enabled, reason) => {
@@ -7072,14 +7128,9 @@ async function mountFullscreenTripRouteMap(container) {
         syncTripMapTerrainButtonUi(state.tripMapTerrainEnabled);
         if (reason) showToast(reason, 'warn');
       },
-      onDroneStateChange: (active) => {
-        state.tripMapDroneActive = Boolean(active);
-        const btn = appRoot.querySelector('[data-trip-map-toggle-drone]');
-        if (btn) {
-          btn.classList.toggle('is-active', state.tripMapDroneActive);
-          btn.setAttribute('aria-pressed', state.tripMapDroneActive ? 'true' : 'false');
-          btn.textContent = state.tripMapDroneActive ? '⏹ 旋回停止' : '🛸 ドローン';
-        }
+      onFollowStateChange: (active) => {
+        state.tripMapFollowCamera = Boolean(active);
+        syncTripMapFollowButtonUi(state.tripMapFollowCamera);
       },
       onAssignPhotoToMarker: async (targetWp) => {
         if (state.tripMapTapMode !== 'assign-photo' || !state.tripMapAssignPhoto || !targetWp) return;
@@ -7157,10 +7208,12 @@ async function mountFullscreenTripRouteMap(container) {
         render();
       },
       onOpenPhoto: (targetWp, startIdx = 0) => openTripMapSpotPhotoLightbox(trip.id, targetWp, startIdx),
-      onPlaybackStateChange: ({ isPlaying, isPaused, progress }) => {
+      onPlaybackStateChange: ({ isPlaying, isPaused, progress, traveledKm = 0, totalKm = 0 }) => {
         state.tripMapTracePlaying = isPlaying;
         state.tripMapTracePaused = isPaused;
         state.tripMapTraceProgress = progress;
+        state.tripMapTraceTraveledKm = traveledKm;
+        state.tripMapTraceTotalKm = totalKm;
         const pauseBtn = document.getElementById('trip-map-trace-pause-btn');
         if (pauseBtn) {
           pauseBtn.textContent = isPaused ? '▶ 再開' : '⏸ 一時停止';
@@ -7169,13 +7222,20 @@ async function mountFullscreenTripRouteMap(container) {
         if (seekEl) {
           seekEl.value = String(Math.round((progress || 0) * 1000));
         }
+        syncTripMapTraceDistanceUi(traveledKm, totalKm, progress);
       },
-      onTraceProgress: (progress) => {
+      onTraceProgress: (payload) => {
+        const progress = typeof payload === 'number' ? payload : Number(payload?.progress) || 0;
+        const traveledKm = typeof payload === 'object' ? Number(payload?.traveledKm) || 0 : 0;
+        const totalKm = typeof payload === 'object' ? Number(payload?.totalKm) || 0 : 0;
         state.tripMapTraceProgress = progress;
+        state.tripMapTraceTraveledKm = traveledKm;
+        state.tripMapTraceTotalKm = totalKm;
         const seekEl = document.getElementById('trip-map-trace-seek');
         if (seekEl && document.activeElement !== seekEl) {
           seekEl.value = String(Math.round((progress || 0) * 1000));
         }
+        syncTripMapTraceDistanceUi(traveledKm, totalKm, progress);
       },
       onSpotPopup: (wp) => {
         updateTripTraceSpotPopupDom(wp);
@@ -7202,6 +7262,8 @@ async function mountFullscreenTripRouteMap(container) {
       const started = tripMapModalController.startTrace({
         speed: state.tripMapTraceSpeed,
         pauseAtSpots: state.tripMapTracePauseAtSpots,
+        followCamera: state.tripMapFollowCamera,
+        iconProfile: state.tripMapTraceIconOverride || routeData.route_profile || null,
       });
       if (!started) {
         state.tripMapTracePlaying = false;
@@ -9016,7 +9078,8 @@ function bindMainEvents() {
         state.tripMapEditMode = false;
         state.tripMapFullscreenOpen = false;
         state.tripMapTerrainEnabled = false;
-        state.tripMapDroneActive = false;
+        state.tripMapFollowCamera = false;
+        state.tripMapTraceIconOverride = null;
         state.tripMapAutoStartTrace = false;
       }
       state.activeTripDetailTab = next;
@@ -9050,19 +9113,23 @@ function bindMainEvents() {
     state.tripMapAutoStartTrace = false;
     state.tripMapFocusedWaypointId = null;
     state.tripMapTerrainEnabled = false;
-    state.tripMapDroneActive = false;
+    state.tripMapFollowCamera = false;
+    state.tripMapTraceIconOverride = null;
     tripMapController.clearFocus({ fitBounds: true });
     state.tripMapFullscreenOpen = true;
     render();
   });
   appRoot.querySelector('[data-trip-map-close-fullscreen]')?.addEventListener('click', () => {
-    tripMapModalController.stopDroneOrbit({ resetPitch: false, silent: true });
+    tripMapModalController.setFollowCameraEnabled(false, { silent: true });
     tripMapModalController.stopTrace({ silent: true });
     state.tripMapTerrainEnabled = false;
-    state.tripMapDroneActive = false;
+    state.tripMapFollowCamera = false;
+    state.tripMapTraceIconOverride = null;
     state.tripMapTracePlaying = false;
     state.tripMapTracePaused = false;
     state.tripMapTraceProgress = 0;
+    state.tripMapTraceTraveledKm = 0;
+    state.tripMapTraceTotalKm = 0;
     state.tripMapTapMode = null;
     state.tripMapAssignPhoto = null;
     state.tripMapInsertViaContext = null;
@@ -9090,40 +9157,14 @@ function bindMainEvents() {
       btn.textContent = isPin ? '📍 ピン' : '🖼️ 写真';
     }
   });
-  const stopDroneByManualInteraction = () => {
-    if (!state.tripMapDroneActive) return;
-    tripMapModalController.stopDroneOrbit({ resetPitch: false, silent: true });
-    state.tripMapDroneActive = false;
-    const droneBtn = appRoot.querySelector('[data-trip-map-toggle-drone]');
-    if (droneBtn) {
-      droneBtn.classList.remove('is-active');
-      droneBtn.setAttribute('aria-pressed', 'false');
-      droneBtn.textContent = '🛸 ドローン';
-    }
-  };
-  const fsStageEl = appRoot.querySelector('.trip-map-fs-stage');
-  if (fsStageEl) {
-    ['pointerdown', 'mousedown', 'touchstart', 'wheel'].forEach((evName) => {
-      fsStageEl.addEventListener(evName, stopDroneByManualInteraction, {
-        passive: true,
-        capture: true,
+  appRoot.querySelectorAll('[data-trip-map-toggle-follow]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextFollow = !state.tripMapFollowCamera;
+      state.tripMapFollowCamera = tripMapModalController.setFollowCameraEnabled(nextFollow, {
+        silent: true,
       });
+      syncTripMapFollowButtonUi(state.tripMapFollowCamera);
     });
-  }
-  appRoot.querySelector('[data-trip-map-toggle-drone]')?.addEventListener('click', (ev) => {
-    const btn = ev.currentTarget;
-    if (state.tripMapDroneActive) {
-      tripMapModalController.stopDroneOrbit({ resetPitch: true, silent: true });
-      state.tripMapDroneActive = false;
-    } else {
-      const started = tripMapModalController.startDroneOrbit();
-      state.tripMapDroneActive = Boolean(started);
-    }
-    if (btn) {
-      btn.classList.toggle('is-active', state.tripMapDroneActive);
-      btn.setAttribute('aria-pressed', state.tripMapDroneActive ? 'true' : 'false');
-      btn.textContent = state.tripMapDroneActive ? '⏹ 旋回停止' : '🛸 ドローン';
-    }
   });
   appRoot.querySelector('[data-trip-map-toggle-terrain]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
@@ -9181,7 +9222,8 @@ function bindMainEvents() {
       state.tripMapInsertViaContext = null;
       state.tripMapTapMode = mode || 'spot';
       state.tripMapTerrainEnabled = false;
-      state.tripMapDroneActive = false;
+      state.tripMapFollowCamera = false;
+      state.tripMapTraceIconOverride = null;
       state.tripMapFullscreenOpen = true;
       render();
     });
@@ -9191,7 +9233,8 @@ function bindMainEvents() {
     state.tripMapAssignPhoto = null;
     state.tripMapInsertViaContext = null;
     state.tripMapTerrainEnabled = false;
-    state.tripMapDroneActive = false;
+    state.tripMapFollowCamera = false;
+    state.tripMapTraceIconOverride = null;
     state.tripMapFullscreenOpen = false;
     render();
   });
@@ -9241,7 +9284,8 @@ function bindMainEvents() {
           };
           state.tripMapInsertViaContext = null;
           state.tripMapTerrainEnabled = false;
-          state.tripMapDroneActive = false;
+          state.tripMapFollowCamera = false;
+          state.tripMapTraceIconOverride = null;
           state.tripMapFullscreenOpen = true;
           render();
         },
@@ -9472,7 +9516,8 @@ function bindMainEvents() {
       state.tripMapInsertViaContext = { insertAt, prevWp: prev, nextWp: next };
       state.tripMapTapMode = 'insert-via';
       state.tripMapTerrainEnabled = false;
-      state.tripMapDroneActive = false;
+      state.tripMapFollowCamera = false;
+      state.tripMapTraceIconOverride = null;
       state.tripMapFullscreenOpen = true;
       render();
     });
@@ -9555,17 +9600,23 @@ function bindMainEvents() {
 
   // トレース再生コントロール（拡大マップモーダル内）
   document.getElementById('trip-map-fs-play-btn')?.addEventListener('click', () => {
+    const trip = state.tripLogs.find((t) => t.id === state.activeTripId);
+    const bike = trip ? state.bikes.find((b) => b.id === trip.bike_id) || null : null;
+    const activeRoute = trip ? getTripRouteData(trip, bike) : null;
     state.tripMapTapMode = null;
     state.tripMapAssignPhoto = null;
     state.tripMapInsertViaContext = null;
     state.tripMapTracePlaying = true;
     state.tripMapTracePaused = false;
     state.tripMapTraceProgress = 0;
+    state.tripMapTraceTraveledKm = 0;
     render();
     requestAnimationFrame(() => {
       const started = tripMapModalController.startTrace({
         speed: state.tripMapTraceSpeed,
         pauseAtSpots: state.tripMapTracePauseAtSpots,
+        followCamera: state.tripMapFollowCamera,
+        iconProfile: state.tripMapTraceIconOverride || activeRoute?.route_profile || null,
       });
       if (!started) {
         state.tripMapTracePlaying = false;
@@ -9576,19 +9627,21 @@ function bindMainEvents() {
   });
   document.getElementById('trip-map-trace-pause-btn')?.addEventListener('click', () => {
     if (state.tripMapTraceProgress >= 1) {
-      tripMapModalController.startTrace({
-        speed: state.tripMapTraceSpeed,
-        pauseAtSpots: state.tripMapTracePauseAtSpots,
-      });
+      tripMapModalController.restartTrace();
     } else {
       tripMapModalController.togglePauseTrace();
     }
+  });
+  document.getElementById('trip-map-trace-restart-btn')?.addEventListener('click', () => {
+    tripMapModalController.restartTrace();
   });
   document.getElementById('trip-map-trace-stop-btn')?.addEventListener('click', () => {
     tripMapModalController.stopTrace({ silent: true });
     state.tripMapTracePlaying = false;
     state.tripMapTracePaused = false;
     state.tripMapTraceProgress = 0;
+    state.tripMapTraceTraveledKm = 0;
+    state.tripMapTraceTotalKm = 0;
     state.tripMapAutoStartTrace = false;
     updateTripTraceSpotPopupDom(null);
     render();
@@ -9596,10 +9649,23 @@ function bindMainEvents() {
   appRoot.querySelectorAll('[data-trip-map-speed]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const sp = Number(btn.getAttribute('data-trip-map-speed')) || 1;
-      state.tripMapTraceSpeed = [1, 2, 4].includes(sp) ? sp : 1;
+      state.tripMapTraceSpeed = [0.5, 1, 2].includes(sp) ? sp : 1;
       tripMapModalController.setTraceSpeed(state.tripMapTraceSpeed);
       appRoot.querySelectorAll('[data-trip-map-speed]').forEach((el) => {
         el.classList.toggle('is-active', Number(el.getAttribute('data-trip-map-speed')) === state.tripMapTraceSpeed);
+      });
+    });
+  });
+  appRoot.querySelectorAll('[data-trip-map-icon-profile]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextProfile = btn.getAttribute('data-trip-map-icon-profile');
+      if (!['motorcycle', 'motor_scooter', 'auto'].includes(nextProfile)) return;
+      state.tripMapTraceIconOverride = nextProfile;
+      tripMapModalController.setVehicleIconProfile(nextProfile);
+      appRoot.querySelectorAll('[data-trip-map-icon-profile]').forEach((el) => {
+        const active = el.getAttribute('data-trip-map-icon-profile') === nextProfile;
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
     });
   });

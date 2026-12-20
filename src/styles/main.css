@@ -10941,18 +10941,31 @@ input[type="number"] {
 }
 
 .trip-map-vehicle-marker {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: #ffffff;
-  border: 2.5px solid var(--map-pin-color, #2563eb);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.35);
+  width: 42px;
+  height: 42px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  line-height: 1;
   pointer-events: none;
+  z-index: 6;
+}
+
+.trip-map-vehicle-rotator {
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+  will-change: transform;
+  filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.34));
+}
+
+.trip-map-vehicle-svg {
+  width: 42px;
+  height: 42px;
+  display: block;
+  overflow: visible;
 }
 
 .trip-map-popup {
@@ -11042,7 +11055,7 @@ input[type="number"] {
 .trip-map-trace-bar {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding-top: 2px;
 }
 
@@ -11053,10 +11066,49 @@ input[type="number"] {
   gap: 6px;
 }
 
+.trip-map-trace-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.trip-map-ctrl-chip.is-compact {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.25;
+  min-height: 28px;
+}
+
+.trip-map-trace-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.trip-map-trace-pct {
+  color: #64748b;
+  font-weight: 700;
+}
+
+.trip-map-trace-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .trip-map-speed-group {
   display: inline-flex;
   gap: 4px;
-  margin-left: auto;
 }
 
 .trip-map-speed-btn {
@@ -11076,18 +11128,43 @@ input[type="number"] {
   color: #ffffff;
 }
 
+.trip-map-icon-group {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.trip-map-icon-btn {
+  border: 1px solid var(--border, #e2e8f0);
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.trip-map-icon-btn.is-active {
+  background: #eff6ff;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.25);
+}
+
 .trip-map-trace-seek {
   width: 100%;
+  margin: 0;
   accent-color: var(--theme-ink-on-light, #2563eb);
 }
 
 .trip-map-trace-opt {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11.5px;
   color: #475569;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 /* 未配置の写真トレイ */

@@ -465,63 +465,296 @@ function extractLineCoordinatesFromGeoJson(geojson) {
   return [];
 }
 
-function segmentDistanceDeg(a, b) {
-  const dx = (b[0] - a[0]) * Math.cos((((a[1] + b[1]) / 2) * Math.PI) / 180);
-  const dy = b[1] - a[1];
-  return Math.hypot(dx, dy);
+const EARTH_RADIUS_M = 6371008.8;
+
+function segmentDistanceMeters(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const dLat = lat2 - lat1;
+  const dLng = toRad(b[0] - a[0]);
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLng / 2);
+  const h = s1 * s1 + Math.cos(lat1) * Math.cos(lat2) * s2 * s2;
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(Math.max(0, h))));
+}
+
+function wrapAngleDeg(deg) {
+  if (!Number.isFinite(deg)) return 0;
+  return ((((deg + 180) % 360) + 360) % 360) - 180;
+}
+
+function computeBearingDeg(fromLngLat, toLngLat) {
+  if (!fromLngLat || !toLngLat) return 0;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const lat1 = toRad(fromLngLat[1]);
+  const lat2 = toRad(toLngLat[1]);
+  const dLng = toRad(toLngLat[0] - fromLngLat[0]);
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return 0;
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
 function buildTracePathMetrics(coords) {
   if (!Array.isArray(coords) || coords.length < 2) {
-    return { coords: [], cumDist: [], totalDist: 0 };
+    return { coords: [], cumDistM: [], totalDistM: 0 };
   }
-  const cumDist = [0];
+  const cumDistM = [0];
   let total = 0;
   for (let i = 1; i < coords.length; i += 1) {
-    total += segmentDistanceDeg(coords[i - 1], coords[i]);
-    cumDist.push(total);
+    total += segmentDistanceMeters(coords[i - 1], coords[i]);
+    cumDistM.push(total);
   }
-  return { coords, cumDist, totalDist: total };
+  return { coords, cumDistM, totalDistM: total };
+}
+
+function interpolatePointAtDistM(metrics, distM) {
+  const { coords, cumDistM, totalDistM } = metrics;
+  if (coords.length === 0) return { point: DEFAULT_CENTER_JP, segIdx: 0 };
+  if (coords.length < 2 || totalDistM <= 0) return { point: coords[0], segIdx: 0 };
+  const target = Math.max(0, Math.min(totalDistM, distM));
+  let lo = 1;
+  let hi = coords.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumDistM[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  const idx = lo;
+  const segLen = cumDistM[idx] - cumDistM[idx - 1];
+  const t = segLen > 1e-6 ? (target - cumDistM[idx - 1]) / segLen : 0;
+  const lng = coords[idx - 1][0] + (coords[idx][0] - coords[idx - 1][0]) * t;
+  const lat = coords[idx - 1][1] + (coords[idx][1] - coords[idx - 1][1]) * t;
+  return { point: [lng, lat], segIdx: idx };
 }
 
 function sampleTraceAtProgress(metrics, progress) {
-  const { coords, cumDist, totalDist } = metrics;
-  if (coords.length < 2 || totalDist <= 0) {
+  const { coords, cumDistM, totalDistM } = metrics;
+  if (coords.length < 2 || totalDistM <= 0) {
     const pt = coords[0] || DEFAULT_CENTER_JP;
-    return { point: pt, partialCoords: coords.slice(0, 1) };
+    return {
+      point: pt,
+      partialCoords: coords.slice(0, 1),
+      headingDeg: 0,
+      lookAheadBearingDeg: 0,
+      traveledM: 0,
+      totalDistM: 0,
+    };
   }
   const clamped = Math.max(0, Math.min(1, progress));
-  const target = clamped * totalDist;
-  const partial = [coords[0]];
-  for (let i = 1; i < coords.length; i += 1) {
-    if (cumDist[i] < target) {
-      partial.push(coords[i]);
-    } else {
-      const segLen = cumDist[i] - cumDist[i - 1];
-      const t = segLen > 0 ? (target - cumDist[i - 1]) / segLen : 0;
-      const lng = coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t;
-      const lat = coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t;
-      const pt = [lng, lat];
-      partial.push(pt);
-      return { point: pt, partialCoords: partial };
-    }
+  const targetM = clamped * totalDistM;
+  const { point, segIdx } = interpolatePointAtDistM(metrics, targetM);
+
+  const partial = coords.slice(0, segIdx);
+  partial.push(point);
+
+  // 進行方位角（少し先を見て細かいGPSジグザグを滑らかに）
+  const iconLookAheadM = Math.min(45, Math.max(12, totalDistM * 0.004));
+  const camLookAheadM = Math.min(120, Math.max(35, totalDistM * 0.012));
+
+  let headingDeg = 0;
+  if (targetM + iconLookAheadM <= totalDistM) {
+    const ahead = interpolatePointAtDistM(metrics, targetM + iconLookAheadM).point;
+    headingDeg = computeBearingDeg(point, ahead);
+  } else {
+    const back = interpolatePointAtDistM(metrics, Math.max(0, targetM - iconLookAheadM)).point;
+    headingDeg = computeBearingDeg(back, point);
   }
-  return { point: coords[coords.length - 1], partialCoords: [...coords] };
+
+  let lookAheadBearingDeg = headingDeg;
+  if (targetM + camLookAheadM <= totalDistM) {
+    const camAhead = interpolatePointAtDistM(metrics, targetM + camLookAheadM).point;
+    lookAheadBearingDeg = computeBearingDeg(point, camAhead);
+  } else {
+    const camBack = interpolatePointAtDistM(metrics, Math.max(0, targetM - camLookAheadM)).point;
+    lookAheadBearingDeg = computeBearingDeg(camBack, point);
+  }
+
+  return {
+    point,
+    partialCoords: partial,
+    headingDeg,
+    lookAheadBearingDeg,
+    traveledM: targetM,
+    totalDistM,
+  };
 }
 
 function findClosestProgressOnPath(metrics, lng, lat) {
-  const { coords, cumDist, totalDist } = metrics;
-  if (coords.length < 2 || totalDist <= 0) return 0;
+  const { coords, cumDistM, totalDistM } = metrics;
+  if (coords.length < 2 || totalDistM <= 0) return 0;
   let bestIdx = 0;
   let bestDist = Infinity;
   for (let i = 0; i < coords.length; i += 1) {
-    const d = segmentDistanceDeg(coords[i], [lng, lat]);
+    const d = segmentDistanceMeters(coords[i], [lng, lat]);
     if (d < bestDist) {
       bestDist = d;
       bestIdx = i;
     }
   }
-  return cumDist[bestIdx] / totalDist;
+  return cumDistM[bestIdx] / totalDistM;
+}
+
+function normalizeVehicleIconProfile(profile, fallbackVehicleType = 'motorcycle') {
+  if (profile === 'motorcycle' || profile === 'motor_scooter' || profile === 'auto') {
+    return profile;
+  }
+  return fallbackVehicleType === 'car' ? 'auto' : 'motorcycle';
+}
+
+function sanitizeHexColor(raw, fallback = '#2563eb') {
+  const s = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+}
+
+function shiftHexLightness(hex, delta) {
+  const clean = sanitizeHexColor(hex);
+  const r = Math.max(0, Math.min(255, parseInt(clean.slice(1, 3), 16) + delta));
+  const g = Math.max(0, Math.min(255, parseInt(clean.slice(3, 5), 16) + delta));
+  const b = Math.max(0, Math.min(255, parseInt(clean.slice(5, 7), 16) + delta));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+/**
+ * 立体感のある疑似 3D 車両ミニチュア SVG（上向き＝進行方向 0°）
+ * 外部ライブラリ不使用で iOS Safari / 3D地形でも安定動作
+ */
+function buildVehicleMiniatureSvgNode(profile, themeColor, uniqueKey = '0') {
+  const kind = normalizeVehicleIconProfile(profile);
+  const bodyBase = sanitizeHexColor(themeColor, '#2563eb');
+  const bodyLight = shiftHexLightness(bodyBase, 46);
+  const bodyDark = shiftHexLightness(bodyBase, -44);
+  const uid = String(uniqueKey).replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const wrap = document.createElement('div');
+  wrap.className = 'trip-map-vehicle-rotator';
+  wrap.setAttribute('aria-hidden', 'true');
+
+  let bodySvg = '';
+  if (kind === 'auto') {
+    // クーペ / SUV 風（メタリックボディ＋ガラス反射＋サイドミラー＋LEDライト）
+    bodySvg = `
+      <ellipse cx="34" cy="36" rx="14.5" ry="20.5" fill="rgba(15, 23, 42, 0.34)" />
+      <!-- ヘッドライト前方ビーム -->
+      <path d="M21 15 L15 2 L28 6 Z" fill="url(#ml-v-beam-${uid})" />
+      <path d="M43 15 L49 2 L36 6 Z" fill="url(#ml-v-beam-${uid})" />
+      <!-- テールランプ発光 -->
+      <ellipse cx="23.5" cy="52.5" rx="4.6" ry="3.2" fill="url(#ml-v-tail-${uid})" />
+      <ellipse cx="40.5" cy="52.5" rx="4.6" ry="3.2" fill="url(#ml-v-tail-${uid})" />
+      <!-- サイドミラー -->
+      <path d="M18.5 25 L14.5 26.8 L15.5 29.2 L19.2 28 Z" fill="${bodyDark}" stroke="rgba(255,255,255,0.45)" stroke-width="0.6" />
+      <path d="M45.5 25 L49.5 26.8 L48.5 29.2 L44.8 28 Z" fill="${bodyDark}" stroke="rgba(255,255,255,0.45)" stroke-width="0.6" />
+      <!-- ボディ本体 -->
+      <rect x="19" y="13" width="26" height="39" rx="9.5" fill="url(#ml-v-body-${uid})" stroke="#ffffff" stroke-width="1.35" />
+      <!-- ボンネット立体プレスライン -->
+      <path d="M23.5 16.5 Q32 14.5 40.5 16.5 L39 23.5 Q32 22.5 25 23.5 Z" fill="rgba(255,255,255,0.18)" />
+      <!-- フロントガラス -->
+      <path d="M22.2 23.5 Q32 20.8 41.8 23.5 L40.2 31.2 Q32 29.5 23.8 31.2 Z" fill="url(#ml-v-glass-${uid})" stroke="rgba(255,255,255,0.5)" stroke-width="0.6" />
+      <path d="M25 24.4 L30.5 23.4 L28 29.6 L24.6 29.8 Z" fill="rgba(255,255,255,0.34)" />
+      <!-- ルーフ -->
+      <rect x="23.8" y="30.6" width="16.4" height="11.2" rx="4.2" fill="${bodyLight}" stroke="rgba(15,23,42,0.22)" stroke-width="0.7" />
+      <rect x="25.5" y="32" width="13" height="3.2" rx="1.6" fill="rgba(255,255,255,0.38)" />
+      <!-- リアガラス -->
+      <path d="M24.2 42.2 Q32 43.2 39.8 42.2 L41 47.2 Q32 48.6 23 47.2 Z" fill="url(#ml-v-glass-${uid})" />
+      <!-- ヘッドライト／テールランプ本体 -->
+      <rect x="20.8" y="13.8" width="5.2" height="2.2" rx="1.1" fill="#fef9c3" />
+      <rect x="38" y="13.8" width="5.2" height="2.2" rx="1.1" fill="#fef9c3" />
+      <rect x="21" y="49.4" width="5.5" height="2.2" rx="1" fill="#ff3b30" />
+      <rect x="37.5" y="49.4" width="5.5" height="2.2" rx="1" fill="#ff3b30" />
+    `;
+  } else if (kind === 'motor_scooter') {
+    // 原付・スクーター風（フロントマスク＋クリアスクリーン＋ワイドシート＋ライダー）
+    bodySvg = `
+      <ellipse cx="34.5" cy="36.5" rx="10.5" ry="18.5" fill="rgba(15, 23, 42, 0.34)" />
+      <!-- ヘッドライト前方ビーム -->
+      <path d="M32 15 L22 2 L42 2 Z" fill="url(#ml-v-beam-${uid})" />
+      <!-- テールランプ発光 -->
+      <ellipse cx="32" cy="52" rx="6.2" ry="3.6" fill="url(#ml-v-tail-${uid})" />
+      <!-- 前後タイヤ -->
+      <rect x="29" y="11" width="6" height="9" rx="3" fill="#1e293b" />
+      <rect x="28.5" y="45" width="7" height="9" rx="3.2" fill="#1e293b" />
+      <!-- ハンドルバー -->
+      <rect x="20.5" y="21.5" width="23" height="3.2" rx="1.6" fill="#334155" stroke="#ffffff" stroke-width="0.7" />
+      <!-- フロントカウル＆ステップ -->
+      <path d="M24 18.5 Q32 14 40 18.5 L41.2 28.5 Q41.5 34 39.5 44.5 Q32 50 24.5 44.5 Q22.5 34 22.8 28.5 Z" fill="url(#ml-v-body-${uid})" stroke="#ffffff" stroke-width="1.35" />
+      <!-- クリアスクリーン -->
+      <path d="M26 19.8 Q32 16.5 38 19.8 L36.8 24.2 Q32 22.8 27.2 24.2 Z" fill="url(#ml-v-glass-${uid})" stroke="rgba(255,255,255,0.6)" stroke-width="0.6" />
+      <!-- ワイドシート -->
+      <rect x="25.8" y="31.5" width="12.4" height="14.5" rx="5.2" fill="#1e293b" stroke="rgba(255,255,255,0.25)" stroke-width="0.6" />
+      <!-- ライダー肩＆ヘルメット -->
+      <ellipse cx="32" cy="31.2" rx="8.2" ry="4.4" fill="#334155" stroke="rgba(255,255,255,0.45)" stroke-width="0.7" />
+      <circle cx="32" cy="29.8" r="5.3" fill="url(#ml-v-helmet-${uid})" stroke="#ffffff" stroke-width="1" />
+      <path d="M28.2 27.4 Q32 25.4 35.8 27.4" stroke="#0f172a" stroke-width="1.6" stroke-linecap="round" fill="none" />
+      <!-- ヘッドライト／テールランプ -->
+      <ellipse cx="32" cy="15.8" rx="3.4" ry="1.6" fill="#fef9c3" />
+      <rect x="28.2" y="48.2" width="7.6" height="2.4" rx="1.2" fill="#ff3b30" />
+    `;
+  } else {
+    // スポーツバイク風（立体カウル＋クリップオンハンドル＋タンクハイライト＋ライダーヘルメット）
+    bodySvg = `
+      <ellipse cx="34.5" cy="36.5" rx="10" ry="20" fill="rgba(15, 23, 42, 0.36)" />
+      <!-- ヘッドライト前方ビーム -->
+      <path d="M32 14 L21 1.5 L43 1.5 Z" fill="url(#ml-v-beam-${uid})" />
+      <!-- テールランプ発光 -->
+      <ellipse cx="32" cy="53.5" rx="6" ry="3.8" fill="url(#ml-v-tail-${uid})" />
+      <!-- 前後ワイドタイヤ -->
+      <rect x="29.2" y="10" width="5.6" height="10" rx="2.8" fill="#0f172a" />
+      <rect x="28" y="44.5" width="8" height="10.5" rx="3.6" fill="#0f172a" />
+      <!-- クリップオンハンドル & ミラー -->
+      <path d="M21 23 L27.5 20.5 L36.5 20.5 L43 23" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round" fill="none" />
+      <circle cx="20.5" cy="22.8" r="1.5" fill="#94a3b8" />
+      <circle cx="43.5" cy="22.8" r="1.5" fill="#94a3b8" />
+      <!-- フロントカウル＆タンク＆テールカウル -->
+      <path d="M32 12.8 C37.2 13.4 40.2 17.8 39.2 24.5 L37.8 34.5 L35.6 48.2 C34.5 50.4 29.5 50.4 28.4 48.2 L26.2 34.5 L24.8 24.5 C23.8 17.8 26.8 13.4 32 12.8 Z" fill="url(#ml-v-body-${uid})" stroke="#ffffff" stroke-width="1.35" />
+      <!-- スクリーン -->
+      <path d="M27.8 18.2 Q32 15.2 36.2 18.2 L35 22.8 Q32 21.5 29 22.8 Z" fill="url(#ml-v-glass-${uid})" stroke="rgba(255,255,255,0.55)" stroke-width="0.6" />
+      <!-- 燃料タンク立体ハイライト -->
+      <ellipse cx="32" cy="27.2" rx="4.2" ry="4.8" fill="${bodyLight}" opacity="0.65" />
+      <!-- シート -->
+      <path d="M28.2 35.5 L35.8 35.5 L34.6 45.5 L29.4 45.5 Z" fill="#1e293b" />
+      <!-- ライダー（ジャケット肩＋フルフェイスヘルメット） -->
+      <ellipse cx="32" cy="31.5" rx="8.6" ry="4.5" fill="#1e293b" stroke="rgba(255,255,255,0.42)" stroke-width="0.7" />
+      <circle cx="32" cy="29.5" r="5.5" fill="url(#ml-v-helmet-${uid})" stroke="#ffffff" stroke-width="1.05" />
+      <path d="M27.8 27.2 Q32 24.8 36.2 27.2" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" fill="none" />
+      <ellipse cx="30.2" cy="28.2" rx="1.8" ry="1.1" transform="rotate(-24 30.2 28.2)" fill="rgba(255,255,255,0.68)" />
+      <!-- ヘッドライト／テールランプ -->
+      <path d="M28.2 14.8 Q32 13.6 35.8 14.8" stroke="#fef9c3" stroke-width="2" stroke-linecap="round" fill="none" />
+      <rect x="29.2" y="48.8" width="5.6" height="2.2" rx="1.1" fill="#ff3b30" />
+    `;
+  }
+
+  wrap.innerHTML = `
+    <svg class="trip-map-vehicle-svg" viewBox="0 0 64 64" width="42" height="42" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="ml-v-body-${uid}" x1="18%" y1="12%" x2="86%" y2="88%">
+          <stop offset="0%" stop-color="${bodyLight}" />
+          <stop offset="48%" stop-color="${bodyBase}" />
+          <stop offset="100%" stop-color="${bodyDark}" />
+        </linearGradient>
+        <linearGradient id="ml-v-glass-${uid}" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.88" />
+          <stop offset="50%" stop-color="#0f172a" stop-opacity="0.92" />
+          <stop offset="100%" stop-color="#1e293b" stop-opacity="0.96" />
+        </linearGradient>
+        <radialGradient id="ml-v-helmet-${uid}" cx="35%" cy="30%" r="70%">
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="55%" stop-color="#e2e8f0" />
+          <stop offset="100%" stop-color="#64748b" />
+        </radialGradient>
+        <linearGradient id="ml-v-beam-${uid}" x1="50%" y1="100%" x2="50%" y2="0%">
+          <stop offset="0%" stop-color="#fef08a" stop-opacity="0.72" />
+          <stop offset="100%" stop-color="#fef9c3" stop-opacity="0" />
+        </linearGradient>
+        <radialGradient id="ml-v-tail-${uid}" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#ff3b30" stop-opacity="0.92" />
+          <stop offset="100%" stop-color="#ff3b30" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+      ${bodySvg}
+    </svg>
+  `;
+  return wrap;
 }
 
 /**
@@ -580,12 +813,14 @@ export class TripRouteMapController {
     this.focusPoints = null;
     this.markerDisplayMode = 'photo'; // 'photo' | 'pin'
     this.terrainEnabled = false;
-    this.drone = {
-      isActive: false,
-      rafId: null,
-      lastTs: 0,
-      easeTimer: null,
-      cleanupInputListeners: null,
+    this.vehicleIconProfile = 'motorcycle';
+    this._isProgrammaticCameraMove = false;
+    this.follow = {
+      enabled: false,
+      isIntroEasing: false,
+      introTimer: null,
+      smoothCenter: null,
+      smoothBearing: 0,
     };
     this.styleLoaded = false;
     this.pendingDataRender = false;
@@ -604,8 +839,14 @@ export class TripRouteMapController {
       lastFrameTs: 0,
       holdUntilTs: 0,
       triggeredSpotIds: new Set(),
-      metrics: { coords: [], cumDist: [], totalDist: 0 },
+      metrics: { coords: [], cumDistM: [], totalDistM: 0 },
       spotMilestones: [],
+      baseDurationSec: 50,
+      vehicleHeadingDeg: 0,
+      smoothVehicleHeadingDeg: 0,
+      lastPoint: null,
+      vehicleRotatorEl: null,
+      vehicleSvgUid: 0,
     };
   }
 
@@ -621,12 +862,17 @@ export class TripRouteMapController {
     focusPoints = null,
     markerDisplayMode = 'photo',
     terrainEnabled = false,
+    vehicleIconProfile = null,
     callbacks = {},
   }) {
     if (!container) return { ok: false, error: 'Map container missing' };
     this.callbacks = callbacks || {};
     this.themeColor = themeColor || '#2563eb';
     this.vehicleType = vehicleType || 'motorcycle';
+    this.vehicleIconProfile = normalizeVehicleIconProfile(
+      vehicleIconProfile || routeData?.route_profile,
+      this.vehicleType
+    );
     this.resolvePhotoUrl = resolvePhotoUrl;
     this.tapMode = tapMode;
     this.routeData = routeData;
@@ -764,31 +1010,21 @@ export class TripRouteMapController {
       }
     });
 
-    // ユーザーが手動で地図を操作したらドローン自動旋回を即停止（DOM入力＋MapLibreイベント両方）
+    // ユーザーが手動で地図を操作したら追従カメラのみ即解除（再生自体は継続）
     if (nextInteractive) {
-      const stopOnUserInput = () => {
-        if (this.drone.isActive) {
-          this.stopDroneOrbit({ resetPitch: false, silent: false });
-        }
+      const releaseFollowOnUserInput = (ev) => {
+        if (!this.follow.enabled) return;
+        if (this._isProgrammaticCameraMove) return;
+        if (!ev || !ev.originalEvent) return;
+        this.setFollowCameraEnabled(false, { silent: false });
       };
-      this.map.on('dragstart', stopOnUserInput);
-      this.map.on('rotatestart', stopOnUserInput);
-      this.map.on('pitchstart', stopOnUserInput);
-      this.map.on('wheel', stopOnUserInput);
-      this.map.on('touchstart', stopOnUserInput);
-      const domEvents = ['pointerdown', 'mousedown', 'touchstart', 'wheel'];
-      for (const evName of domEvents) {
-        container.addEventListener(evName, stopOnUserInput, { passive: true, capture: true });
-      }
-      this.drone.cleanupInputListeners = () => {
-        for (const evName of domEvents) {
-          try {
-            container.removeEventListener(evName, stopOnUserInput, { capture: true });
-          } catch {
-            // ignore
-          }
-        }
-      };
+      this.map.on('dragstart', releaseFollowOnUserInput);
+      this.map.on('zoomstart', releaseFollowOnUserInput);
+      this.map.on('rotatestart', releaseFollowOnUserInput);
+      this.map.on('pitchstart', releaseFollowOnUserInput);
+      this.map.on('rotate', () => {
+        this._syncVehicleMarkerRotation();
+      });
     }
 
     this.map.on('click', (ev) => {
@@ -915,8 +1151,10 @@ export class TripRouteMapController {
         if (typeof this.map.triggerRepaint === 'function') {
           this.map.triggerRepaint();
         }
-        if (animatePitch && !this.drone.isActive && this.map.getPitch() < 20) {
-          this.map.easeTo({ pitch: 52, duration: 500 });
+        if (animatePitch && this.map.getPitch() < 20) {
+          this._runProgrammaticCamera(() => {
+            this.map.easeTo({ pitch: 52, duration: 500 });
+          });
         }
         return true;
       }
@@ -926,8 +1164,10 @@ export class TripRouteMapController {
       if (typeof this.map.triggerRepaint === 'function') {
         this.map.triggerRepaint();
       }
-      if (animatePitch && !this.drone.isActive) {
-        this.map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
+      if (animatePitch) {
+        this._runProgrammaticCamera(() => {
+          this.map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
+        });
       }
       return false;
     } catch {
@@ -964,110 +1204,105 @@ export class TripRouteMapController {
     return want ? Boolean(result) : false;
   }
 
-  _getDroneTargetLngLat() {
-    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
-    if (this.activePopupWaypointId) {
-      const focused = waypoints.find((w) => w.id === this.activePopupWaypointId);
-      if (focused) return { center: [focused.lng, focused.lat], isSingleSpot: true };
-    }
-    const { lineCoords } = this._getRouteGeometryAndStyle();
-    const pts = lineCoords.length >= 2 ? lineCoords : waypoints.map((w) => [w.lng, w.lat]);
-    if (pts.length === 0) {
-      const c = this.map?.getCenter?.();
-      return c ? { center: [c.lng, c.lat], isSingleSpot: false } : null;
-    }
-    let minLng = Infinity;
-    let maxLng = -Infinity;
-    let minLat = Infinity;
-    let maxLat = -Infinity;
-    for (const [lng, lat] of pts) {
-      if (lng < minLng) minLng = lng;
-      if (lng > maxLng) maxLng = lng;
-      if (lat < minLat) minLat = lat;
-      if (lat > maxLat) maxLat = lat;
-    }
-    return {
-      center: [(minLng + maxLng) / 2, (minLat + maxLat) / 2],
-      isSingleSpot: pts.length === 1,
-    };
-  }
-
-  startDroneOrbit() {
-    if (!this.map || !this.interactive) return false;
-    this.stopDroneOrbit({ resetPitch: false, silent: true });
-    if (this.trace.isPlaying) {
-      this.stopTrace({ silent: true });
-    }
-    const target = this._getDroneTargetLngLat();
-    if (!target) return false;
-
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const degPerSec = reducedMotion ? 360 / 90 : 360 / 38; // 通常1周約38秒
-
-    this.drone.isActive = true;
-    this.callbacks.onDroneStateChange?.(true);
-
+  _runProgrammaticCamera(fn) {
+    this._isProgrammaticCameraMove = true;
     try {
-      this.map.easeTo({
-        center: target.center,
-        pitch: 58,
-        zoom: Math.max(this.map.getZoom(), target.isSingleSpot ? 14.2 : 12.2),
-        duration: reducedMotion ? 250 : 750,
-      });
+      fn();
     } catch {
       // ignore
+    } finally {
+      this._isProgrammaticCameraMove = false;
     }
-
-    const startLoop = () => {
-      if (!this.drone.isActive || !this.map) return;
-      this.drone.lastTs = performance.now();
-      const step = (now) => {
-        if (!this.drone.isActive || !this.map) return;
-        const dtSec = Math.min(0.1, Math.max(0, (now - this.drone.lastTs) / 1000));
-        this.drone.lastTs = now;
-        try {
-          const nextBearing = (this.map.getBearing() + degPerSec * dtSec) % 360;
-          this.map.setBearing(nextBearing);
-        } catch {
-          this.stopDroneOrbit({ resetPitch: false, silent: false });
-          return;
-        }
-        this.drone.rafId = requestAnimationFrame(step);
-      };
-      this.drone.rafId = requestAnimationFrame(step);
-    };
-
-    this.drone.easeTimer = setTimeout(startLoop, reducedMotion ? 260 : 760);
-    return true;
   }
 
-  stopDroneOrbit({ resetPitch = false, silent = false } = {}) {
-    const wasActive = this.drone.isActive;
-    this.drone.isActive = false;
-    if (this.drone.easeTimer) {
-      clearTimeout(this.drone.easeTimer);
-      this.drone.easeTimer = null;
+  setFollowCameraEnabled(enabled, { silent = false } = {}) {
+    const next = Boolean(this.interactive && enabled);
+    const changed = this.follow.enabled !== next;
+    this.follow.enabled = next;
+    if (this.follow.introTimer) {
+      clearTimeout(this.follow.introTimer);
+      this.follow.introTimer = null;
     }
-    if (this.drone.rafId) {
-      cancelAnimationFrame(this.drone.rafId);
-      this.drone.rafId = null;
+    this.follow.isIntroEasing = false;
+
+    if (next && this.map && this.trace.isPlaying) {
+      this._beginFollowCameraIntro();
+    } else if (!next) {
+      this.follow.smoothCenter = null;
     }
-    if (resetPitch && this.map && this.interactive) {
-      try {
-        this.map.easeTo({
-          pitch: this.terrainEnabled ? 52 : 0,
-          bearing: 0,
-          duration: 450,
-        });
-      } catch {
-        // ignore
+
+    if (!silent && changed) {
+      this.callbacks.onFollowStateChange?.(this.follow.enabled);
+    }
+    return this.follow.enabled;
+  }
+
+  _beginFollowCameraIntro() {
+    if (!this.map || !this.interactive || !this.follow.enabled) return;
+    const targetPt = this.trace.lastPoint || this.trace.metrics.coords?.[0] || null;
+    const curCenter = this.map.getCenter();
+    this.follow.smoothCenter = curCenter ? [curCenter.lng, curCenter.lat] : targetPt;
+    this.follow.smoothBearing = this.map.getBearing();
+
+    if (!targetPt) return;
+    const curZoom = this.map.getZoom();
+    const curPitch = this.map.getPitch();
+    // ユーザー操作のズームを極力尊重し、極端に引きすぎ/寄りすぎのときのみ 12.6 付近へ穏やかに調整
+    const nextZoom = curZoom < 11.2 || curZoom > 16.5 ? 12.6 : curZoom;
+    const nextPitch = curPitch < 28 ? 42 : curPitch;
+
+    this.follow.isIntroEasing = true;
+    this._runProgrammaticCamera(() => {
+      this.map.easeTo({
+        center: targetPt,
+        zoom: nextZoom,
+        pitch: nextPitch,
+        duration: 620,
+      });
+    });
+    this.follow.introTimer = setTimeout(() => {
+      this.follow.introTimer = null;
+      this.follow.isIntroEasing = false;
+      if (this.map && this.follow.enabled) {
+        const c = this.map.getCenter();
+        if (c) this.follow.smoothCenter = [c.lng, c.lat];
+        this.follow.smoothBearing = this.map.getBearing();
       }
+    }, 640);
+  }
+
+  _updateFollowCamera(dtSec, vehicleLngLat, targetBearingDeg) {
+    if (!this.map || !this.interactive || !this.follow.enabled || this.follow.isIntroEasing) return;
+    if (!vehicleLngLat) return;
+
+    if (!this.follow.smoothCenter) {
+      const c = this.map.getCenter();
+      this.follow.smoothCenter = c ? [c.lng, c.lat] : [...vehicleLngLat];
+      this.follow.smoothBearing = this.map.getBearing();
     }
-    if (!silent && wasActive) {
-      this.callbacks.onDroneStateChange?.(false);
-    }
+
+    // 位置の指数移動平均（EMA）で滑らかに追従
+    const alphaPos = 1 - Math.exp(-3.2 * dtSec);
+    const nextLng =
+      this.follow.smoothCenter[0] + (vehicleLngLat[0] - this.follow.smoothCenter[0]) * alphaPos;
+    const nextLat =
+      this.follow.smoothCenter[1] + (vehicleLngLat[1] - this.follow.smoothCenter[1]) * alphaPos;
+    this.follow.smoothCenter = [nextLng, nextLat];
+
+    // 回転（bearing）の酔い対策：角度差ラップ + 強めスムージング + 最大角速度上限（26°/秒）
+    const diffDeg = wrapAngleDeg(targetBearingDeg - this.follow.smoothBearing);
+    const alphaBearing = 1 - Math.exp(-1.4 * dtSec);
+    const maxStepDeg = 26 * dtSec;
+    const rawStep = diffDeg * alphaBearing;
+    const clampedStep = Math.max(-maxStepDeg, Math.min(maxStepDeg, rawStep));
+    this.follow.smoothBearing = wrapAngleDeg(this.follow.smoothBearing + clampedStep);
+
+    this._runProgrammaticCamera(() => {
+      this.map.jumpTo({
+        center: this.follow.smoothCenter,
+        bearing: this.follow.smoothBearing,
+      });
+    });
   }
 
   updateRouteData(routeData, { fitBounds = false } = {}) {
@@ -1119,6 +1354,12 @@ export class TripRouteMapController {
       });
     }
 
+    const isTraceActive = Boolean(this.trace?.isPlaying);
+    const baseLineColor = isTraceActive ? '#94a3b8' : this.themeColor;
+    const baseSolidOpacity = isTraceActive ? 0.48 : 0.96;
+    const baseDashedOpacity = isTraceActive ? 0.48 : 0.94;
+    const baseCasingOpacity = isTraceActive ? 0.28 : 0.92;
+
     if (!this.map.getLayer('motolog-route-casing')) {
       this.map.addLayer({
         id: 'motolog-route-casing',
@@ -1128,9 +1369,11 @@ export class TripRouteMapController {
         paint: {
           'line-color': '#ffffff',
           'line-width': 7.5,
-          'line-opacity': 0.92,
+          'line-opacity': baseCasingOpacity,
         },
       });
+    } else {
+      this.map.setPaintProperty('motolog-route-casing', 'line-opacity', baseCasingOpacity);
     }
     if (!this.map.getLayer('motolog-route-solid')) {
       this.map.addLayer({
@@ -1143,13 +1386,14 @@ export class TripRouteMapController {
           visibility: isDashed ? 'none' : 'visible',
         },
         paint: {
-          'line-color': this.themeColor,
+          'line-color': baseLineColor,
           'line-width': 4.4,
-          'line-opacity': 0.96,
+          'line-opacity': baseSolidOpacity,
         },
       });
     } else {
-      this.map.setPaintProperty('motolog-route-solid', 'line-color', this.themeColor);
+      this.map.setPaintProperty('motolog-route-solid', 'line-color', baseLineColor);
+      this.map.setPaintProperty('motolog-route-solid', 'line-opacity', baseSolidOpacity);
       this.map.setLayoutProperty(
         'motolog-route-solid',
         'visibility',
@@ -1167,14 +1411,15 @@ export class TripRouteMapController {
           visibility: isDashed ? 'visible' : 'none',
         },
         paint: {
-          'line-color': this.themeColor,
+          'line-color': baseLineColor,
           'line-width': 4.2,
-          'line-opacity': 0.94,
+          'line-opacity': baseDashedOpacity,
           'line-dasharray': [2.2, 1.5],
         },
       });
     } else {
-      this.map.setPaintProperty('motolog-route-dashed', 'line-color', this.themeColor);
+      this.map.setPaintProperty('motolog-route-dashed', 'line-color', baseLineColor);
+      this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', baseDashedOpacity);
       this.map.setLayoutProperty(
         'motolog-route-dashed',
         'visibility',
@@ -1523,22 +1768,63 @@ export class TripRouteMapController {
 
   setTraceSpeed(speed) {
     const s = Number(speed);
-    this.trace.speed = [1, 2, 4].includes(s) ? s : 1;
+    this.trace.speed = [0.5, 1, 2].includes(s) ? s : 1;
   }
 
   setPauseAtSpots(enabled) {
     this.trace.pauseAtSpots = Boolean(enabled);
   }
 
-  startTrace({ speed = 1, pauseAtSpots = true } = {}) {
+  setVehicleIconProfile(profile) {
+    const next = normalizeVehicleIconProfile(profile, this.vehicleType);
+    this.vehicleIconProfile = next;
+    if (this.vehicleMarker && this.trace.isPlaying) {
+      const el = this.vehicleMarker.getElement?.();
+      if (el) {
+        this.trace.vehicleSvgUid += 1;
+        el.innerHTML = '';
+        const rotator = buildVehicleMiniatureSvgNode(next, this.themeColor, `v-${this.trace.vehicleSvgUid}`);
+        el.appendChild(rotator);
+        this.trace.vehicleRotatorEl = rotator;
+        this._syncVehicleMarkerRotation();
+      }
+    }
+  }
+
+  _syncVehicleMarkerRotation() {
+    const rotator = this.trace.vehicleRotatorEl;
+    if (!rotator || !this.map) return;
+    const mapBearing = this.map.getBearing?.() || 0;
+    const screenAngle = wrapAngleDeg(this.trace.smoothVehicleHeadingDeg - mapBearing);
+    rotator.style.transform = `rotate(${screenAngle.toFixed(1)}deg)`;
+  }
+
+  _getTraceAccentColor() {
+    // 走行済みルート線をくっきり強調するアクセント色（視認性の高いブルー/テーマ色）
+    const hex = sanitizeHexColor(this.themeColor, '#2563eb');
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    if (lum < 0.22 || lum > 0.84) return '#2563eb';
+    return hex;
+  }
+
+  startTrace({ speed = 1, pauseAtSpots = true, followCamera = null, iconProfile = null } = {}) {
     if (!this.map || !this.maplibregl) return false;
     const { lineCoords } = this._getRouteGeometryAndStyle();
     if (lineCoords.length < 2) return false;
 
-    this.stopDroneOrbit({ resetPitch: false, silent: false });
     this.stopTrace({ silent: true });
     const metrics = buildTracePathMetrics(lineCoords);
-    if (metrics.totalDist <= 0) return false;
+    if (metrics.totalDistM <= 0) return false;
+
+    if (iconProfile) {
+      this.vehicleIconProfile = normalizeVehicleIconProfile(iconProfile, this.vehicleType);
+    }
+    if (followCamera !== null) {
+      this.follow.enabled = Boolean(this.interactive && followCamera);
+    }
 
     const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
     const spotMilestones = waypoints
@@ -1549,55 +1835,110 @@ export class TripRouteMapController {
       }))
       .sort((a, b) => a.progress - b.progress);
 
+    const totalKm = metrics.totalDistM / 1000;
+    // 1x で全体約 45〜56 秒（超短距離でも最低 28 秒）かけて実距離比例でゆっくり滑らかに再生
+    const baseDurationSec = Math.max(28, Math.min(58, 42 + Math.log10(Math.max(1, totalKm)) * 8.5));
+
     this.trace.isPlaying = true;
     this.trace.isPaused = false;
     this.trace.progress = 0;
-    this.trace.speed = [1, 2, 4].includes(Number(speed)) ? Number(speed) : 1;
+    this.trace.speed = [0.5, 1, 2].includes(Number(speed)) ? Number(speed) : 1;
     this.trace.pauseAtSpots = Boolean(pauseAtSpots);
     this.trace.lastFrameTs = performance.now();
     this.trace.holdUntilTs = 0;
     this.trace.triggeredSpotIds = new Set();
     this.trace.metrics = metrics;
     this.trace.spotMilestones = spotMilestones;
+    this.trace.baseDurationSec = baseDurationSec;
 
-    // 再生中は元のベース線を薄くする
+    const initialSample = sampleTraceAtProgress(metrics, 0);
+    this.trace.vehicleHeadingDeg = initialSample.headingDeg;
+    this.trace.smoothVehicleHeadingDeg = initialSample.headingDeg;
+    this.trace.lastPoint = initialSample.point;
+
+    // 未走行のベース線は控えめなグレーにし、走行済みルート線をアクセントカラーで強調
     if (this.map.getLayer('motolog-route-solid')) {
-      this.map.setPaintProperty('motolog-route-solid', 'line-opacity', 0.25);
+      this.map.setPaintProperty('motolog-route-solid', 'line-color', '#94a3b8');
+      this.map.setPaintProperty('motolog-route-solid', 'line-opacity', 0.48);
     }
     if (this.map.getLayer('motolog-route-dashed')) {
-      this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', 0.25);
+      this.map.setPaintProperty('motolog-route-dashed', 'line-color', '#94a3b8');
+      this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', 0.48);
     }
     if (this.map.getLayer('motolog-route-casing')) {
-      this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.35);
+      this.map.setPaintProperty('motolog-route-casing', 'line-opacity', 0.28);
     }
-    for (const m of this.markers) {
-      try {
-        m.setDraggable(false);
-      } catch {
-        // ignore
-      }
+    if (this.map.getLayer('motolog-route-trace-main')) {
+      this.map.setPaintProperty('motolog-route-trace-main', 'line-color', this._getTraceAccentColor());
+      this.map.setPaintProperty('motolog-route-trace-main', 'line-width', 5.5);
     }
     if (this.activePopup) {
       this.activePopup.remove();
       this.activePopup = null;
     }
 
-    // バイク / 車マーカーを作成
+    // 立体感のある疑似 3D 車両ミニチュアマーカーを作成
+    this.trace.vehicleSvgUid += 1;
     const vEl = document.createElement('div');
     vEl.className = 'trip-map-vehicle-marker';
-    vEl.style.setProperty('--map-pin-color', this.themeColor);
-    vEl.textContent = this.vehicleType === 'car' ? '🚗' : '🏍️';
-    this.vehicleMarker = new this.maplibregl.Marker({ element: vEl, anchor: 'center' })
+    const rotator = buildVehicleMiniatureSvgNode(
+      this.vehicleIconProfile,
+      this.themeColor,
+      `v-${this.trace.vehicleSvgUid}`
+    );
+    vEl.appendChild(rotator);
+    this.trace.vehicleRotatorEl = rotator;
+
+    this.vehicleMarker = new this.maplibregl.Marker({
+      element: vEl,
+      anchor: 'center',
+      pitchAlignment: 'viewport',
+      rotationAlignment: 'viewport',
+    })
       .setLngLat(metrics.coords[0])
       .addTo(this.map);
 
-    this.fitToRoute();
+    if (this.follow.enabled) {
+      this._beginFollowCameraIntro();
+    }
+
     this.callbacks.onPlaybackStateChange?.({
       isPlaying: true,
       isPaused: false,
       progress: 0,
+      traveledKm: 0,
+      totalKm,
     });
-    this._applyTraceFrame(0);
+    this._applyTraceFrame(0, 0);
+    this._scheduleNextFrame();
+    return true;
+  }
+
+  restartTrace() {
+    if (!this.trace.isPlaying) return false;
+    this.trace.progress = 0;
+    this.trace.isPaused = false;
+    this.trace.holdUntilTs = 0;
+    this.trace.lastFrameTs = performance.now();
+    this.trace.triggeredSpotIds.clear();
+    const initialSample = sampleTraceAtProgress(this.trace.metrics, 0);
+    this.trace.vehicleHeadingDeg = initialSample.headingDeg;
+    this.trace.smoothVehicleHeadingDeg = initialSample.headingDeg;
+    this.trace.lastPoint = initialSample.point;
+    this.callbacks.onSpotPopup?.(null);
+    this._applyTraceFrame(0, 0);
+    if (this.follow.enabled) {
+      this._beginFollowCameraIntro();
+    }
+    const totalKm = (this.trace.metrics.totalDistM || 0) / 1000;
+    this.callbacks.onPlaybackStateChange?.({
+      isPlaying: true,
+      isPaused: false,
+      progress: 0,
+      traveledKm: 0,
+      totalKm,
+    });
+    this.callbacks.onTraceProgress?.({ progress: 0, traveledKm: 0, totalKm });
     this._scheduleNextFrame();
     return true;
   }
@@ -1607,10 +1948,13 @@ export class TripRouteMapController {
     this.trace.isPaused = !this.trace.isPaused;
     this.trace.lastFrameTs = performance.now();
     this.trace.holdUntilTs = 0;
+    const totalKm = (this.trace.metrics.totalDistM || 0) / 1000;
     this.callbacks.onPlaybackStateChange?.({
       isPlaying: true,
       isPaused: this.trace.isPaused,
       progress: this.trace.progress,
+      traveledKm: totalKm * this.trace.progress,
+      totalKm,
     });
     if (!this.trace.isPaused) {
       this._scheduleNextFrame();
@@ -1625,8 +1969,22 @@ export class TripRouteMapController {
     this.trace.triggeredSpotIds = new Set(
       this.trace.spotMilestones.filter((m) => m.progress < p).map((m) => m.wp.id)
     );
-    this._applyTraceFrame(p);
-    this.callbacks.onTraceProgress?.(p);
+    const sampled = sampleTraceAtProgress(this.trace.metrics, p);
+    this.trace.vehicleHeadingDeg = sampled.headingDeg;
+    this.trace.smoothVehicleHeadingDeg = sampled.headingDeg;
+    this._applyTraceFrame(p, 0);
+    if (this.follow.enabled && sampled.point && this.map) {
+      this.follow.smoothCenter = [...sampled.point];
+      this._runProgrammaticCamera(() => {
+        this.map.jumpTo({ center: sampled.point });
+      });
+    }
+    const totalKm = (this.trace.metrics.totalDistM || 0) / 1000;
+    this.callbacks.onTraceProgress?.({
+      progress: p,
+      traveledKm: totalKm * p,
+      totalKm,
+    });
   }
 
   stopTrace({ silent = false } = {}) {
@@ -1634,12 +1992,21 @@ export class TripRouteMapController {
       cancelAnimationFrame(this.trace.rafId);
       this.trace.rafId = null;
     }
+    if (this.follow.introTimer) {
+      clearTimeout(this.follow.introTimer);
+      this.follow.introTimer = null;
+    }
+    this.follow.isIntroEasing = false;
+    this.follow.smoothCenter = null;
+
     const wasPlaying = this.trace.isPlaying;
     this.trace.isPlaying = false;
     this.trace.isPaused = false;
     this.trace.progress = 0;
     this.trace.holdUntilTs = 0;
     this.trace.triggeredSpotIds.clear();
+    this.trace.vehicleRotatorEl = null;
+    this.trace.lastPoint = null;
 
     if (this.vehicleMarker) {
       try {
@@ -1660,9 +2027,11 @@ export class TripRouteMapController {
         });
       }
       if (this.map.getLayer('motolog-route-solid')) {
+        this.map.setPaintProperty('motolog-route-solid', 'line-color', this.themeColor);
         this.map.setPaintProperty('motolog-route-solid', 'line-opacity', 0.96);
       }
       if (this.map.getLayer('motolog-route-dashed')) {
+        this.map.setPaintProperty('motolog-route-dashed', 'line-color', this.themeColor);
         this.map.setPaintProperty('motolog-route-dashed', 'line-opacity', 0.94);
       }
       if (this.map.getLayer('motolog-route-casing')) {
@@ -1676,14 +2045,30 @@ export class TripRouteMapController {
         isPlaying: false,
         isPaused: false,
         progress: 0,
+        traveledKm: 0,
+        totalKm: (this.trace.metrics.totalDistM || 0) / 1000,
       });
     }
   }
 
-  _applyTraceFrame(progress) {
+  _applyTraceFrame(progress, dtSec = 0) {
     const sampled = sampleTraceAtProgress(this.trace.metrics, progress);
+    this.trace.lastPoint = sampled.point;
+    this.trace.vehicleHeadingDeg = sampled.headingDeg;
+
+    if (dtSec > 0) {
+      const diff = wrapAngleDeg(sampled.headingDeg - this.trace.smoothVehicleHeadingDeg);
+      const alpha = 1 - Math.exp(-8.5 * dtSec);
+      this.trace.smoothVehicleHeadingDeg = wrapAngleDeg(
+        this.trace.smoothVehicleHeadingDeg + diff * alpha
+      );
+    } else {
+      this.trace.smoothVehicleHeadingDeg = sampled.headingDeg;
+    }
+
     if (this.vehicleMarker && sampled.point) {
       this.vehicleMarker.setLngLat(sampled.point);
+      this._syncVehicleMarkerRotation();
     }
     if (this.map && this.styleLoaded) {
       const traceSrc = this.map.getSource('motolog-route-trace');
@@ -1698,11 +2083,21 @@ export class TripRouteMapController {
         });
       }
     }
+
+    if (dtSec > 0 && this.follow.enabled) {
+      this._updateFollowCamera(dtSec, sampled.point, sampled.lookAheadBearingDeg);
+    }
+    return sampled;
   }
 
   _scheduleNextFrame() {
     if (!this.trace.isPlaying || this.trace.isPaused) return;
+    if (this.trace.rafId != null) {
+      cancelAnimationFrame(this.trace.rafId);
+      this.trace.rafId = null;
+    }
     this.trace.rafId = requestAnimationFrame((now) => {
+      this.trace.rafId = null;
       if (!this.trace.isPlaying || this.trace.isPaused) return;
       const dtSec = Math.min(0.1, Math.max(0, (now - this.trace.lastFrameTs) / 1000));
       this.trace.lastFrameTs = now;
@@ -1716,12 +2111,20 @@ export class TripRouteMapController {
         this.callbacks.onSpotPopup?.(null);
       }
 
-      // 1x で約 10 秒かけて全ルートをトレース
-      const baseDurationSec = 10;
-      const nextProgress = Math.min(1, this.trace.progress + (dtSec * this.trace.speed) / baseDurationSec);
+      const baseDurationSec = this.trace.baseDurationSec || 50;
+      const nextProgress = Math.min(
+        1,
+        this.trace.progress + (dtSec * this.trace.speed) / baseDurationSec
+      );
       this.trace.progress = nextProgress;
-      this._applyTraceFrame(nextProgress);
-      this.callbacks.onTraceProgress?.(nextProgress);
+      const sampled = this._applyTraceFrame(nextProgress, dtSec);
+      const totalKm = (sampled.totalDistM || 0) / 1000;
+      const traveledKm = (sampled.traveledM || 0) / 1000;
+      this.callbacks.onTraceProgress?.({
+        progress: nextProgress,
+        traveledKm,
+        totalKm,
+      });
 
       // スポット通過チェック
       for (const ms of this.trace.spotMilestones) {
@@ -1744,6 +2147,8 @@ export class TripRouteMapController {
           isPlaying: true,
           isPaused: true,
           progress: 1,
+          traveledKm: totalKm,
+          totalKm,
         });
         return;
       }
@@ -1753,11 +2158,7 @@ export class TripRouteMapController {
   }
 
   destroy() {
-    this.stopDroneOrbit({ resetPitch: false, silent: true });
-    if (typeof this.drone.cleanupInputListeners === 'function') {
-      this.drone.cleanupInputListeners();
-      this.drone.cleanupInputListeners = null;
-    }
+    this.setFollowCameraEnabled(false, { silent: true });
     this.stopTrace({ silent: true });
     this.closePopup({ silent: true });
     this._clearMarkers();

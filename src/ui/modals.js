@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=116';
+} from '../utils/bikeKnowledge.js?v=117';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=116';
+} from '../utils/fuelCalculator.js?v=117';
 import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=116';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=117';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=116';
+} from '../utils/mapsRouteUtils.js?v=117';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
