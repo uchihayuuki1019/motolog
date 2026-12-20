@@ -1,12 +1,12 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=113';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=113';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=114';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=114';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=113';
-import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=113';
+} from './services/offlineStore.js?v=114';
+import { MotoRepository, loadCachedSettings, normalizeAndValidateUsername } from './services/repository.js?v=114';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -14,11 +14,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=113';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=113';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=113';
-import { ModalManager } from './ui/modals.js?v=113';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=113';
+} from './services/supabaseClient.js?v=114';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=114';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=114';
+import { ModalManager } from './ui/modals.js?v=114';
+import { OPENFREEMAP_STYLES, TripRouteMapController, isLikelyOutsideJapan } from './ui/tripMap.js?v=114';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -37,7 +37,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=113';
+} from './utils/bikeKnowledge.js?v=114';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -58,7 +58,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=113';
+} from './utils/currency.js?v=114';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -83,10 +83,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=113';
-import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=113';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=113';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=113';
+} from './utils/fuelCalculator.js?v=114';
+import { compressImageFile, extractPhotoDateFromFile } from './utils/imageCompressor.js?v=114';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=114';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=114';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -94,7 +94,25 @@ const SYNC_DONE_TOAST_KEY = 'motolog_sync_done_toast_v1';
 const VEHICLE_PILL_STYLE_KEY = 'motolog_vehicle_pill_style_v1';
 const GARAGE_DEFAULT_TAB_KEY = 'motolog_garage_default_tab_v1';
 const TRIP_MAP_SHOW_NUMBERS_KEY = 'motolog_trip_map_show_numbers_v1';
+const TRIP_MAP_MARKER_MODE_KEY = 'motolog_trip_map_marker_mode_v1';
+const TRIP_MAP_TERRAIN_KEY = 'motolog_trip_map_terrain_v1';
 const PENDING_FRIEND_LOOKUP_KEY = 'motolog_pending_friend_lookup_v1';
+
+function loadTripMapMarkerMode() {
+  try {
+    return localStorage.getItem(TRIP_MAP_MARKER_MODE_KEY) === 'pin' ? 'pin' : 'photo';
+  } catch {
+    return 'photo';
+  }
+}
+
+function loadTripMapTerrainEnabled() {
+  try {
+    return localStorage.getItem(TRIP_MAP_TERRAIN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 // ?friend=username 招待リンクを初期起動時に記憶し、URL からクリーンアップ（認証後へ自動引き継ぎ）
 (function captureInitialFriendLinkParam() {
@@ -239,6 +257,9 @@ const state = {
   tripMapComputingRoute: false,
   tripMapFullscreenOpen: false,
   tripMapShowNumbers: loadTripMapShowNumbers(),
+  tripMapMarkerMode: loadTripMapMarkerMode(), // 'photo' | 'pin'
+  tripMapTerrainEnabled: loadTripMapTerrainEnabled(),
+  tripMapDroneActive: false,
   tripMapInsertViaContext: null, // { insertAt, prevWp, nextWp } | null
   tripMapAutoStartTrace: false,
   tripCostSubTab: 'summary', // 'summary' | 'records' | 'split'
@@ -6420,6 +6441,9 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
   const isEditMode = !isPlaying && Boolean(state.tripMapEditMode);
   const isFullscreenOpen = Boolean(state.tripMapFullscreenOpen);
   const showMapNumbers = state.tripMapShowNumbers !== false;
+  const markerMode = state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo';
+  const terrainEnabled = Boolean(state.tripMapTerrainEnabled);
+  const droneActive = Boolean(state.tripMapDroneActive);
   const tapMode = state.tripMapTapMode;
   const assignPhoto = state.tripMapAssignPhoto;
   const insertViaCtx = state.tripMapInsertViaContext;
@@ -6722,12 +6746,23 @@ function buildTripMapTabHtml(trip, bike, stats, albumPhotos = []) {
               ${stylePillsHtml}
             </div>
             <div class="trip-map-fs-header-actions">
-              <button type="button" class="trip-map-num-toggle-btn ${showMapNumbers ? 'is-active' : ''}" data-trip-map-toggle-numbers aria-pressed="${showMapNumbers ? 'true' : 'false'}" title="ルート地点の番号表示を切替">
-                ${showMapNumbers ? '番号 ON' : '番号 OFF'}
-              </button>
               <button type="button" class="trip-map-fit-btn" data-trip-map-fs-fit ${waypoints.length === 0 ? 'disabled' : ''}>全体表示</button>
               <button type="button" class="trip-map-fs-close-btn" data-trip-map-close-fullscreen aria-label="閉じる">✕ 閉じる</button>
             </div>
+          </div>
+          <div class="trip-map-fs-controls-bar" role="toolbar" aria-label="拡大マップ表示オプション">
+            <button type="button" class="trip-map-ctrl-chip ${markerMode === 'pin' ? 'is-active' : ''}" data-trip-map-toggle-marker-mode aria-pressed="${markerMode === 'pin' ? 'true' : 'false'}" title="写真サムネイルと赤ピン表示を切替">
+              ${markerMode === 'pin' ? '📍 ピン' : '🖼️ 写真'}
+            </button>
+            <button type="button" class="trip-map-ctrl-chip ${showMapNumbers ? 'is-active' : ''}" data-trip-map-toggle-numbers aria-pressed="${showMapNumbers ? 'true' : 'false'}" title="ルート地点の番号表示を切替">
+              ${showMapNumbers ? '番号 ON' : '番号 OFF'}
+            </button>
+            <button type="button" class="trip-map-ctrl-chip ${droneActive ? 'is-active' : ''}" data-trip-map-toggle-drone aria-pressed="${droneActive ? 'true' : 'false'}" title="上空3Dドローン旋回を切替">
+              ${droneActive ? '⏹ 旋回停止' : '🛸 ドローン'}
+            </button>
+            <button type="button" class="trip-map-ctrl-chip ${terrainEnabled ? 'is-active' : ''}" data-trip-map-toggle-terrain aria-pressed="${terrainEnabled ? 'true' : 'false'}" title="3D立体地形を切替">
+              ${terrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D地形'}
+            </button>
           </div>
         `
             : ''
@@ -6959,6 +6994,8 @@ async function mountActiveTripRouteMap(container) {
     resolvePhotoUrl: (photoId) => getResolvedPhotoUrl(photoId),
     tapMode: null,
     interactive: false,
+    markerDisplayMode: state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo',
+    terrainEnabled: false,
     callbacks: {
       onOpenPhoto: (targetWp, startIdx = 0) => openTripMapSpotPhotoLightbox(trip.id, targetWp, startIdx),
       onWaypointSelect: (wpId) => {
@@ -7015,7 +7052,18 @@ async function mountFullscreenTripRouteMap(container) {
     tapMode: state.tripMapTapMode,
     interactive: true,
     focusPoints,
+    markerDisplayMode: state.tripMapMarkerMode === 'pin' ? 'pin' : 'photo',
+    terrainEnabled: Boolean(state.tripMapTerrainEnabled),
     callbacks: {
+      onDroneStateChange: (active) => {
+        state.tripMapDroneActive = Boolean(active);
+        const btn = appRoot.querySelector('[data-trip-map-toggle-drone]');
+        if (btn) {
+          btn.classList.toggle('is-active', state.tripMapDroneActive);
+          btn.setAttribute('aria-pressed', state.tripMapDroneActive ? 'true' : 'false');
+          btn.textContent = state.tripMapDroneActive ? '⏹ 旋回停止' : '🛸 ドローン';
+        }
+      },
       onAssignPhotoToMarker: async (targetWp) => {
         if (state.tripMapTapMode !== 'assign-photo' || !state.tripMapAssignPhoto || !targetWp) return;
         const targetPhoto = state.tripMapAssignPhoto;
@@ -8950,6 +8998,7 @@ function bindMainEvents() {
         state.tripMapFocusedWaypointId = null;
         state.tripMapEditMode = false;
         state.tripMapFullscreenOpen = false;
+        state.tripMapDroneActive = false;
         state.tripMapAutoStartTrace = false;
       }
       state.activeTripDetailTab = next;
@@ -8973,6 +9022,9 @@ function bindMainEvents() {
       if (state.tripMapFullscreenOpen) {
         tripMapModalController.setMapStyle(styleId);
       }
+      if (styleId === 'satellite' && isLikelyOutsideJapan(cur.waypoints)) {
+        showToast('航空写真（国土地理院）は日本国内限定のため、海外エリアは表示されません', 'info');
+      }
       render();
     });
   });
@@ -8987,7 +9039,9 @@ function bindMainEvents() {
     render();
   });
   appRoot.querySelector('[data-trip-map-close-fullscreen]')?.addEventListener('click', () => {
+    tripMapModalController.stopDroneOrbit({ resetPitch: false, silent: true });
     tripMapModalController.stopTrace({ silent: true });
+    state.tripMapDroneActive = false;
     state.tripMapTracePlaying = false;
     state.tripMapTracePaused = false;
     state.tripMapTraceProgress = 0;
@@ -9000,6 +9054,73 @@ function bindMainEvents() {
   });
   appRoot.querySelector('[data-trip-map-fs-fit]')?.addEventListener('click', () => {
     tripMapModalController.fitToRoute();
+  });
+  appRoot.querySelector('[data-trip-map-toggle-marker-mode]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    state.tripMapMarkerMode = state.tripMapMarkerMode === 'pin' ? 'photo' : 'pin';
+    try {
+      localStorage.setItem(TRIP_MAP_MARKER_MODE_KEY, state.tripMapMarkerMode);
+    } catch {
+      // ignore
+    }
+    tripMapModalController.setMarkerDisplayMode(state.tripMapMarkerMode);
+    tripMapController.setMarkerDisplayMode(state.tripMapMarkerMode);
+    if (btn) {
+      const isPin = state.tripMapMarkerMode === 'pin';
+      btn.classList.toggle('is-active', isPin);
+      btn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
+      btn.textContent = isPin ? '📍 ピン' : '🖼️ 写真';
+    }
+  });
+  const stopDroneByManualInteraction = () => {
+    if (!state.tripMapDroneActive) return;
+    tripMapModalController.stopDroneOrbit({ resetPitch: false, silent: true });
+    state.tripMapDroneActive = false;
+    const droneBtn = appRoot.querySelector('[data-trip-map-toggle-drone]');
+    if (droneBtn) {
+      droneBtn.classList.remove('is-active');
+      droneBtn.setAttribute('aria-pressed', 'false');
+      droneBtn.textContent = '🛸 ドローン';
+    }
+  };
+  const fsStageEl = appRoot.querySelector('.trip-map-fs-stage');
+  if (fsStageEl) {
+    ['pointerdown', 'mousedown', 'touchstart', 'wheel'].forEach((evName) => {
+      fsStageEl.addEventListener(evName, stopDroneByManualInteraction, {
+        passive: true,
+        capture: true,
+      });
+    });
+  }
+  appRoot.querySelector('[data-trip-map-toggle-drone]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    if (state.tripMapDroneActive) {
+      tripMapModalController.stopDroneOrbit({ resetPitch: true, silent: true });
+      state.tripMapDroneActive = false;
+    } else {
+      const started = tripMapModalController.startDroneOrbit();
+      state.tripMapDroneActive = Boolean(started);
+    }
+    if (btn) {
+      btn.classList.toggle('is-active', state.tripMapDroneActive);
+      btn.setAttribute('aria-pressed', state.tripMapDroneActive ? 'true' : 'false');
+      btn.textContent = state.tripMapDroneActive ? '⏹ 旋回停止' : '🛸 ドローン';
+    }
+  });
+  appRoot.querySelector('[data-trip-map-toggle-terrain]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    state.tripMapTerrainEnabled = !state.tripMapTerrainEnabled;
+    try {
+      localStorage.setItem(TRIP_MAP_TERRAIN_KEY, state.tripMapTerrainEnabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    tripMapModalController.setTerrainEnabled(state.tripMapTerrainEnabled);
+    if (btn) {
+      btn.classList.toggle('is-active', state.tripMapTerrainEnabled);
+      btn.setAttribute('aria-pressed', state.tripMapTerrainEnabled ? 'true' : 'false');
+      btn.textContent = state.tripMapTerrainEnabled ? '⛰️ 3D ON' : '⛰️ 3D地形';
+    }
   });
   appRoot.querySelector('[data-trip-map-toggle-numbers]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;

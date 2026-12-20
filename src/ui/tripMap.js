@@ -54,7 +54,92 @@ export const OPENFREEMAP_STYLES = {
     baseUrl: 'https://tiles.openfreemap.org/styles/positron',
     customTheme: 'monochrome',
   },
+  satellite: {
+    id: 'satellite',
+    label: '航空写真',
+    baseUrl: 'https://tiles.openfreemap.org/styles/positron',
+    customTheme: 'satellite',
+  },
 };
+
+// 将来的にドメイン認証済みの Stadia Alidade Satellite 等へ差し替えやすいよう衛星タイル設定を集約
+export const SATELLITE_TILE_CONFIG = {
+  sourceId: 'motolog-gsi-satellite',
+  layerId: 'motolog-gsi-satellite-layer',
+  tiles: ['https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg'],
+  tileSize: 256,
+  minzoom: 2,
+  maxzoom: 18,
+  attribution:
+    '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル（国土地理院）</a>',
+};
+
+// 3D立体地形用 DEM 設定（無料 Terrarium 形式標高タイル・APIキー不要）
+export const TERRAIN_DEM_CONFIG = {
+  sourceId: 'motolog-terrain-dem',
+  tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+  encoding: 'terrarium',
+  tileSize: 256,
+  maxzoom: 15,
+  exaggeration: 1.5,
+  attribution: 'Mapzen / AWS Open Data Terrain',
+};
+
+function buildSatelliteRasterSource() {
+  return {
+    type: 'raster',
+    tiles: [...SATELLITE_TILE_CONFIG.tiles],
+    tileSize: SATELLITE_TILE_CONFIG.tileSize,
+    minzoom: SATELLITE_TILE_CONFIG.minzoom,
+    maxzoom: SATELLITE_TILE_CONFIG.maxzoom,
+    attribution: SATELLITE_TILE_CONFIG.attribution,
+  };
+}
+
+function buildSatelliteFallbackOnlyStyle() {
+  return {
+    version: 8,
+    name: 'MotoLog Satellite Fallback',
+    sources: {
+      [SATELLITE_TILE_CONFIG.sourceId]: buildSatelliteRasterSource(),
+    },
+    layers: [
+      {
+        id: 'motolog-sat-bg',
+        type: 'background',
+        paint: { 'background-color': '#0f172a' },
+      },
+      {
+        id: SATELLITE_TILE_CONFIG.layerId,
+        type: 'raster',
+        source: SATELLITE_TILE_CONFIG.sourceId,
+        paint: { 'raster-opacity': 1 },
+      },
+    ],
+  };
+}
+
+/**
+ * 座標群が国土地理院タイル対象（日本国内）の外にある可能性が高いかを簡易判定する
+ * 例: 台湾（北緯21〜25.5, 東経119.5〜122.1）など
+ */
+export function isLikelyOutsideJapan(waypoints = []) {
+  if (!Array.isArray(waypoints) || waypoints.length === 0) return false;
+  let validCount = 0;
+  let outsideCount = 0;
+  for (const w of waypoints) {
+    const lat = Number(w?.lat);
+    const lng = Number(w?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    validCount += 1;
+    const inJapanBox = lat >= 24.0 && lat <= 46.0 && lng >= 122.8 && lng <= 154.0;
+    const inTaiwanBox = lat >= 21.5 && lat <= 25.5 && lng >= 119.3 && lng <= 122.3;
+    if (!inJapanBox || inTaiwanBox) {
+      outsideCount += 1;
+    }
+  }
+  return validCount > 0 && outsideCount === validCount;
+}
 
 const customStyleJsonCache = new Map();
 let basePositronJsonPromise = null;
@@ -259,6 +344,69 @@ async function resolveStyleSpec(styleId) {
   if (customStyleJsonCache.has(meta.id)) {
     return JSON.parse(JSON.stringify(customStyleJsonCache.get(meta.id)));
   }
+
+  // 航空写真（国土地理院シームレス空中写真＋OpenFreeMap 透過ラベル/境界オーバーレイ）
+  if (meta.customTheme === 'satellite') {
+    try {
+      if (!basePositronJsonPromise) {
+        basePositronJsonPromise = fetch(meta.baseUrl).then((res) => {
+          if (!res.ok) throw new Error(`Style fetch failed: ${res.status}`);
+          return res.json();
+        });
+      }
+      const baseJson = await basePositronJsonPromise;
+      const cloned = JSON.parse(JSON.stringify(baseJson));
+      const overlayLayers = [];
+      if (Array.isArray(cloned.layers)) {
+        for (const layer of cloned.layers) {
+          if (!layer || !layer.type) continue;
+          const id = String(layer.id || '').toLowerCase();
+          const srcLayer = String(layer['source-layer'] || '').toLowerCase();
+          // 背景塗りつぶし・面ポリゴンはすべて除外し、地名/主要道路ラベルと行政境界線のみ透過重ね
+          if (layer.type === 'symbol') {
+            const nextLayer = JSON.parse(JSON.stringify(layer));
+            nextLayer.paint = nextLayer.paint || {};
+            nextLayer.paint['text-color'] = '#ffffff';
+            nextLayer.paint['text-halo-color'] = 'rgba(15, 23, 42, 0.9)';
+            nextLayer.paint['text-halo-width'] = 1.6;
+            overlayLayers.push(nextLayer);
+          } else if (
+            layer.type === 'line' &&
+            (srcLayer.includes('boundary') || id.includes('boundary') || id.includes('border'))
+          ) {
+            const nextLayer = JSON.parse(JSON.stringify(layer));
+            nextLayer.paint = nextLayer.paint || {};
+            nextLayer.paint['line-color'] = 'rgba(255, 255, 255, 0.55)';
+            overlayLayers.push(nextLayer);
+          }
+        }
+      }
+      cloned.sources = {
+        ...(cloned.sources || {}),
+        [SATELLITE_TILE_CONFIG.sourceId]: buildSatelliteRasterSource(),
+      };
+      cloned.layers = [
+        {
+          id: 'motolog-sat-bg',
+          type: 'background',
+          paint: { 'background-color': '#0f172a' },
+        },
+        {
+          id: SATELLITE_TILE_CONFIG.layerId,
+          type: 'raster',
+          source: SATELLITE_TILE_CONFIG.sourceId,
+          paint: { 'raster-opacity': 1 },
+        },
+        ...overlayLayers,
+      ];
+      customStyleJsonCache.set(meta.id, cloned);
+      return JSON.parse(JSON.stringify(cloned));
+    } catch (err) {
+      console.warn('[MotoLog TripMap] satellite label overlay failed, using GSI raster only:', err);
+      return buildSatelliteFallbackOnlyStyle();
+    }
+  }
+
   try {
     if (!basePositronJsonPromise) {
       basePositronJsonPromise = fetch(meta.baseUrl).then((res) => {
@@ -426,6 +574,40 @@ function findClosestProgressOnPath(metrics, lng, lat) {
   return cumDist[bestIdx] / totalDist;
 }
 
+/**
+ * 端末間でブレないカスタム SVG 赤い押しピン（📍風：光沢赤ヘッド＋細い銀針＋接地影）
+ */
+function buildRedPushpinSvgNode(uniqueKey) {
+  const safeKey = String(uniqueKey || '0').replace(/[^a-zA-Z0-9_-]/g, '');
+  const gradId = `ml-pin-head-${safeKey}`;
+  const needleId = `ml-pin-needle-${safeKey}`;
+  const wrap = document.createElement('span');
+  wrap.className = 'trip-map-pushpin-svg-wrap';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.innerHTML = `
+    <svg class="trip-map-pushpin-svg" viewBox="0 0 24 30" width="22" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="${gradId}" cx="34%" cy="28%" r="68%">
+          <stop offset="0%" stop-color="#ff8a8a" />
+          <stop offset="32%" stop-color="#ef4444" />
+          <stop offset="78%" stop-color="#dc2626" />
+          <stop offset="100%" stop-color="#991b1b" />
+        </radialGradient>
+        <linearGradient id="${needleId}" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#64748b" />
+          <stop offset="45%" stop-color="#f1f5f9" />
+          <stop offset="100%" stop-color="#475569" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="12" cy="28.3" rx="4.2" ry="1.5" fill="rgba(15, 23, 42, 0.36)" />
+      <path d="M10.7 13.8 L13.3 13.8 L12.45 27.6 Q12 28.4 11.55 27.6 Z" fill="url(#${needleId})" stroke="rgba(255,255,255,0.65)" stroke-width="0.55" />
+      <circle cx="12" cy="9" r="7.2" fill="url(#${gradId})" stroke="#ffffff" stroke-width="1.3" />
+      <ellipse cx="9.6" cy="6.4" rx="2.3" ry="1.45" transform="rotate(-24 9.6 6.4)" fill="rgba(255, 255, 255, 0.72)" />
+    </svg>
+  `;
+  return wrap;
+}
+
 export class TripRouteMapController {
   constructor() {
     this.map = null;
@@ -446,6 +628,15 @@ export class TripRouteMapController {
     this.tapMode = null; // null | 'spot' | 'via' | 'insert-via' | 'assign-photo'
     this.interactive = true;
     this.focusPoints = null;
+    this.markerDisplayMode = 'photo'; // 'photo' | 'pin'
+    this.terrainEnabled = false;
+    this.drone = {
+      isActive: false,
+      rafId: null,
+      lastTs: 0,
+      easeTimer: null,
+      cleanupInputListeners: null,
+    };
     this.styleLoaded = false;
     this.pendingDataRender = false;
     this.lastFittedSignature = '';
@@ -476,6 +667,8 @@ export class TripRouteMapController {
     tapMode = null,
     interactive = true,
     focusPoints = null,
+    markerDisplayMode = 'photo',
+    terrainEnabled = false,
     callbacks = {},
   }) {
     if (!container) return { ok: false, error: 'Map container missing' };
@@ -486,6 +679,8 @@ export class TripRouteMapController {
     this.tapMode = tapMode;
     this.routeData = routeData;
     this.focusPoints = Array.isArray(focusPoints) && focusPoints.length >= 2 ? focusPoints : null;
+    this.markerDisplayMode = markerDisplayMode === 'pin' ? 'pin' : 'photo';
+    this.terrainEnabled = Boolean(interactive && terrainEnabled);
     const nextInteractive = Boolean(interactive);
     const styleId = OPENFREEMAP_STYLES[routeData?.map_style] ? routeData.map_style : 'positron';
 
@@ -500,6 +695,7 @@ export class TripRouteMapController {
         this.setMapStyle(styleId);
       } else {
         this.updateRouteData(routeData, { fitBounds: !nextInteractive });
+        if (nextInteractive) this._applyTerrainState();
       }
       this.setTapMode(tapMode);
       return { ok: true };
@@ -536,17 +732,18 @@ export class TripRouteMapController {
         style: styleSpec,
         center: initialCenter,
         zoom: initialZoom,
+        maxPitch: nextInteractive ? 75 : 0,
         attributionControl: false,
         interactive: nextInteractive,
         dragPan: nextInteractive,
         scrollZoom: nextInteractive,
         boxZoom: nextInteractive,
-        dragRotate: false,
+        dragRotate: nextInteractive,
         touchZoomRotate: nextInteractive,
-        touchPitch: false,
+        touchPitch: nextInteractive,
         doubleClickZoom: nextInteractive,
         keyboard: nextInteractive,
-        pitchWithRotate: false,
+        pitchWithRotate: nextInteractive,
       });
     } catch (err) {
       return { ok: false, error: err?.message || 'WebGL 地図の初期化に失敗しました' };
@@ -579,6 +776,9 @@ export class TripRouteMapController {
       if (!this.interactive) this._applyStaticPanYTouchAction();
       this._collapseAttributionControl();
       this._renderRouteAndMarkers({ fitBounds: true });
+      if (this.interactive && this.terrainEnabled) {
+        this._applyTerrainState();
+      }
       if (this.focusPoints) {
         this.fitToPoints(this.focusPoints);
       }
@@ -592,7 +792,37 @@ export class TripRouteMapController {
         this.pendingDataRender = false;
         this._renderRouteAndMarkers({ fitBounds: !this.interactive });
       }
+      if (this.interactive && this.terrainEnabled) {
+        this._applyTerrainState();
+      }
     });
+
+    // ユーザーが手動で地図を操作したらドローン自動旋回を即停止（DOM入力＋MapLibreイベント両方）
+    if (nextInteractive) {
+      const stopOnUserInput = () => {
+        if (this.drone.isActive) {
+          this.stopDroneOrbit({ resetPitch: false, silent: false });
+        }
+      };
+      this.map.on('dragstart', stopOnUserInput);
+      this.map.on('rotatestart', stopOnUserInput);
+      this.map.on('pitchstart', stopOnUserInput);
+      this.map.on('wheel', stopOnUserInput);
+      this.map.on('touchstart', stopOnUserInput);
+      const domEvents = ['pointerdown', 'mousedown', 'touchstart', 'wheel'];
+      for (const evName of domEvents) {
+        container.addEventListener(evName, stopOnUserInput, { passive: true, capture: true });
+      }
+      this.drone.cleanupInputListeners = () => {
+        for (const evName of domEvents) {
+          try {
+            container.removeEventListener(evName, stopOnUserInput, { capture: true });
+          } catch {
+            // ignore
+          }
+        }
+      };
+    }
 
     this.map.on('click', (ev) => {
       if (!this.tapMode || this.trace.isPlaying) return;
@@ -661,6 +891,164 @@ export class TripRouteMapController {
     if (!this.map || this.currentStyleId !== nextId) return;
     this.map.setStyle(styleSpec);
     this._collapseAttributionControl();
+  }
+
+  setMarkerDisplayMode(mode) {
+    const next = mode === 'pin' ? 'pin' : 'photo';
+    if (this.markerDisplayMode === next) return;
+    this.markerDisplayMode = next;
+    if (this.map && this.styleLoaded) {
+      this._renderRouteAndMarkers({ fitBounds: false });
+    }
+  }
+
+  _applyTerrainState() {
+    if (!this.map || !this.interactive || !this.styleLoaded) return;
+    try {
+      if (this.terrainEnabled) {
+        if (!this.map.getSource(TERRAIN_DEM_CONFIG.sourceId)) {
+          this.map.addSource(TERRAIN_DEM_CONFIG.sourceId, {
+            type: 'raster-dem',
+            tiles: [...TERRAIN_DEM_CONFIG.tiles],
+            encoding: TERRAIN_DEM_CONFIG.encoding,
+            tileSize: TERRAIN_DEM_CONFIG.tileSize,
+            maxzoom: TERRAIN_DEM_CONFIG.maxzoom,
+            attribution: TERRAIN_DEM_CONFIG.attribution,
+          });
+        }
+        if (typeof this.map.setTerrain === 'function') {
+          this.map.setTerrain({
+            source: TERRAIN_DEM_CONFIG.sourceId,
+            exaggeration: TERRAIN_DEM_CONFIG.exaggeration,
+          });
+        }
+      } else if (typeof this.map.setTerrain === 'function') {
+        this.map.setTerrain(null);
+      }
+    } catch {
+      // 標高タイル非対応環境でもエラーを出さず2Dへフォールバック
+    }
+  }
+
+  setTerrainEnabled(enabled) {
+    this.terrainEnabled = Boolean(this.interactive && enabled);
+    if (!this.map || !this.interactive) return;
+    this._applyTerrainState();
+    try {
+      if (this.terrainEnabled && !this.drone.isActive && this.map.getPitch() < 15) {
+        this.map.easeTo({ pitch: 48, duration: 500 });
+      } else if (!this.terrainEnabled && !this.drone.isActive) {
+        this.map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  _getDroneTargetLngLat() {
+    const waypoints = Array.isArray(this.routeData?.waypoints) ? this.routeData.waypoints : [];
+    if (this.activePopupWaypointId) {
+      const focused = waypoints.find((w) => w.id === this.activePopupWaypointId);
+      if (focused) return { center: [focused.lng, focused.lat], isSingleSpot: true };
+    }
+    const { lineCoords } = this._getRouteGeometryAndStyle();
+    const pts = lineCoords.length >= 2 ? lineCoords : waypoints.map((w) => [w.lng, w.lat]);
+    if (pts.length === 0) {
+      const c = this.map?.getCenter?.();
+      return c ? { center: [c.lng, c.lat], isSingleSpot: false } : null;
+    }
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    for (const [lng, lat] of pts) {
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+    return {
+      center: [(minLng + maxLng) / 2, (minLat + maxLat) / 2],
+      isSingleSpot: pts.length === 1,
+    };
+  }
+
+  startDroneOrbit() {
+    if (!this.map || !this.interactive) return false;
+    this.stopDroneOrbit({ resetPitch: false, silent: true });
+    if (this.trace.isPlaying) {
+      this.stopTrace({ silent: true });
+    }
+    const target = this._getDroneTargetLngLat();
+    if (!target) return false;
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const degPerSec = reducedMotion ? 360 / 90 : 360 / 38; // 通常1周約38秒
+
+    this.drone.isActive = true;
+    this.callbacks.onDroneStateChange?.(true);
+
+    try {
+      this.map.easeTo({
+        center: target.center,
+        pitch: 58,
+        zoom: Math.max(this.map.getZoom(), target.isSingleSpot ? 14.2 : 12.2),
+        duration: reducedMotion ? 250 : 750,
+      });
+    } catch {
+      // ignore
+    }
+
+    const startLoop = () => {
+      if (!this.drone.isActive || !this.map) return;
+      this.drone.lastTs = performance.now();
+      const step = (now) => {
+        if (!this.drone.isActive || !this.map) return;
+        const dtSec = Math.min(0.1, Math.max(0, (now - this.drone.lastTs) / 1000));
+        this.drone.lastTs = now;
+        try {
+          const nextBearing = (this.map.getBearing() + degPerSec * dtSec) % 360;
+          this.map.setBearing(nextBearing);
+        } catch {
+          this.stopDroneOrbit({ resetPitch: false, silent: false });
+          return;
+        }
+        this.drone.rafId = requestAnimationFrame(step);
+      };
+      this.drone.rafId = requestAnimationFrame(step);
+    };
+
+    this.drone.easeTimer = setTimeout(startLoop, reducedMotion ? 260 : 760);
+    return true;
+  }
+
+  stopDroneOrbit({ resetPitch = false, silent = false } = {}) {
+    const wasActive = this.drone.isActive;
+    this.drone.isActive = false;
+    if (this.drone.easeTimer) {
+      clearTimeout(this.drone.easeTimer);
+      this.drone.easeTimer = null;
+    }
+    if (this.drone.rafId) {
+      cancelAnimationFrame(this.drone.rafId);
+      this.drone.rafId = null;
+    }
+    if (resetPitch && this.map && this.interactive) {
+      try {
+        this.map.easeTo({
+          pitch: this.terrainEnabled ? 48 : 0,
+          bearing: 0,
+          duration: 450,
+        });
+      } catch {
+        // ignore
+      }
+    }
+    if (!silent && wasActive) {
+      this.callbacks.onDroneStateChange?.(false);
+    }
   }
 
   updateRouteData(routeData, { fitBounds = false } = {}) {
@@ -930,11 +1318,13 @@ export class TripRouteMapController {
       const photoUrl = photos[0]?.url || '';
 
       const el = document.createElement('div');
+      const usePhotoMarker = !isVia && this.markerDisplayMode === 'photo' && Boolean(photoUrl);
+      const usePushpin = !isVia && !usePhotoMarker;
       el.className = isVia
         ? 'trip-map-marker is-via'
-        : photoUrl
+        : usePhotoMarker
           ? 'trip-map-marker is-photo'
-          : 'trip-map-marker is-spot';
+          : 'trip-map-marker is-pushpin';
       el.style.setProperty('--map-pin-color', this.themeColor);
       el.setAttribute('role', 'button');
       el.setAttribute('data-map-marker-wp-id', wp.id);
@@ -943,7 +1333,7 @@ export class TripRouteMapController {
         wp.label || (isVia ? '通過点' : `スポット ${numLabel}`)
       );
 
-      if (photoUrl) {
+      if (usePhotoMarker) {
         const img = document.createElement('img');
         img.src = photoUrl;
         img.alt = wp.label || `スポット ${numLabel}`;
@@ -959,18 +1349,22 @@ export class TripRouteMapController {
           countPill.textContent = `+${photos.length - 1}`;
           el.appendChild(countPill);
         }
-      } else if (!isVia) {
-        const numSpan = document.createElement('span');
-        numSpan.className = 'trip-map-marker-num';
-        numSpan.textContent = String(numLabel);
-        el.appendChild(numSpan);
+      } else if (usePushpin) {
+        el.appendChild(buildRedPushpinSvgNode(`${this.interactive ? 'fs' : 'in'}-${i}-${wp.id}`));
+        const badge = document.createElement('span');
+        badge.className = 'trip-map-marker-badge is-pushpin-badge';
+        badge.textContent = String(numLabel);
+        el.appendChild(badge);
       }
 
       // 地図上でのスポット誤移動を完全防止するため全マーカーを draggable: false 固定
+      // 赤ピンは anchor: 'bottom' で針先をルート線・正確な座標に接地させ、3D俯瞰時も画面に対し直立
       const marker = new this.maplibregl.Marker({
         element: el,
         draggable: false,
-        anchor: 'center',
+        anchor: usePushpin ? 'bottom' : 'center',
+        pitchAlignment: 'viewport',
+        rotationAlignment: 'viewport',
       })
         .setLngLat([wp.lng, wp.lat])
         .addTo(this.map);
@@ -1067,10 +1461,10 @@ export class TripRouteMapController {
     const isVia = wp.kind === 'via';
     const numLabel = explicitSpotSeq != null ? explicitSpotSeq : this._getSpotSeqForWaypoint(wp.id);
     const photos = !isVia ? this._getWaypointPhotoUrls(wp) : [];
-    const hasPhoto = Boolean(photos[0]?.url);
+    const hasPhoto = this.markerDisplayMode === 'photo' && Boolean(photos[0]?.url);
     const popupNode = this._buildSafePopupDom(wp, numLabel);
     const popup = new this.maplibregl.Popup({
-      offset: hasPhoto ? 24 : 14,
+      offset: hasPhoto ? 24 : 30,
       closeButton: true,
       maxWidth: '240px',
     })
@@ -1122,6 +1516,7 @@ export class TripRouteMapController {
     const { lineCoords } = this._getRouteGeometryAndStyle();
     if (lineCoords.length < 2) return false;
 
+    this.stopDroneOrbit({ resetPitch: false, silent: false });
     this.stopTrace({ silent: true });
     const metrics = buildTracePathMetrics(lineCoords);
     if (metrics.totalDist <= 0) return false;
@@ -1339,6 +1734,12 @@ export class TripRouteMapController {
   }
 
   destroy() {
+    this.stopDroneOrbit({ resetPitch: false, silent: true });
+    this.stopDroneOrbit({ resetPitch: false, silent: true });
+    if (typeof this.drone.cleanupInputListeners === 'function') {
+      this.drone.cleanupInputListeners();
+      this.drone.cleanupInputListeners = null;
+    }
     this.stopTrace({ silent: true });
     this.closePopup({ silent: true });
     this._clearMarkers();
