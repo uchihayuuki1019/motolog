@@ -12471,6 +12471,36 @@ input[type="number"] {
   color: #475569;
 }
 
+.fb-history-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+
+.fb-history-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fb-history-summary::-webkit-details-marker {
+  display: none;
+}
+
+.fb-history-details[open] > .fb-history-summary .care-details-chevron {
+  transform: rotate(90deg);
+}
+
+.fb-history-details-body {
+  margin-top: 10px;
+}
+
 .fb-history-section {
   margin-top: 14px;
   padding-top: 14px;

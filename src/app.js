@@ -1,11 +1,11 @@
-import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=123';
-import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=123';
+import { APP_CONFIG, isSupabaseConfigured } from '../config.js?v=124';
+import { fetchLatestExchangeRatesToJpy } from './services/exchangeRate.js?v=124';
 import {
   clearLastAuthUser,
   isLikelyNetworkError,
   loadLastAuthUser,
   saveLastAuthUser,
-} from './services/offlineStore.js?v=123';
+} from './services/offlineStore.js?v=124';
 import {
   MotoRepository,
   clearSignedUrlCache,
@@ -15,7 +15,7 @@ import {
   invalidateSignedUrlCache,
   loadCachedSettings,
   normalizeAndValidateUsername,
-} from './services/repository.js?v=123';
+} from './services/repository.js?v=124';
 import {
   getCurrentSession,
   getSupabaseClient,
@@ -23,11 +23,11 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
-} from './services/supabaseClient.js?v=123';
-import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=123';
-import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=123';
-import { ModalManager } from './ui/modals.js?v=123';
-import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=123';
+} from './services/supabaseClient.js?v=124';
+import { renderFuelChart, renderSummaryMonthlyChart } from './ui/chart.js?v=124';
+import { PhotoLightbox, bindLongPressPhotoPreview } from './ui/lightbox.js?v=124';
+import { ModalManager } from './ui/modals.js?v=124';
+import { OPENFREEMAP_STYLES, TripRouteMapController } from './ui/tripMap.js?v=124';
 import {
   SHOWCASE_PART_CATEGORIES,
   SHOWCASE_PART_CATEGORY_MAP,
@@ -46,7 +46,7 @@ import {
   isSignatureFeatureTag,
   normalizeShowcaseProfile,
   resolveBikeTheme,
-} from './utils/bikeKnowledge.js?v=123';
+} from './utils/bikeKnowledge.js?v=124';
 import {
   CURRENCIES,
   CURRENCY_ORDER,
@@ -67,7 +67,7 @@ import {
   normalizeCurrencyCode,
   normalizeExchangeRates,
   normalizeHomeCurrencies,
-} from './utils/currency.js?v=123';
+} from './utils/currency.js?v=124';
 import {
   TRIP_EXPENSE_CATEGORIES,
   TRIP_EXPENSE_CATEGORY_MAP,
@@ -92,10 +92,10 @@ import {
   normalizeTripExpenseType,
   normalizeTripRouteData,
   splitTripSpotsAndExpenses,
-} from './utils/fuelCalculator.js?v=123';
-import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=123';
-import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=123';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=123';
+} from './utils/fuelCalculator.js?v=124';
+import { compressImageFile, extractPhotoDateFromFile, formatBytes } from './utils/imageCompressor.js?v=124';
+import { invokeTripEdgeFunction } from './utils/mapsRouteUtils.js?v=124';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from './utils/photoDedupeUtils.js?v=124';
 
 const DEMO_MODE_SESSION_KEY = 'motolog_demo_mode_active';
 const SELECTED_BIKE_KEY = 'motolog_selected_bike_id';
@@ -327,6 +327,8 @@ const state = {
   settingsHomeCurrencyOpen: false,
   settingsRateOpen: false,
   settingsSharingOpen: false,
+  settingsFeedbackOpen: false,
+  settingsFeedbackHistoryOpen: false,
   settingsSubView: 'main', // 'main' | 'friends'
   lastContentNav: 'garage',
   authPolicyAgreed: false,
@@ -8758,63 +8760,72 @@ function buildSettingsViewHtml() {
       `;
 
   const feedbackCardHtml = `
-    <section class="card settings-group" id="settings-feedback-card">
-      <div>
-        <h3 class="settings-title">ご意見・不具合報告</h3>
+    <details class="card care-details-card" id="settings-feedback-details" ${state.settingsFeedbackOpen ? 'open' : ''}>
+      <summary class="care-details-summary">
+        <div class="care-details-summary-left">
+          <span class="care-details-chevron">▸</span>
+          <h3 class="care-card-title">ご意見・不具合報告</h3>
+        </div>
+        <span class="field-hint">${state.myFeedbackReports.length > 0 ? `履歴 ${state.myFeedbackReports.length}件` : '送信フォーム'}</span>
+      </summary>
+      <div class="care-details-content">
         <p class="settings-desc">バグ報告・欲しい機能・使いにくい点などをお気軽にお送りください。</p>
-      </div>
-      <form id="feedback-report-form" class="form-stack">
-        <div class="field">
-          <label>カテゴリ</label>
-          <div class="quick-chip-row" role="group" aria-label="フィードバックカテゴリ">
-            ${FEEDBACK_CAT_OPTIONS.map(
-              (c) => `
-              <button type="button" class="quick-chip ${state.feedbackDraftCategory === c.id ? 'is-active' : ''}" data-fb-cat="${c.id}">
-                ${escapeHtml(c.label)}
-              </button>
-            `
-            ).join('')}
+        <form id="feedback-report-form" class="form-stack">
+          <div class="field">
+            <label>カテゴリ</label>
+            <div class="quick-chip-row" role="group" aria-label="フィードバックカテゴリ">
+              ${FEEDBACK_CAT_OPTIONS.map(
+                (c) => `
+                <button type="button" class="quick-chip ${state.feedbackDraftCategory === c.id ? 'is-active' : ''}" data-fb-cat="${c.id}">
+                  ${escapeHtml(c.label)}
+                </button>
+              `
+              ).join('')}
+            </div>
           </div>
-        </div>
-        <div class="field">
-          <label for="feedback-message-input">内容（最大2000文字）</label>
-          <textarea id="feedback-message-input" rows="3" maxlength="2000" required placeholder="起きた状況やご要望をご記入ください...">${escapeHtml(state.feedbackDraftMessage || '')}</textarea>
-        </div>
-        <div class="field">
-          <label>スクリーンショット添付（任意・1枚）</label>
-          <div class="fb-attach-controls">
-            <button type="button" class="btn btn-secondary btn-xs" id="feedback-attach-pick-btn">🖼️ 画像を選ぶ</button>
+          <div class="field">
+            <label for="feedback-message-input">内容（最大2000文字）</label>
+            <textarea id="feedback-message-input" rows="3" maxlength="2000" required placeholder="起きた状況やご要望をご記入ください...">${escapeHtml(state.feedbackDraftMessage || '')}</textarea>
+          </div>
+          <div class="field">
+            <label>スクリーンショット添付（任意・1枚）</label>
+            <div class="fb-attach-controls">
+              <button type="button" class="btn btn-secondary btn-xs" id="feedback-attach-pick-btn">🖼️ 画像を選ぶ</button>
+              ${
+                state.feedbackDraftAttachment
+                  ? `<button type="button" class="btn btn-danger-ghost btn-xs" id="feedback-attach-clear-btn">添付を削除</button>`
+                  : ''
+              }
+              <input type="file" id="feedback-attach-input" accept="image/*" hidden />
+            </div>
             ${
-              state.feedbackDraftAttachment
-                ? `<button type="button" class="btn btn-danger-ghost btn-xs" id="feedback-attach-clear-btn">添付を削除</button>`
+              state.feedbackDraftAttachment?.dataUrl
+                ? `
+              <div class="fb-attach-draft-preview">
+                <img src="${escapeHtml(state.feedbackDraftAttachment.dataUrl)}" alt="添付プレビュー" />
+                <span>${state.feedbackDraftAttachment.width}×${state.feedbackDraftAttachment.height} (${formatBytes(state.feedbackDraftAttachment.compressedSize)})</span>
+              </div>
+            `
                 : ''
             }
-            <input type="file" id="feedback-attach-input" accept="image/*" hidden />
+            <span class="field-hint">送信時にアプリバージョン（${escapeHtml(APP_CONFIG.APP_VERSION || 'v124')}）・画面幅・ブラウザ種別・直近タブ名を自動添付します（GPS座標・メールアドレスは送信されません）。</span>
           </div>
-          ${
-            state.feedbackDraftAttachment?.dataUrl
-              ? `
-            <div class="fb-attach-draft-preview">
-              <img src="${escapeHtml(state.feedbackDraftAttachment.dataUrl)}" alt="添付プレビュー" />
-              <span>${state.feedbackDraftAttachment.width}×${state.feedbackDraftAttachment.height} (${formatBytes(state.feedbackDraftAttachment.compressedSize)})</span>
-            </div>
-          `
-              : ''
-          }
-          <span class="field-hint">送信時にアプリバージョン（${escapeHtml(APP_CONFIG.APP_VERSION || 'v123')}）・画面幅・ブラウザ種別・直近タブ名を自動添付します（GPS座標・メールアドレスは送信されません）。</span>
-        </div>
-        <button type="submit" class="btn btn-primary btn-block" id="feedback-submit-btn" ${state.isSubmittingFeedback ? 'disabled' : ''}>
-          ${state.isSubmittingFeedback ? '送信中...' : 'ご意見・不具合を送信'}
-        </button>
-      </form>
+          <button type="submit" class="btn btn-primary btn-block" id="feedback-submit-btn" ${state.isSubmittingFeedback ? 'disabled' : ''}>
+            ${state.isSubmittingFeedback ? '送信中...' : 'ご意見・不具合を送信'}
+          </button>
+        </form>
 
-      <div class="fb-history-section">
-        <div class="fb-history-title-row">
-          <h4>あなたの送信履歴 (${state.myFeedbackReports.length}件)</h4>
-        </div>
-        ${myFeedbackListHtml}
+        <details class="fb-history-details" id="settings-feedback-history-details" ${state.settingsFeedbackHistoryOpen ? 'open' : ''}>
+          <summary class="fb-history-summary">
+            <span class="care-details-chevron">▸</span>
+            <span>あなたの送信履歴 (${state.myFeedbackReports.length}件)</span>
+          </summary>
+          <div class="fb-history-details-body">
+            ${myFeedbackListHtml}
+          </div>
+        </details>
       </div>
-    </section>
+    </details>
   `;
 
   const syncDataActionsCardHtml = `
@@ -11960,7 +11971,16 @@ function bindMainEvents() {
     openOwnerFeedbackAdminScreen();
   });
 
-  // ご意見・不具合報告フォーム
+  // ご意見・不具合報告折りたたみ＆フォーム
+  const settingsFeedbackDetails = document.getElementById('settings-feedback-details');
+  settingsFeedbackDetails?.addEventListener('toggle', () => {
+    state.settingsFeedbackOpen = Boolean(settingsFeedbackDetails.open);
+  });
+  const settingsFeedbackHistoryDetails = document.getElementById('settings-feedback-history-details');
+  settingsFeedbackHistoryDetails?.addEventListener('toggle', () => {
+    state.settingsFeedbackHistoryOpen = Boolean(settingsFeedbackHistoryDetails.open);
+  });
+
   appRoot.querySelectorAll('[data-fb-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.feedbackDraftCategory = btn.getAttribute('data-fb-cat') || 'bug';
