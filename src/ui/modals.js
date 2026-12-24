@@ -24,7 +24,7 @@ import {
   normalizeThemeFinish,
   normalizeThemeHex,
   resolveBikeTheme,
-} from '../utils/bikeKnowledge.js?v=126';
+} from '../utils/bikeKnowledge.js?v=128';
 import {
   CAR_OIL_INTERVAL_PRESETS,
   CURRENCIES,
@@ -49,14 +49,14 @@ import {
   isEngineOilMaintenanceLog,
   normalizeTripExpenseType,
   splitTripSpotsAndExpenses,
-} from '../utils/fuelCalculator.js?v=126';
-import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=126';
-import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=126';
+} from '../utils/fuelCalculator.js?v=128';
+import { compressImageFile, extractPhotoExifFromFile, formatBytes } from '../utils/imageCompressor.js?v=128';
+import { filterDuplicatePhotoFiles, rememberPhotoFingerprint } from '../utils/photoDedupeUtils.js?v=128';
 import {
   formatResolveErrorMessage,
   parseGoogleMapsUrl,
   validateGoogleMapsUrl,
-} from '../utils/mapsRouteUtils.js?v=126';
+} from '../utils/mapsRouteUtils.js?v=128';
 
 function renderModalAvatarHtml(profile, sizeClass = 'is-sm') {
   const name = String(profile?.displayName || 'ユーザー').trim() || 'ユーザー';
@@ -3109,9 +3109,11 @@ export class ModalManager {
           const summaries = [];
           try {
             const maintScopeKey = `maint:${bike?.id || 'bike'}:${log?.id || 'new'}`;
-            const existingMaintPhotos = keptPhotoPaths.map((p) => ({
+            const existingMaintPhotos = existingPaths.map((p) => ({
               path: p,
-              url: existingPhotoUrls[p] || '',
+              url:
+                (existingPhotoUrls instanceof Map ? existingPhotoUrls.get(p) : existingPhotoUrls?.[p]) ||
+                (typeof p === 'string' && p.startsWith('data:') ? p : ''),
             }));
             const inFormHashes = newlyCompressed.map((c) => c.dedupeHash).filter(Boolean);
             const dedupe = await filterDuplicatePhotoFiles(files, {
@@ -4193,12 +4195,14 @@ export class ModalManager {
           try {
             const tripCoverScope = trip?.id ? `trip_cover:${trip.id}` : 'trip_cover:new';
             const existingList = [];
-            if (!removeCover && selectedExistingCoverPath) {
+            if (!removeCover && selectedExistingPath) {
               const activeUrl =
-                selectedExistingCoverPath === existingCoverPath
+                selectedExistingUrl ||
+                (selectedExistingPath === initialCoverPath
                   ? existingCoverUrl
-                  : timelinePhotos.find((p) => p.photo_path === selectedExistingCoverPath)?.url || '';
-              existingList.push({ path: selectedExistingCoverPath, url: activeUrl });
+                  : timelinePhotos.find((p) => p.photo_path === selectedExistingPath)?.url || '') ||
+                (selectedExistingPath.startsWith('data:') ? selectedExistingPath : '');
+              existingList.push({ path: selectedExistingPath, url: activeUrl });
             }
             const inFormHashes = newCompressedCover?.dedupeHash ? [newCompressedCover.dedupeHash] : [];
             const dedupe = await filterDuplicatePhotoFiles([file], {
